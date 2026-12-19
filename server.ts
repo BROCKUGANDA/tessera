@@ -71,6 +71,39 @@ async function start() {
     createPaystackWebhookHandler(),
   );
 
+  // WorkOS webhooks require exact raw JSON bytes for HMAC-SHA256 verification.
+  app.post(
+    '/api/webhooks/workos',
+    rateLimit({ capacity: 60, refillPerSecond: 2 }),
+    express.raw({ type: 'application/json', limit: '1mb' }),
+    async (req, res) => {
+      try {
+        const { verifyWorkOsWebhook } = await import('./src/server/services/workos.ts');
+        const raw = Buffer.isBuffer(req.body) ? req.body.toString('utf8') : JSON.stringify(req.body ?? {});
+        const signature = String(req.headers['workos-signature'] || '');
+        const secret = (process.env['WORKOS_WEBHOOK_SECRET'] || '').trim();
+        if (!secret || !verifyWorkOsWebhook(raw, signature, secret)) {
+          res.status(401).json({ error: 'Invalid webhook signature.' });
+          return;
+        }
+        const event = JSON.parse(raw) as { event?: string; data?: { id?: string } };
+        const id = `wh_${crypto.randomBytes(8).toString('hex')}`;
+        await db.insert(s.webhookEvents).values({
+          id,
+          providerKey: 'workos',
+          eventType: event.event || 'unknown',
+          payloadSummary: raw.slice(0, 2000),
+          signatureVerified: true,
+          status: 'received',
+        });
+        res.json({ ok: true, id });
+      } catch (err) {
+        console.error('WorkOS webhook failed:', err instanceof Error ? err.message : err);
+        res.status(500).json({ error: 'Webhook processing failed.' });
+      }
+    },
+  );
+
   app.use(express.json({ limit: '1mb' }));
 
   // Health probe (lazy DB query ONLY when explicitly hit)
