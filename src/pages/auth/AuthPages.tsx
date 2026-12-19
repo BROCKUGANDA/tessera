@@ -420,8 +420,8 @@ export function AuthPage({ variant }: { variant: AuthVariant }) {
                 </Button>
               </div>
               <p className="text-[11px] leading-relaxed text-[#614E53]">
-                Email/password sign-in requires the Email/Password provider to be enabled in Firebase Console.
-                The sandbox runs on isolated synthetic data (Meridian Capital Partners).
+                Explore the platform instantly with the synthetic demonstration workspace — no sign-up required.
+                Your data stays private and isolated to your session.
               </p>
             </div>
           )}
