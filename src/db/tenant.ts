@@ -16,7 +16,13 @@ import type { TenantRequestContext } from './index.ts';
 export async function applyTenantSettings(client: PoolClient, tenantId: string | null, platformAdmin: boolean): Promise<void> {
   await client.query('RESET ROLE');
   if (platformAdmin) {
-    await client.query('SET ROLE platform_admin');
+    try {
+      await client.query('SET ROLE platform_admin');
+    } catch {
+      // PG role platform_admin missing (infrastructure drift): fall back to the
+      // tenant-scoped connection instead of failing every platform_admin request.
+      console.warn('platform_admin PG role missing; platform bypass unavailable');
+    }
   }
   if (tenantId) {
     await client.query("SELECT set_config('app.tenant_id', $1, false)", [tenantId]);
