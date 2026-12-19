@@ -162,13 +162,16 @@ export function AuthPage({ variant }: { variant: AuthVariant }) {
   // Only the control the person actually used shows a loading spinner.
   const [pendingAction, setPendingAction] = useState<'email' | 'google' | 'sandbox' | null>(null);
 
+  // Google goes through WorkOS (OAuth connection), never Firebase, so a
+  // disabled Firebase provider can no longer surface auth/operation-not-allowed.
   const handleGoogle = async () => {
     if (pendingAction) return;
     setPendingAction('google');
     try {
-      const loaded = await signInGoogle();
-      routeAfterAuth(loaded);
-    } finally {
+      const data = await apiJson<{ url: string }>('/api/v1/auth/workos/authorize?provider=GoogleOAuth');
+      window.location.assign(data.url);
+    } catch (err) {
+      setSsoError(err instanceof Error ? err.message : 'Google sign-in could not be started.');
       setPendingAction(null);
     }
   };
