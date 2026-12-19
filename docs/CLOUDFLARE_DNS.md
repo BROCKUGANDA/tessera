@@ -4,12 +4,13 @@
 Tessera is hosted on Render (https://tessera.onrender.com). Custom domain `aiazimara.com` is
 assigned in the Render dashboard and pointed to via Cloudflare DNS.
 
-## Cloudflare DNS records
-| Type | Name | Content | Proxy | TTL |
-|---|---|---|---|---|
-| CNAME | @ | tessera.onrender.com | Proxied (orange) | Auto |
-| CNAME | www | tessera.onrender.com | Proxied (orange) | Auto |
-| TXT | @ | v=spf1 include:_spf.google.com ~all | DNS only | Auto |
+## Cloudflare DNS records (final)
+| Type | Name | Content | Proxy | TTL | Purpose |
+|---|---|---|---|---|---|
+| CNAME | @ | aiazimara.pages.dev | Proxied (orange) | Auto | AI Azimara marketing site (Cloudflare Pages) |
+| CNAME | tessera | tessera-h0n9.onrender.com | DNS only (grey) | Auto | Tessera app (Render) — DNS-only to avoid Cloudflare Error 1000 |
+| MX | @ | mx2.privateemail.com (priority 10) | DNS only | Auto | Email |
+| TXT | @ | v=spf1 include:_spf.google.com ~all | DNS only | Auto | SPF |
 
 ## Steps
 1. Add `aiazimara.com` as a custom domain in the Render dashboard (Settings → Custom Domains).
