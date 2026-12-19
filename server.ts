@@ -33,7 +33,7 @@ import { isAiConfigured } from './src/server/services/ai.ts';
 import { getPaystackMode, isPaystackConfigured } from './src/server/services/paystack.ts';
 import type { RoleKey } from './src/domain/policyEngine.ts';
 
-const PORT = 3000;
+const PORT = Number(process.env['PORT'] || 3000);
 const IS_PROD = process.env['NODE_ENV'] === 'production';
 
 async function start() {
