@@ -7,6 +7,9 @@ services:
     buildCommand: npm ci --legacy-peer-deps && npm run build
     startCommand: npm start
     healthCheckPath: /api/health
+    customDomains:
+      - aiazimara.com
+      - www.aiazimara.com
     envVars:
       - key: NODE_ENV
         value: production
