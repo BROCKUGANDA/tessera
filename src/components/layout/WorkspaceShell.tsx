@@ -1,0 +1,465 @@
+import { useEffect, useState, type ReactNode } from 'react';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
+import clsx from 'clsx';
+import {
+  Activity,
+  BarChart3,
+  Bell,
+  Bot,
+  Briefcase,
+  Building2,
+  Calendar,
+  CheckSquare,
+  ClipboardCheck,
+  Code2,
+  Compass,
+  FileText,
+  Gift,
+  Handshake,
+  HelpCircle,
+  Home,
+  Inbox,
+  Lock,
+  LogOut,
+  Menu,
+  Moon,
+  Network,
+  Plug,
+  RotateCcw,
+  Search,
+  Server,
+  Settings,
+  Shield,
+  Sparkles,
+  Sun,
+  Target,
+  User,
+  Users,
+  Wine,
+  X,
+} from 'lucide-react';
+import { TesseraMark } from '../brand/TesseraMark';
+import { CommandPalette } from './CommandPalette';
+import { useAuth } from '../../lib/auth';
+import { useTheme } from '../../lib/theme';
+import type { RoleKey } from '../../domain/policyEngine';
+import { AvatarMonogram, useToast } from '../ui';
+
+const INDIVIDUAL_NAV = [
+  { to: '/app/home', label: 'Command Center', icon: Home },
+  { to: '/app/intentions', label: 'Intentions', icon: Target },
+  { to: '/app/discover', label: 'Discover', icon: Compass },
+  { to: '/app/matches', label: 'Matches', icon: Sparkles },
+  { to: '/app/network', label: 'Network', icon: Network },
+  { to: '/app/introductions', label: 'Introductions', icon: Handshake },
+  { to: '/app/relationships', label: 'Relationships', icon: Users },
+  { to: '/app/opportunities', label: 'Opportunities', icon: Briefcase },
+  { to: '/app/agent', label: 'Agent Control', icon: Bot },
+  { to: '/app/integrations', label: 'Integrations', icon: Plug },
+  { to: '/app/analytics', label: 'Analytics', icon: BarChart3 },
+  { to: '/app/extensions', label: 'Extensions', icon: Sparkles },
+  { to: '/app/privacy', label: 'Privacy Center', icon: Lock },
+];
+
+const WORKFLOW_NAV = [
+  { to: '/app/templates', label: 'Templates', icon: FileText },
+  { to: '/app/meetings', label: 'Meetings', icon: Calendar },
+  { to: '/app/tasks', label: 'Tasks', icon: CheckSquare },
+  { to: '/app/events', label: 'Salons', icon: Wine },
+  { to: '/app/referrals', label: 'Referrals', icon: Gift },
+];
+
+const ORG_NAV = [
+  { to: '/org/overview', label: 'Org Overview', icon: Building2 },
+  { to: '/org/members', label: 'Members & Teams', icon: Users },
+  { to: '/org/policies', label: 'Policies', icon: Shield },
+  { to: '/org/audit', label: 'Audit Ledger', icon: Activity },
+  { to: '/org/billing', label: 'Billing', icon: Briefcase },
+  { to: '/org/security', label: 'Security & SSO', icon: Lock },
+  { to: '/org/compliance', label: 'Compliance', icon: ClipboardCheck },
+  { to: '/org/developers', label: 'Developers', icon: Code2 },
+];
+
+const PLATFORM_NAV = [
+  { to: '/platform/tenants', label: 'Tenants', icon: Server },
+  { to: '/platform/requests', label: 'Request Queue', icon: Inbox },
+  { to: '/platform/health', label: 'System Health', icon: Activity },
+  { to: '/platform/security', label: 'Security & Flags', icon: Shield },
+];
+
+function getBreadcrumb(pathname: string): string {
+  const parts = pathname.split('/').filter(Boolean);
+  if (parts.length <= 1) return 'Workspace';
+  return parts
+    .slice(1)
+    .map((p) => p.replace(/-/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()))
+    .join(' / ');
+}
+
+export function WorkspaceShell({ children }: { children: ReactNode }) {
+  const { pathname } = useLocation();
+  const navigate = useNavigate();
+  const { me, switchSandboxPersona, resetSandbox, signOutAll, authenticating } = useAuth();
+  const { theme, toggleTheme } = useTheme();
+  const { pushToast } = useToast();
+  const [mobileOpen, setMobileOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [resetVersion, setResetVersion] = useState(0);
+
+  useEffect(() => {
+    setMobileOpen(false);
+  }, [pathname]);
+
+  const actor = me?.actor;
+  const isOrgAdmin = actor?.role === 'org_admin' || actor?.role === 'platform_admin';
+  const isPlatformAdmin = actor?.role === 'platform_admin' || actor?.platformRole === 'platform_admin';
+
+  const handlePersonaChange = async (next: RoleKey) => {
+    try {
+      await switchSandboxPersona(next);
+      pushToast(`Switched sandbox persona to ${next.replace(/_/g, ' ')}.`, 'info');
+      if (next !== 'platform_admin' && pathname.startsWith('/platform')) {
+        navigate('/app/home');
+      } else if (next === 'member' && pathname.startsWith('/org')) {
+        navigate('/app/home');
+      }
+    } catch {
+      pushToast('Unable to switch sandbox persona.', 'danger');
+    }
+  };
+
+  const handleReset = async () => {
+    try {
+      await resetSandbox();
+      setResetVersion((v) => v + 1);
+      pushToast('Demonstration workspace restored to its clean initial state.', 'ok');
+      navigate('/app/home');
+    } catch {
+      pushToast('Unable to reset demonstration workspace.', 'danger');
+    }
+  };
+
+  const handleSignOut = async () => {
+    await signOutAll();
+    navigate('/');
+  };
+
+  const renderNav = () => (
+    <div className="flex h-full flex-col bg-sidebar text-salon-ivory">
+      <div className="flex h-15 items-center justify-between border-b border-sidebar-line px-5">
+        <Link to="/app/home" className="shrink-0">
+          <TesseraMark tone="light" size="sm" />
+        </Link>
+        <button
+          type="button"
+          onClick={() => setMobileOpen(false)}
+          aria-label="Close sidebar"
+          className="rounded-[4px] p-1 text-salon-blush hover:text-salon-ivory lg:hidden cursor-pointer"
+        >
+          <X className="h-4 w-4" />
+        </button>
+      </div>
+
+      <div className="flex-1 overflow-y-auto px-3 py-3 space-y-4">
+        <nav aria-label="Personal workspace" className="space-y-0.5">
+          <p className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-[0.14em] text-salon-blush/60">
+            Workspace
+          </p>
+          {INDIVIDUAL_NAV.map((item) => {
+            const Icon = item.icon;
+            const active = pathname === item.to || pathname.startsWith(`${item.to}/`);
+            return (
+              <Link
+                key={item.to}
+                to={item.to}
+                className={clsx(
+                  'flex items-center gap-2.5 rounded-[4px] px-2.5 py-1.5 text-[13px] transition-colors',
+                  active
+                    ? 'bg-salon-gold/16 font-medium text-salon-gold'
+                    : 'text-salon-blush/85 hover:bg-sidebar-hover hover:text-salon-ivory',
+                )}
+              >
+                <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span className="truncate">{item.label}</span>
+              </Link>
+            );
+          })}
+        </nav>
+
+        <nav aria-label="Workflows" className="space-y-0.5">
+          <p className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-[0.14em] text-salon-blush/60">
+            Workflows
+          </p>
+          {WORKFLOW_NAV.map((item) => {
+            const Icon = item.icon;
+            const active = pathname === item.to || pathname.startsWith(`${item.to}/`);
+            return (
+              <Link
+                key={item.to}
+                to={item.to}
+                className={clsx(
+                  'flex items-center gap-2.5 rounded-[4px] px-2.5 py-1.5 text-[13px] transition-colors',
+                  active
+                    ? 'bg-salon-gold/16 font-medium text-salon-gold'
+                    : 'text-salon-blush/85 hover:bg-sidebar-hover hover:text-salon-ivory',
+                )}
+              >
+                <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span className="truncate">{item.label}</span>
+              </Link>
+            );
+          })}
+        </nav>
+
+        {isOrgAdmin && (
+          <nav aria-label="Enterprise administration" className="space-y-0.5">
+            <p className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-[0.14em] text-salon-blush/60">
+              Organization
+            </p>
+            {ORG_NAV.map((item) => {
+              const Icon = item.icon;
+              const active = pathname === item.to || pathname.startsWith(`${item.to}/`);
+              return (
+                <Link
+                  key={item.to}
+                  to={item.to}
+                  className={clsx(
+                    'flex items-center gap-2.5 rounded-[4px] px-2.5 py-1.5 text-[13px] transition-colors',
+                    active
+                      ? 'bg-salon-gold/16 font-medium text-salon-gold'
+                      : 'text-salon-blush/85 hover:bg-sidebar-hover hover:text-salon-ivory',
+                  )}
+                >
+                  <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span className="truncate">{item.label}</span>
+                </Link>
+              );
+            })}
+          </nav>
+        )}
+
+        {isPlatformAdmin && (
+          <nav aria-label="Platform operations" className="space-y-0.5">
+            <p className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-[0.14em] text-salon-blush/60">
+              Platform Ops
+            </p>
+            {PLATFORM_NAV.map((item) => {
+              const Icon = item.icon;
+              const active = pathname === item.to || pathname.startsWith(`${item.to}/`);
+              return (
+                <Link
+                  key={item.to}
+                  to={item.to}
+                  className={clsx(
+                    'flex items-center gap-2.5 rounded-[4px] px-2.5 py-1.5 text-[13px] transition-colors',
+                    active
+                      ? 'bg-salon-gold/16 font-medium text-salon-gold'
+                      : 'text-salon-blush/85 hover:bg-sidebar-hover hover:text-salon-ivory',
+                  )}
+                >
+                  <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span className="truncate">{item.label}</span>
+                </Link>
+              );
+            })}
+          </nav>
+        )}
+      </div>
+
+      {/* Account footer */}
+      <div className="border-t border-sidebar-line p-3 space-y-2">
+        <Link
+          to="/app/profile"
+          className="flex items-center gap-2.5 rounded-[4px] px-2 py-1.5 hover:bg-sidebar-hover"
+        >
+          <AvatarMonogram label={actor?.displayName || 'User'} size="sm" />
+          <div className="min-w-0 flex-1">
+            <p className="truncate text-xs font-medium text-salon-ivory">{actor?.displayName}</p>
+            <p className="truncate text-[11px] text-salon-blush/70">
+              {me?.organization?.name || 'Personal workspace'}
+            </p>
+          </div>
+        </Link>
+        <div className="flex items-center justify-between gap-1 px-1">
+          <Link
+            to="/app/profile"
+            className="inline-flex items-center gap-1.5 rounded-[4px] px-2 py-1.5 text-[11px] text-salon-blush/80 hover:bg-sidebar-hover hover:text-salon-ivory"
+          >
+            <User className="h-3.5 w-3.5" />
+            <span>Profile</span>
+          </Link>
+          <Link
+            to="/app/settings"
+            className="inline-flex items-center gap-1.5 rounded-[4px] px-2 py-1.5 text-[11px] text-salon-blush/80 hover:bg-sidebar-hover hover:text-salon-ivory"
+          >
+            <Settings className="h-3.5 w-3.5" />
+            <span>Settings</span>
+          </Link>
+          <button
+            type="button"
+            onClick={handleSignOut}
+            aria-label="Sign out"
+            className="inline-flex items-center rounded-[4px] p-1.5 text-salon-blush/80 hover:bg-sidebar-hover hover:text-salon-ivory cursor-pointer"
+          >
+            <LogOut className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="flex min-h-screen bg-canvas text-ink">
+      <a href="#workspace-main" className="skip-link">
+        Skip to workspace content
+      </a>
+
+      {/* Desktop sidebar */}
+      <aside className="hidden w-[248px] shrink-0 border-r border-line lg:block">
+        <div className="sticky top-0 h-screen">{renderNav()}</div>
+      </aside>
+
+      {/* Mobile drawer sidebar */}
+      {mobileOpen && (
+        <div className="fixed inset-0 z-50 flex lg:hidden" role="dialog" aria-modal="true" aria-label="Workspace navigation">
+          <div className="w-[260px] shrink-0 shadow-2xl">{renderNav()}</div>
+          <button
+            type="button"
+            aria-label="Close navigation"
+            onClick={() => setMobileOpen(false)}
+            className="flex-1 bg-[#140B10]/60 cursor-default"
+          />
+        </div>
+      )}
+
+      {/* Main area */}
+      <div className="flex min-w-0 flex-1 flex-col">
+        <header className="sticky top-0 z-30 flex h-15 items-center justify-between gap-4 border-b border-line bg-surface/95 px-4 backdrop-blur-xs sm:px-6 lg:px-8">
+          <div className="flex min-w-0 items-center gap-3">
+            <button
+              type="button"
+              onClick={() => setMobileOpen(true)}
+              aria-label="Open workspace menu"
+              className="inline-flex h-9 w-9 items-center justify-center rounded-[4px] text-ink-secondary hover:bg-surface-muted lg:hidden cursor-pointer"
+            >
+              <Menu className="h-5 w-5" />
+            </button>
+            <div className="min-w-0">
+              <p className="truncate text-xs font-medium text-ink-muted">
+                {me?.organization?.name || 'Tessera'} / <span className="text-ink">{getBreadcrumb(pathname)}</span>
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+            {actor?.isSandbox && (
+              <div className="hidden items-center gap-2 text-xs text-ink-muted md:flex">
+                <span className="text-warm font-medium whitespace-nowrap">Synthetic demo</span>
+                <span aria-hidden="true" className="text-line-strong">·</span>
+                <label className="sr-only" htmlFor="sandbox-persona-select">
+                  Sandbox persona
+                </label>
+                <select
+                  id="sandbox-persona-select"
+                  value={actor.role}
+                  disabled={authenticating}
+                  onChange={(e) => handlePersonaChange(e.target.value as RoleKey)}
+                  className="h-8 rounded-[4px] border border-line-strong bg-surface px-2 text-xs text-ink"
+                >
+                  <option value="member">Member view</option>
+                  <option value="relationship_manager">Relationship manager</option>
+                  <option value="org_admin">Org admin view</option>
+                  <option value="platform_admin">Platform ops view</option>
+                </select>
+                <button
+                  type="button"
+                  onClick={handleReset}
+                  disabled={authenticating}
+                  title="Reset synthetic demonstration data"
+                  aria-label="Reset synthetic demonstration data"
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-[4px] text-ink-muted hover:bg-surface-muted hover:text-ink cursor-pointer"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setPaletteOpen(true)}
+              aria-label="Open command palette"
+              className="inline-flex h-8 items-center gap-2 rounded-[4px] border border-line bg-surface-muted/60 px-2.5 text-xs text-ink-muted hover:border-line-strong hover:text-ink cursor-pointer"
+            >
+              <Search className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Search</span>
+              <kbd className="hidden font-mono text-[10px] sm:inline">⌘K</kbd>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShortcutsOpen(true)}
+              aria-label="Keyboard shortcuts"
+              title="Keyboard shortcuts (?)"
+              className="hidden h-9 w-9 items-center justify-center rounded-[4px] text-ink-secondary hover:bg-surface-muted hover:text-ink sm:inline-flex cursor-pointer"
+            >
+              <HelpCircle className="h-4 w-4" />
+            </button>
+
+            <button
+              type="button"
+              onClick={toggleTheme}
+              aria-label={theme === 'dark' ? 'Switch to light workbench' : 'Switch to dark workbench'}
+              className="inline-flex h-9 w-9 items-center justify-center rounded-[4px] text-ink-secondary hover:bg-surface-muted hover:text-ink cursor-pointer"
+            >
+              {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+            </button>
+
+            <Link
+              to="/app/notifications"
+              aria-label={`Notifications${me?.unreadNotifications ? `, ${me.unreadNotifications} unread` : ''}`}
+              className="relative inline-flex h-9 w-9 items-center justify-center rounded-[4px] text-ink-secondary hover:bg-surface-muted hover:text-ink"
+            >
+              <Bell className="h-4 w-4" />
+              {(me?.unreadNotifications ?? 0) > 0 && (
+                <span className="absolute right-1.5 top-1.5 font-mono text-[9px] font-bold text-tone-danger">
+                  {me!.unreadNotifications}
+                </span>
+              )}
+            </Link>
+          </div>
+        </header>
+
+        {actor?.isSandbox && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-warm-soft/70 px-4 py-1.5 text-[11px] text-ink-secondary md:hidden">
+            <span>Synthetic demonstration workspace · Isolated from live tenants</span>
+            <select
+              aria-label="Sandbox persona mobile"
+              value={actor.role}
+              onChange={(e) => handlePersonaChange(e.target.value as RoleKey)}
+              className="rounded-[3px] border border-line-strong bg-surface px-1.5 py-0.5 text-[11px] text-ink"
+            >
+              <option value="member">Member</option>
+              <option value="org_admin">Org admin</option>
+              <option value="platform_admin">Platform ops</option>
+            </select>
+          </div>
+        )}
+
+        <main key={resetVersion} id="workspace-main" className="mx-auto w-full max-w-[1280px] flex-1 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
+          {children}
+        </main>
+      </div>
+
+      <CommandPalette
+        open={paletteOpen}
+        onOpen={() => setPaletteOpen(true)}
+        onClose={() => setPaletteOpen(false)}
+        shortcutsOpen={shortcutsOpen}
+        onOpenShortcuts={() => setShortcutsOpen(true)}
+        onCloseShortcuts={() => setShortcutsOpen(false)}
+        isOrgAdmin={Boolean(isOrgAdmin)}
+      />
+    </div>
+  );
+}

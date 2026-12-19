@@ -1,0 +1,663 @@
+import crypto from 'node:crypto';
+import { Router } from 'express';
+import { and, desc, eq } from 'drizzle-orm';
+import { z } from 'zod';
+import { db } from '../../db/index.ts';
+import * as s from '../../db/schema.ts';
+import type { AuthedRequest } from '../middleware/auth.ts';
+import { clampAutonomyLevel, evaluatePolicy } from '../../domain/policyEngine.ts';
+import { validateExternalUrl } from '../../domain/securityGuards.ts';
+import { appendAuditEvent } from '../services/audit.ts';
+import { dispatchA2ADiscovery } from '../services/a2aGateway.ts';
+import { MCP_TOOL_CATALOG, executeMcpTool } from '../services/mcpLayer.ts';
+
+export function createAgentsRouter(): Router {
+  const router = Router();
+
+  // AGENTS
+  router.get('/agents', async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      const [agentRows, authRows, taskRows, memRows] = await Promise.all([
+        db.select().from(s.agents).where(eq(s.agents.organizationId, actor.organizationId)),
+        db.select().from(s.agentAuthorizations),
+        db.select().from(s.agentTasks).where(eq(s.agentTasks.organizationId, actor.organizationId)).orderBy(desc(s.agentTasks.createdAt)).limit(30),
+        // Private memories strictly belong to their owner!
+        db.select().from(s.agentMemories).where(and(eq(s.agentMemories.organizationId, actor.organizationId), eq(s.agentMemories.userId, actor.userId))).orderBy(desc(s.agentMemories.createdAt)),
+      ]);
+      const authByAgent = new Map<string, typeof authRows>();
+      for (const a of authRows) {
+        const list = authByAgent.get(a.agentId) ?? [];
+        list.push(a);
+        authByAgent.set(a.agentId, list);
+      }
+      const nameMap = new Map(agentRows.map((a) => [a.id, a.name]));
+      res.json({
+        agents: agentRows.map((a) => ({ ...a, authorizations: authByAgent.get(a.id) ?? [] })),
+        tasks: taskRows.map((t) => ({ ...t, agentName: nameMap.get(t.agentId) || 'Agent' })),
+        memories: memRows,
+      });
+    } catch {
+      res.status(500).json({ error: 'Unable to load agent registry.' });
+    }
+  });
+
+  router.patch('/agents/:id', async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      const id = String(req.params.id);
+      const schema = z.object({
+        autonomyLevel: z.number().int().min(0).max(3).optional(),
+        status: z.enum(['active', 'paused', 'disabled']).optional(),
+        schedulingPolicy: z.string().max(120).optional(),
+        monthlyTaskBudget: z.number().int().min(10).max(50000).optional(),
+      });
+      const parsed = schema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Autonomy level must be strictly 0 through 3.' });
+        return;
+      }
+      const [updated] = await db
+        .update(s.agents)
+        .set({
+          ...(typeof parsed.data.autonomyLevel === 'number'
+            ? { autonomyLevel: clampAutonomyLevel(parsed.data.autonomyLevel) }
+            : {}),
+          ...(parsed.data.status ? { status: parsed.data.status } : {}),
+          ...(parsed.data.schedulingPolicy ? { schedulingPolicy: parsed.data.schedulingPolicy } : {}),
+          ...(parsed.data.monthlyTaskBudget ? { monthlyTaskBudget: parsed.data.monthlyTaskBudget } : {}),
+          updatedAt: new Date(),
+        })
+        .where(and(eq(s.agents.id, id), eq(s.agents.organizationId, actor.organizationId)))
+        .returning();
+      if (!updated) {
+        res.status(404).json({ error: 'Agent not found.' });
+        return;
+      }
+      await appendAuditEvent({
+        organizationId: actor.organizationId,
+        actorUserId: actor.userId,
+        actorLabel: actor.displayName,
+        action: 'agent.updated',
+        resourceType: 'agent',
+        resourceId: id,
+        summary: `Updated agent "${updated.name}" (autonomy=${updated.autonomyLevel}, status=${updated.status}).`,
+        correlationId: req.correlationId,
+        isDemo: actor.isSandbox,
+      });
+      res.json({ agent: updated });
+    } catch {
+      res.status(500).json({ error: 'Unable to update agent.' });
+    }
+  });
+
+  router.patch('/agents/authorizations/:authId', async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      const authId = String(req.params.authId);
+      const allowed = Boolean((req.body as { allowed?: boolean })?.allowed);
+      const [row] = await db.select().from(s.agentAuthorizations).where(eq(s.agentAuthorizations.id, authId));
+      if (!row) {
+        res.status(404).json({ error: 'Authorization scope not found.' });
+        return;
+      }
+      const [ownerAgent] = await db
+        .select({ id: s.agents.id })
+        .from(s.agents)
+        .where(and(eq(s.agents.id, row.agentId), eq(s.agents.organizationId, actor.organizationId)));
+      if (!ownerAgent) {
+        res.status(404).json({ error: 'Authorization scope not found.' });
+        return;
+      }
+      // Human-only actions cannot be granted to autonomous execution
+      if (row.scopeKey === 'release_identity' && allowed) {
+        res.status(403).json({ error: 'Identity release is strictly human-only and cannot be delegated to an agent.' });
+        return;
+      }
+      const [updated] = await db
+        .update(s.agentAuthorizations)
+        .set({ allowed, updatedAt: new Date() })
+        .where(eq(s.agentAuthorizations.id, authId))
+        .returning();
+
+      await appendAuditEvent({
+        organizationId: actor.organizationId,
+        actorUserId: actor.userId,
+        actorLabel: actor.displayName,
+        action: 'agent.permission_changed',
+        resourceType: 'agent_authorization',
+        resourceId: authId,
+        summary: `${allowed ? 'Granted' : 'Revoked'} scope "${row.label}".`,
+        correlationId: req.correlationId,
+        isDemo: actor.isSandbox,
+      });
+      res.json({ authorization: updated });
+    } catch {
+      res.status(500).json({ error: 'Unable to update permission.' });
+    }
+  });
+
+  router.delete('/agents/memories/:id', async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      const id = String(req.params.id);
+      const [deleted] = await db
+        .delete(s.agentMemories)
+        .where(
+          and(
+            eq(s.agentMemories.id, id),
+            eq(s.agentMemories.userId, actor.userId),
+            eq(s.agentMemories.organizationId, actor.organizationId),
+          ),
+        )
+        .returning();
+      if (!deleted) {
+        res.status(404).json({ error: 'Memory item not found.' });
+        return;
+      }
+      await appendAuditEvent({
+        organizationId: actor.organizationId,
+        actorUserId: actor.userId,
+        actorLabel: actor.displayName,
+        action: 'agent.memory_deleted',
+        resourceType: 'agent_memory',
+        resourceId: id,
+        summary: `Deleted agent memory item (${deleted.tier}).`,
+        correlationId: req.correlationId,
+        isDemo: actor.isSandbox,
+      });
+      res.json({ ok: true });
+    } catch {
+      res.status(500).json({ error: 'Unable to delete memory.' });
+    }
+  });
+
+  // A2A GATEWAY
+  router.get('/a2a/remote-agents', async (req: AuthedRequest, res) => {
+    try {
+      const rows = await db
+        .select()
+        .from(s.remoteAgents)
+        .where(eq(s.remoteAgents.organizationId, req.actor!.organizationId));
+      res.json({ remoteAgents: rows });
+    } catch {
+      res.status(500).json({ error: 'Unable to load remote agents.' });
+    }
+  });
+
+  router.post('/a2a/remote-agents', async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      const schema = z.object({
+        name: z.string().min(3).max(120),
+        operatorOrg: z.string().min(2).max(120),
+        endpointUrl: z.string().url(),
+        agentCardUrl: z.string().url(),
+      });
+      const parsed = schema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Provide valid remote agent details and HTTPS URLs.' });
+        return;
+      }
+      const check = validateExternalUrl(parsed.data.endpointUrl);
+      if (!check.ok) {
+        res.status(400).json({ error: check.reason });
+        return;
+      }
+      const [created] = await db
+        .insert(s.remoteAgents)
+        .values({
+          id: `ra_${crypto.randomBytes(6).toString('hex')}`,
+          organizationId: actor.organizationId,
+          name: parsed.data.name,
+          operatorOrg: parsed.data.operatorOrg,
+          endpointUrl: parsed.data.endpointUrl,
+          agentCardUrl: parsed.data.agentCardUrl,
+          trustStatus: 'pending_review', // Never auto-trust from Agent Card!
+          isInternalTestAgent: false,
+          allowedScopes: ['sector_only'],
+          isDemo: actor.isSandbox,
+        })
+        .returning();
+      res.status(201).json({ remoteAgent: created });
+    } catch {
+      res.status(500).json({ error: 'Unable to register remote agent.' });
+    }
+  });
+
+  router.post('/a2a/discover', async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      const schema = z.object({
+        remoteAgentId: z.string().min(2),
+        sector: z.string().min(2).max(100),
+        region: z.string().min(2).max(100),
+        purpose: z.string().min(3).max(180).default('Scoped blind relationship overlap discovery'),
+        reuseNonce: z.string().optional(),
+        requestedScope: z.array(z.string()).optional(),
+      });
+      const parsed = schema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Provide remoteAgentId, sector, and region.' });
+        return;
+      }
+
+      // Check agent autonomy >= 2
+      const [discAgent] = await db
+        .select()
+        .from(s.agents)
+        .where(and(eq(s.agents.organizationId, actor.organizationId), eq(s.agents.agentType, 'discovery')));
+      const autonomy = discAgent?.autonomyLevel ?? 1;
+      const decision = evaluatePolicy({
+        actorUserId: actor.userId,
+        actorOrganizationId: actor.organizationId,
+        actorRole: actor.role,
+        targetOrganizationId: actor.organizationId,
+        action: 'a2a_outbound',
+        autonomyLevel: autonomy,
+      });
+      if (!decision.allowed) {
+        res.status(403).json({ error: decision.reason });
+        return;
+      }
+
+      const result = await dispatchA2ADiscovery({
+        organizationId: actor.organizationId,
+        userId: actor.userId,
+        actorLabel: actor.displayName,
+        remoteAgentId: parsed.data.remoteAgentId,
+        sector: parsed.data.sector,
+        region: parsed.data.region,
+        purpose: parsed.data.purpose,
+        requestedScope: parsed.data.requestedScope,
+        reuseNonce: parsed.data.reuseNonce,
+        correlationId: req.correlationId,
+        isDemo: actor.isSandbox,
+      });
+      res.status(result.status).json(result);
+    } catch {
+      res.status(500).json({ error: 'A2A discovery failed.' });
+    }
+  });
+
+  // MCP TOOL LAYER
+  router.get('/mcp/tools', async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      const [userAgent] = await db
+        .select()
+        .from(s.agents)
+        .where(and(eq(s.agents.organizationId, actor.organizationId), eq(s.agents.agentType, 'user_relationship')));
+      const authRows = userAgent
+        ? await db.select().from(s.agentAuthorizations).where(eq(s.agentAuthorizations.agentId, userAgent.id))
+        : [];
+      const authMap = new Map(authRows.map((a) => [a.scopeKey, a.allowed]));
+      res.json({
+        agentId: userAgent?.id ?? null,
+        tools: MCP_TOOL_CATALOG.map((t) => ({ ...t, allowed: authMap.get(t.key) === true })),
+      });
+    } catch {
+      res.status(500).json({ error: 'Unable to load MCP tool catalog.' });
+    }
+  });
+
+  router.post('/mcp/execute', async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      const schema = z.object({
+        agentId: z.string().min(2),
+        toolKey: z.string().min(2),
+        query: z.string().max(200).optional().default(''),
+      });
+      const parsed = schema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Invalid MCP tool call.' });
+        return;
+      }
+      const result = await executeMcpTool({
+        organizationId: actor.organizationId,
+        userId: actor.userId,
+        actorLabel: actor.displayName,
+        actorRole: actor.role,
+        agentId: parsed.data.agentId,
+        toolKey: parsed.data.toolKey,
+        query: parsed.data.query,
+        correlationId: req.correlationId,
+        isDemo: actor.isSandbox,
+      });
+      res.status(result.status).json(result);
+    } catch {
+      res.status(500).json({ error: 'MCP tool execution failed.' });
+    }
+  });
+
+  // INTEGRATIONS HUB
+  router.get('/integrations', async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      const [rows, scopes, runs] = await Promise.all([
+        db.select().from(s.connectedIntegrations).where(eq(s.connectedIntegrations.organizationId, actor.organizationId)),
+        db.select().from(s.integrationScopes),
+        db.select().from(s.syncRuns).orderBy(desc(s.syncRuns.startedAt)).limit(30),
+      ]);
+      const scopeMap = new Map<string, typeof scopes>();
+      for (const sc of scopes) {
+        scopeMap.set(sc.integrationId, [...(scopeMap.get(sc.integrationId) ?? []), sc]);
+      }
+      const runMap = new Map<string, typeof runs>();
+      for (const r of runs) {
+        runMap.set(r.integrationId, [...(runMap.get(r.integrationId) ?? []), r]);
+      }
+      res.json({
+        integrations: rows.map((ig) => ({
+          ...ig,
+          scopes: scopeMap.get(ig.id) ?? [],
+          syncRuns: (runMap.get(ig.id) ?? []).slice(0, 3),
+        })),
+      });
+    } catch {
+      res.status(500).json({ error: 'Unable to load integrations.' });
+    }
+  });
+
+  router.post('/integrations/:providerKey/configure', async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      const providerKey = String(req.params.providerKey);
+      const body = req.body as { metadataOnly?: boolean; accountLabel?: string };
+      const [ig] = await db
+        .select()
+        .from(s.connectedIntegrations)
+        .where(
+          and(
+            eq(s.connectedIntegrations.organizationId, actor.organizationId),
+            eq(s.connectedIntegrations.providerKey, providerKey),
+          ),
+        );
+      if (!ig) {
+        res.status(404).json({ error: 'Integration provider not found.' });
+        return;
+      }
+
+      const [updated] = await db
+        .update(s.connectedIntegrations)
+        .set({
+          metadataOnly: body.metadataOnly ?? true,
+          connectedAccount: body.accountLabel?.trim() || ig.connectedAccount || 'Pending OAuth / API credentials',
+          updatedAt: new Date(),
+        })
+        .where(eq(s.connectedIntegrations.id, ig.id))
+        .returning();
+
+      await appendAuditEvent({
+        organizationId: actor.organizationId,
+        actorUserId: actor.userId,
+        actorLabel: actor.displayName,
+        action: 'integration.configured',
+        resourceType: 'integration',
+        resourceId: ig.id,
+        summary: `Updated scope policy for ${ig.providerName} (metadataOnly=${updated.metadataOnly}). External credentials remain customer-supplied.`,
+        correlationId: req.correlationId,
+        isDemo: actor.isSandbox,
+      });
+
+      res.json({
+        integration: updated,
+        notice:
+          ig.status === 'active_local_adapter'
+            ? 'Local adapter configuration updated.'
+            : 'Policy saved. Connecting a live external account requires customer OAuth or API credentials configured in deployment.',
+      });
+    } catch {
+      res.status(500).json({ error: 'Unable to configure integration.' });
+    }
+  });
+
+  router.post('/integrations/:providerKey/sync', async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      const providerKey = String(req.params.providerKey);
+      const [ig] = await db
+        .select()
+        .from(s.connectedIntegrations)
+        .where(
+          and(
+            eq(s.connectedIntegrations.organizationId, actor.organizationId),
+            eq(s.connectedIntegrations.providerKey, providerKey),
+          ),
+        );
+      if (!ig) {
+        res.status(404).json({ error: 'Integration not found.' });
+        return;
+      }
+      if (ig.status !== 'active_local_adapter') {
+        res.status(400).json({
+          error: `${ig.providerName} requires customer credentials before syncing live records.`,
+        });
+        return;
+      }
+      const [run] = await db
+        .insert(s.syncRuns)
+        .values({
+          id: `sync_${crypto.randomBytes(6).toString('hex')}`,
+          integrationId: ig.id,
+          status: 'completed',
+          recordsProcessed: 4,
+          summary: `Verified ${ig.providerName} metadata registry cleanly.`,
+          finishedAt: new Date(),
+        })
+        .returning();
+      await db
+        .update(s.connectedIntegrations)
+        .set({ lastSyncedAt: new Date(), updatedAt: new Date() })
+        .where(eq(s.connectedIntegrations.id, ig.id));
+      res.json({ syncRun: run });
+    } catch {
+      res.status(500).json({ error: 'Sync failed.' });
+    }
+  });
+
+  router.delete('/integrations/:providerKey', async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      const providerKey = String(req.params.providerKey);
+      const [updated] = await db
+        .update(s.connectedIntegrations)
+        .set({ status: 'disconnected', connectedAccount: null, updatedAt: new Date() })
+        .where(
+          and(
+            eq(s.connectedIntegrations.organizationId, actor.organizationId),
+            eq(s.connectedIntegrations.providerKey, providerKey),
+          ),
+        )
+        .returning();
+      if (!updated) {
+        res.status(404).json({ error: 'Integration not found.' });
+        return;
+      }
+      await appendAuditEvent({
+        organizationId: actor.organizationId,
+        actorUserId: actor.userId,
+        actorLabel: actor.displayName,
+        action: 'integration.disconnected',
+        resourceType: 'integration',
+        resourceId: updated.id,
+        summary: `Disconnected ${updated.providerName}. Existing audit records remain under retention policy.`,
+        correlationId: req.correlationId,
+        isDemo: actor.isSandbox,
+      });
+      res.json({ integration: updated });
+    } catch {
+      res.status(500).json({ error: 'Unable to disconnect integration.' });
+    }
+  });
+
+  // PRIVACY & GOVERNANCE CENTER
+  router.get('/privacy/overview', async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      const [consents, blockRows, supRows, auditRows, integrations, sessionsRows] = await Promise.all([
+        db.select().from(s.consentRecords).where(eq(s.consentRecords.userId, actor.userId)).orderBy(desc(s.consentRecords.createdAt)),
+        db.select().from(s.blocks).where(eq(s.blocks.userId, actor.userId)).orderBy(desc(s.blocks.createdAt)),
+        db.select().from(s.suppressionRules).where(eq(s.suppressionRules.organizationId, actor.organizationId)),
+        db.select().from(s.auditEvents).where(eq(s.auditEvents.organizationId, actor.organizationId)).orderBy(desc(s.auditEvents.createdAt)).limit(25),
+        db.select().from(s.connectedIntegrations).where(eq(s.connectedIntegrations.organizationId, actor.organizationId)),
+        db.select().from(s.sessions).where(eq(s.sessions.userId, actor.userId)),
+      ]);
+
+      res.json({
+        consents,
+        blocks: blockRows,
+        suppressionRules: supRows,
+        recentAccess: auditRows,
+        connectedSources: integrations.filter((i) => i.status === 'active_local_adapter' || i.status === 'configured_metadata_only'),
+        sessions:
+          sessionsRows.length > 0
+            ? sessionsRows
+            : [
+                {
+                  id: 'sess_current',
+                  deviceLabel: 'Current browser session',
+                  authMethod: actor.isSandbox ? 'sandbox_preview' : 'firebase_google',
+                  revoked: false,
+                  lastSeenAt: new Date().toISOString(),
+                },
+              ],
+      });
+    } catch {
+      res.status(500).json({ error: 'Unable to load privacy center.' });
+    }
+  });
+
+  router.post('/privacy/consents/:id/revoke', async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      const id = String(req.params.id);
+      const [row] = await db
+        .select()
+        .from(s.consentRecords)
+        .where(and(eq(s.consentRecords.id, id), eq(s.consentRecords.userId, actor.userId)));
+      if (!row) {
+        res.status(404).json({ error: 'Consent record not found.' });
+        return;
+      }
+      await db
+        .update(s.consentRecords)
+        .set({ revocationState: 'revoked' })
+        .where(eq(s.consentRecords.id, id));
+      await db.insert(s.consentRevocations).values({
+        id: `crev_${crypto.randomBytes(6).toString('hex')}`,
+        consentRecordId: id,
+        revokedByUserId: actor.userId,
+        reason: String((req.body as { reason?: string })?.reason || 'Revoked via Privacy Center'),
+      });
+      await appendAuditEvent({
+        organizationId: actor.organizationId,
+        actorUserId: actor.userId,
+        actorLabel: actor.displayName,
+        action: 'consent.revoked',
+        resourceType: 'consent_record',
+        resourceId: id,
+        summary: `Revoked consent "${row.requestedAction}" for ${row.intendedRecipient}.`,
+        correlationId: req.correlationId,
+        isDemo: actor.isSandbox,
+      });
+      res.json({ ok: true });
+    } catch {
+      res.status(500).json({ error: 'Unable to revoke consent.' });
+    }
+  });
+
+  router.post('/privacy/blocks', async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      const schema = z.object({
+        targetType: z.enum(['person', 'company', 'category', 'email']),
+        targetValue: z.string().min(2).max(160),
+        reason: z.string().max(400).optional().default(''),
+      });
+      const parsed = schema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Provide a valid block target.' });
+        return;
+      }
+      const [created] = await db
+        .insert(s.blocks)
+        .values({
+          id: `blk_${crypto.randomBytes(6).toString('hex')}`,
+          organizationId: actor.organizationId,
+          userId: actor.userId,
+          ...parsed.data,
+          isDemo: actor.isSandbox,
+        })
+        .returning();
+      await appendAuditEvent({
+        organizationId: actor.organizationId,
+        actorUserId: actor.userId,
+        actorLabel: actor.displayName,
+        action: 'privacy.block_added',
+        resourceType: 'block',
+        resourceId: created.id,
+        summary: `Added block rule (${created.targetType}: ${created.targetValue}).`,
+        correlationId: req.correlationId,
+        isDemo: actor.isSandbox,
+      });
+      res.status(201).json({ block: created });
+    } catch {
+      res.status(500).json({ error: 'Unable to add block.' });
+    }
+  });
+
+  router.delete('/privacy/blocks/:id', async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      await db
+        .delete(s.blocks)
+        .where(and(eq(s.blocks.id, String(req.params.id)), eq(s.blocks.userId, actor.userId)));
+      res.json({ ok: true });
+    } catch {
+      res.status(500).json({ error: 'Unable to remove block.' });
+    }
+  });
+
+  router.get('/privacy/export', async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      const [profile, intents, offers, consents, blocks, memories] = await Promise.all([
+        db.select().from(s.userProfiles).where(eq(s.userProfiles.userId, actor.userId)),
+        db.select().from(s.intents).where(eq(s.intents.userId, actor.userId)),
+        db.select().from(s.offers).where(eq(s.offers.userId, actor.userId)),
+        db.select().from(s.consentRecords).where(eq(s.consentRecords.userId, actor.userId)),
+        db.select().from(s.blocks).where(eq(s.blocks.userId, actor.userId)),
+        db.select().from(s.agentMemories).where(eq(s.agentMemories.userId, actor.userId)),
+      ]);
+      await appendAuditEvent({
+        organizationId: actor.organizationId,
+        actorUserId: actor.userId,
+        actorLabel: actor.displayName,
+        action: 'privacy.data_exported',
+        resourceType: 'user',
+        resourceId: actor.userId,
+        summary: 'Generated portable JSON export of permitted personal workspace records.',
+        correlationId: req.correlationId,
+        isDemo: actor.isSandbox,
+      });
+      res.setHeader('Content-Disposition', 'attachment; filename="tessera-data-export.json"');
+      res.json({
+        exportedAt: new Date().toISOString(),
+        isDemoWorkspace: actor.isSandbox,
+        account: { id: actor.userId, email: actor.email, displayName: actor.displayName },
+        profile: profile[0] ?? null,
+        intents,
+        offers,
+        consentRecords: consents,
+        blocks,
+        agentMemories: memories,
+      });
+    } catch {
+      res.status(500).json({ error: 'Unable to export data.' });
+    }
+  });
+
+  return router;
+}

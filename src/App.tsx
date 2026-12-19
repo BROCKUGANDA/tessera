@@ -1,0 +1,283 @@
+import { useEffect, useRef, type ReactNode } from 'react';
+import {
+  BrowserRouter,
+  Link,
+  Navigate,
+  Route,
+  Routes,
+  useLocation,
+  useNavigate,
+} from 'react-router-dom';
+import { ThemeProvider } from './lib/theme';
+import { AuthProvider, useAuth } from './lib/auth';
+import { Button, ErrorBoundary, Surface, ToastProvider } from './components/ui';
+import { WorkspaceShell } from './components/layout/WorkspaceShell';
+import { PublicShell } from './components/layout/PublicShell';
+import { HomePage } from './pages/public/HomePage';
+import {
+  AboutPage,
+  AudiencePage,
+  HowItWorksPage,
+  LegalPage,
+  PricingPage,
+  ProductPage,
+  PublicIntegrationsPage,
+  SecurityPage,
+  TrustPage,
+} from './pages/public/SubPages';
+import { ContactPage } from './pages/public/ContactPage';
+import { ChangelogPage, StatusPage } from './pages/public/PublicExtrasPage';
+import { AuthPage } from './pages/auth/AuthPages';
+import { OnboardingPage } from './pages/auth/OnboardingPage';
+import { HomeDashboard } from './pages/app/HomeDashboard';
+import { IntentionsPage } from './pages/app/IntentionsPage';
+import { DiscoverPage } from './pages/app/DiscoverPage';
+import { MatchesPage } from './pages/app/MatchesPage';
+import { NetworkPage } from './pages/app/NetworkPage';
+import { IntroductionsPage } from './pages/app/IntroductionsPage';
+import { RelationshipsPage } from './pages/app/RelationshipsPage';
+import { AgentControlPage } from './pages/app/AgentControlPage';
+import { IntegrationsPage } from './pages/app/IntegrationsPage';
+import { AnalyticsPage } from './pages/app/AnalyticsPage';
+import { ExtensionsPage } from './pages/app/ExtensionsPage';
+import { ProfilePage } from './pages/app/ProfilePage';
+import { PrivacyPage } from './pages/app/PrivacyPage';
+import { NotificationsPage, SettingsPage } from './pages/app/NotificationsSettingsPage';
+import { EventsPage, MeetingsPage, ReferralsPage, TasksPage, TemplatesPage } from './pages/app/WorkspaceHubsPage';
+import { OrgWorkspacePage } from './pages/org/OrgWorkspacePage';
+import { CheckoutPage } from './pages/org/CheckoutPage';
+import { PlatformOpsPage } from './pages/platform/PlatformOpsPage';
+import type { RoleKey } from './domain/policyEngine';
+
+function LoadingScreen({ label = 'Preparing workspace…' }: { label?: string }) {
+  return (
+    <div className="flex min-h-screen items-center justify-center bg-canvas p-6 text-ink">
+      <div className="flex flex-col items-center gap-3 text-center">
+        <span className="h-5 w-5 animate-spin rounded-full border-2 border-accent border-t-transparent" />
+        <p className="text-xs text-ink-muted">{label}</p>
+      </div>
+    </div>
+  );
+}
+
+function AutostartHandler() {
+  const { search, pathname } = useLocation();
+  const navigate = useNavigate();
+  const { me, loading, startSandbox } = useAuth();
+  const triggered = useRef(false);
+
+  useEffect(() => {
+    const params = new URLSearchParams(search);
+    if (params.get('autostart') !== '1' || loading || triggered.current) return;
+    triggered.current = true;
+    const cleaned = new URLSearchParams(search);
+    cleaned.delete('autostart');
+    cleaned.delete('persona');
+    const qs = cleaned.toString();
+    const dest = (pathname.startsWith('/app') || pathname.startsWith('/org') || pathname.startsWith('/platform') ? pathname : '/app/home') + (qs ? `?${qs}` : '');
+    if (me) {
+      navigate(dest, { replace: true });
+      return;
+    }
+    const persona = (params.get('persona') as RoleKey) || 'org_admin';
+    void startSandbox(persona).then((loaded) => {
+      if (loaded) navigate(dest, { replace: true });
+    });
+  }, [search, pathname, loading, me, startSandbox, navigate]);
+
+  return null;
+}
+
+function CheckoutRedirect() {
+  const { search } = useLocation();
+  return <Navigate to={`/org/checkout${search}`} replace />;
+}
+
+function RequireAuth({ children, skipShell = false }: { children: ReactNode; skipShell?: boolean }) {
+  const { me, loading, authenticating } = useAuth();
+  const { pathname, search } = useLocation();
+  if (loading || authenticating) return <LoadingScreen />;
+  if (!me) {
+    if (new URLSearchParams(search).get('autostart') === '1') {
+      return <LoadingScreen label="Starting synthetic demonstration sandbox…" />;
+    }
+    return <Navigate to={`/auth/sign-in?next=${encodeURIComponent(pathname + search)}`} replace />;
+  }
+  return skipShell ? <>{children}</> : <WorkspaceShell>{children}</WorkspaceShell>;
+}
+
+function RequireRole({
+  roles,
+  children,
+}: {
+  roles: RoleKey[];
+  children: ReactNode;
+}) {
+  const { me } = useAuth();
+  const role = me?.actor.role;
+  const plat = me?.actor.platformRole;
+  const allowed = Boolean(
+    (role && roles.includes(role)) || (plat === 'platform_admin' && roles.includes('platform_admin')),
+  );
+  if (!allowed) {
+    return (
+      <Surface className="mx-auto my-12 max-w-md space-y-3">
+        <h1 className="font-display text-2xl text-ink">Access restricted</h1>
+        <p className="text-sm text-ink-muted">
+          Your current workspace role does not include access to this administration console.
+        </p>
+        <Link to="/app/home">
+          <Button size="sm" variant="primary">Return to Command Center</Button>
+        </Link>
+      </Surface>
+    );
+  }
+  return <>{children}</>;
+}
+
+function NotFoundPage() {
+  return (
+    <PublicShell>
+      <section className="bg-salon-ivory py-28 text-[#211B1D]">
+        <div className="mx-auto max-w-xl space-y-4 px-6 text-center">
+          <p className="font-mono text-xs text-[#8E623B]">404</p>
+          <h1 className="font-display text-3xl font-normal">This room does not exist.</h1>
+          <p className="text-sm text-[#4E3D41]">
+            The page you requested may have moved or requires an active workspace session.
+          </p>
+          <div className="flex justify-center gap-3 pt-2">
+            <Link to="/"><Button variant="primary" size="sm">Return home</Button></Link>
+            <Link to="/auth/sign-in"><Button variant="secondary" size="sm">Sign in</Button></Link>
+          </div>
+        </div>
+      </section>
+    </PublicShell>
+  );
+}
+
+export default function App() {
+  return (
+    <ErrorBoundary>
+      <ThemeProvider>
+        <ToastProvider>
+          <AuthProvider>
+            <BrowserRouter>
+              <AutostartHandler />
+              <Routes>
+                {/* Public editorial website (17 routes) */}
+                <Route path="/" element={<HomePage />} />
+                <Route path="/product" element={<ProductPage />} />
+                <Route path="/how-it-works" element={<HowItWorksPage />} />
+                <Route path="/for-investors" element={<AudiencePage slug="investors" />} />
+                <Route path="/for-founders" element={<AudiencePage slug="founders" />} />
+                <Route path="/for-enterprise" element={<AudiencePage slug="enterprise" />} />
+                <Route path="/for-communities" element={<AudiencePage slug="communities" />} />
+                <Route path="/for-talent" element={<AudiencePage slug="talent" />} />
+                <Route path="/trust" element={<TrustPage />} />
+                <Route path="/security" element={<SecurityPage />} />
+                <Route path="/integrations" element={<PublicIntegrationsPage />} />
+                <Route path="/pricing" element={<PricingPage />} />
+                <Route path="/about" element={<AboutPage />} />
+                <Route path="/privacy" element={<LegalPage kind="privacy" />} />
+                <Route path="/terms" element={<LegalPage kind="terms" />} />
+                <Route path="/contact" element={<ContactPage mode="contact" />} />
+                <Route path="/request-demo" element={<ContactPage mode="demo" />} />
+                <Route path="/status" element={<StatusPage />} />
+                <Route path="/changelog" element={<ChangelogPage />} />
+                <Route path="/checkout" element={<CheckoutRedirect />} />
+
+                {/* Authentication & Onboarding (7 routes) */}
+                <Route path="/auth/sign-in" element={<AuthPage variant="sign-in" />} />
+                <Route path="/auth/sign-up" element={<AuthPage variant="sign-up" />} />
+                <Route path="/auth/verify" element={<AuthPage variant="verify" />} />
+                <Route path="/auth/recover" element={<AuthPage variant="recover" />} />
+                <Route path="/auth/reset" element={<AuthPage variant="reset" />} />
+                <Route path="/auth/invitation" element={<AuthPage variant="invitation" />} />
+                <Route
+                  path="/auth/complete-profile"
+                  element={
+                    <RequireAuth skipShell>
+                      <OnboardingPage />
+                    </RequireAuth>
+                  }
+                />
+
+                {/* Individual Workbench (/app/*) */}
+                <Route path="/app" element={<Navigate to="/app/home" replace />} />
+                <Route path="/app/home" element={<RequireAuth><HomeDashboard /></RequireAuth>} />
+                <Route path="/app/intentions" element={<RequireAuth><IntentionsPage /></RequireAuth>} />
+                <Route path="/app/intentions/new" element={<RequireAuth><IntentionsPage /></RequireAuth>} />
+                <Route path="/app/intentions/:id" element={<RequireAuth><IntentionsPage /></RequireAuth>} />
+                <Route path="/app/discover" element={<RequireAuth><DiscoverPage /></RequireAuth>} />
+                <Route path="/app/discover/:id" element={<RequireAuth><DiscoverPage /></RequireAuth>} />
+                <Route path="/app/matches" element={<RequireAuth><MatchesPage /></RequireAuth>} />
+                <Route path="/app/matches/:id" element={<RequireAuth><MatchesPage /></RequireAuth>} />
+                <Route path="/app/network" element={<RequireAuth><NetworkPage /></RequireAuth>} />
+                <Route path="/app/network/:id" element={<RequireAuth><NetworkPage /></RequireAuth>} />
+                <Route path="/app/introductions" element={<RequireAuth><IntroductionsPage /></RequireAuth>} />
+                <Route path="/app/introductions/:id" element={<RequireAuth><IntroductionsPage /></RequireAuth>} />
+                <Route path="/app/relationships" element={<RequireAuth><RelationshipsPage mode="relationships" /></RequireAuth>} />
+                <Route path="/app/relationships/:id" element={<RequireAuth><RelationshipsPage mode="relationships" /></RequireAuth>} />
+                <Route path="/app/opportunities" element={<RequireAuth><RelationshipsPage mode="opportunities" /></RequireAuth>} />
+                <Route path="/app/opportunities/:id" element={<RequireAuth><RelationshipsPage mode="opportunities" /></RequireAuth>} />
+                <Route path="/app/agent" element={<RequireAuth><AgentControlPage /></RequireAuth>} />
+                <Route path="/app/agent/activity" element={<RequireAuth><AgentControlPage /></RequireAuth>} />
+                <Route path="/app/agent/permissions" element={<RequireAuth><AgentControlPage /></RequireAuth>} />
+                <Route path="/app/integrations" element={<RequireAuth><IntegrationsPage /></RequireAuth>} />
+                <Route path="/app/analytics" element={<RequireAuth><AnalyticsPage /></RequireAuth>} />
+                <Route path="/app/extensions" element={<RequireAuth><ExtensionsPage /></RequireAuth>} />
+                <Route path="/app/profile" element={<RequireAuth><ProfilePage /></RequireAuth>} />
+                <Route path="/app/privacy" element={<RequireAuth><PrivacyPage /></RequireAuth>} />
+                <Route path="/app/notifications" element={<RequireAuth><NotificationsPage /></RequireAuth>} />
+                <Route path="/app/settings" element={<RequireAuth><SettingsPage /></RequireAuth>} />
+                <Route path="/app/templates" element={<RequireAuth><TemplatesPage /></RequireAuth>} />
+                <Route path="/app/meetings" element={<RequireAuth><MeetingsPage /></RequireAuth>} />
+                <Route path="/app/tasks" element={<RequireAuth><TasksPage /></RequireAuth>} />
+                <Route path="/app/events" element={<RequireAuth><EventsPage /></RequireAuth>} />
+                <Route path="/app/referrals" element={<RequireAuth><ReferralsPage /></RequireAuth>} />
+
+                {/* Enterprise Administration (/org/*) */}
+                <Route path="/org" element={<Navigate to="/org/overview" replace />} />
+                <Route
+                  path="/org/checkout"
+                  element={
+                    <RequireAuth>
+                      <RequireRole roles={['org_admin', 'platform_admin']}>
+                        <CheckoutPage />
+                      </RequireRole>
+                    </RequireAuth>
+                  }
+                />
+                <Route
+                  path="/org/*"
+                  element={
+                    <RequireAuth>
+                      <RequireRole roles={['org_admin', 'platform_admin']}>
+                        <OrgWorkspacePage />
+                      </RequireRole>
+                    </RequireAuth>
+                  }
+                />
+
+                {/* Platform Operations (/platform/*) */}
+                <Route path="/platform" element={<Navigate to="/platform/tenants" replace />} />
+                <Route
+                  path="/platform/*"
+                  element={
+                    <RequireAuth>
+                      <RequireRole roles={['platform_admin']}>
+                        <PlatformOpsPage />
+                      </RequireRole>
+                    </RequireAuth>
+                  }
+                />
+
+                <Route path="*" element={<NotFoundPage />} />
+              </Routes>
+            </BrowserRouter>
+          </AuthProvider>
+        </ToastProvider>
+      </ThemeProvider>
+    </ErrorBoundary>
+  );
+}

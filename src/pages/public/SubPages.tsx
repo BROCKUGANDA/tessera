@@ -1,0 +1,775 @@
+import { useState, type FormEvent } from 'react';
+import { Link } from 'react-router-dom';
+import { ArrowRight, Check } from 'lucide-react';
+import { PublicShell } from '../../components/layout/PublicShell';
+import { ASSETS, EditorialImage } from '../../lib/assets.tsx';
+import { TesseraMark } from '../../components/brand/TesseraMark';
+import { Alert, Button, Field, Input, Select, Textarea } from '../../components/ui';
+import { INTRODUCTION_STATES, formatStateLabel } from '../../domain/introductionStateMachine';
+import { AUTONOMY_LEVEL_INFO, VISIBILITY_TIER_INFO } from '../../domain/policyEngine';
+import {
+  BILLING_PLANS,
+  CURRENCIES,
+  SUBPROCESSORS,
+  formatCurrencyMajorFromUsd,
+  type BillingCycle,
+  type CurrencyCode,
+} from '../../domain/billingAndTools';
+
+function EditorialHero({
+  eyebrow,
+  title,
+  subtitle,
+  actionTo = '/auth/sign-in',
+  actionLabel = 'Enter Workspace',
+}: {
+  eyebrow: string;
+  title: string;
+  subtitle: string;
+  actionTo?: string;
+  actionLabel?: string;
+}) {
+  return (
+    <section className="salon-grain border-b border-salon-ivory/10 py-16 text-salon-ivory sm:py-22">
+      <div className="mx-auto max-w-[1200px] px-6 lg:px-8">
+        <div className="max-w-3xl space-y-5">
+          <p className="text-xs font-semibold uppercase tracking-[0.16em] text-salon-gold">
+            {eyebrow}
+          </p>
+          <h1 className="font-display text-3xl font-normal leading-[1.12] tracking-[-0.015em] sm:text-5xl">
+            {title}
+          </h1>
+          <p className="max-w-2xl text-base leading-relaxed text-salon-blush">{subtitle}</p>
+          <div className="pt-2">
+            <Link to={actionTo}>
+              <Button variant="champagne" size="md">
+                <span>{actionLabel}</span>
+                <ArrowRight className="h-4 w-4" />
+              </Button>
+            </Link>
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+export function ProductPage() {
+  const modules = [
+    ['Command Center', 'Prioritized approval queue, active introduction rooms, standing objectives, and optional on-demand briefing summaries.'],
+    ['Intent & Offer Engine', 'Capture what you seek and what you can offer. Optional AI structuring converts plain language into validated criteria with conflict checks.'],
+    ['Multi-Mode Discovery', 'Search across intent-based, warm-path, internal network, federated A2A, event, serendipity, and reciprocal-offer lenses.'],
+    ['Match Intelligence', 'Seven-signal explainable scoring with confidence bands, provenance tiers, freshness timestamps, and suppression feedback.'],
+    ['Relationship Orbit', 'Interactive concentric graph across six perspectives (individual, org, team, opportunity, intro path, development) plus accessible table mode.'],
+    ['Mutual Introduction Center', 'Blind proposals, independent version-locked approval, connector gates, atomic simultaneous reveal, and private introduction rooms.'],
+    ['Agent Control Center', 'Eight specialized agents capped at Autonomy Level 3, granular tool scopes, six-tier memory inspector, A2A gateway, and MCP tool explorer.'],
+    ['Enterprise & Platform Ops', 'Role-based organization governance, team boundaries, SHA-256 hash-chained audit verification, commercial plan entitlements, and aggregate platform health.'],
+  ];
+
+  return (
+    <PublicShell>
+      <EditorialHero
+        eyebrow="Platform Overview"
+        title="One disciplined system for private discovery and mutual introductions."
+        subtitle="Tessera replaces fragmented spreadsheets, noisy social feeds, and intrusive inbox scrapers with a permissioned operating layer."
+      />
+      <section className="bg-salon-ivory py-20 text-[#211B1D]">
+        <div className="mx-auto max-w-[1200px] px-6 lg:px-8">
+          <div className="grid gap-10 md:grid-cols-2">
+            {modules.map(([name, desc], i) => (
+              <div key={name} className="border-t border-[#CFC0B1] pt-5 space-y-2">
+                <p className="font-mono text-xs text-[#8E623B]">0{i + 1}</p>
+                <h2 className="text-lg font-semibold text-[#211B1D]">{name}</h2>
+                <p className="text-sm leading-relaxed text-[#4E3D41]">{desc}</p>
+              </div>
+            ))}
+          </div>
+        </div>
+      </section>
+    </PublicShell>
+  );
+}
+
+export function HowItWorksPage() {
+  return (
+    <PublicShell>
+      <EditorialHero
+        eyebrow="How It Works"
+        title="Eighteen states. Zero premature disclosure."
+        subtitle="Every introduction moves through a deterministic, version-locked state machine enforced on the server inside PostgreSQL transactions."
+      />
+      <section className="bg-salon-ivory py-20 text-[#211B1D]">
+        <div className="mx-auto max-w-[1200px] space-y-16 px-6 lg:px-8">
+          <div className="grid gap-8 md:grid-cols-3">
+            {[
+              ['1. Declare boundaries first', 'Classify every profile field across five visibility tiers, including “Never use for matching.” Optional connectors are never required.'],
+              ['2. Evaluate privately', 'Your personal agent scores eligible candidates using seven weighted signals while respecting blocks, exclusions, and colleague privacy.'],
+              ['3. Review blind proposals', 'When overlap meets threshold, each party receives an anonymized summary—role, sector, region, and shared rationale only.'],
+              ['4. Gate on connectors', 'Where a warm 2-hop intermediary is involved, the connector reviews and approves before the introduction can proceed.'],
+              ['5. Atomic reveal', 'Only when every required party approves the exact proposal version does the server reveal agreed profiles simultaneously and open a room.'],
+              ['6. Separate contact sharing', 'Direct email exchange remains off by default even after reveal. Each participant flips their own switch when ready.'],
+            ].map(([h, p]) => (
+              <div key={h} className="space-y-2 border-t border-[#CFC0B1] pt-4">
+                <h2 className="text-base font-semibold text-[#211B1D]">{h}</h2>
+                <p className="text-sm leading-relaxed text-[#4E3D41]">{p}</p>
+              </div>
+            ))}
+          </div>
+
+          <div className="space-y-4 border-t border-[#CFC0B1] pt-10">
+            <h2 className="font-display text-2xl text-[#211B1D]">Complete lifecycle state machine</h2>
+            <p className="max-w-2xl text-sm text-[#4E3D41]">
+              Only states 10 through 12 expose counterparty names and titles. Declined, expired,
+              withdrawn, and blocked proposals remain permanently sealed.
+            </p>
+            <div className="grid grid-cols-2 gap-3 pt-2 sm:grid-cols-3 lg:grid-cols-6">
+              {INTRODUCTION_STATES.map((st, idx) => (
+                <div key={st} className="rounded-[4px] border border-[#DFD2C5] bg-white p-3">
+                  <p className="font-mono text-[10px] text-[#8E623B]">{String(idx + 1).padStart(2, '0')}</p>
+                  <p className="mt-1 text-xs font-medium text-[#211B1D]">{formatStateLabel(st)}</p>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      </section>
+    </PublicShell>
+  );
+}
+
+const AUDIENCE_COPY: Record<
+  string,
+  { eyebrow: string; title: string; subtitle: string; points: Array<[string, string]> }
+> = {
+  investors: {
+    eyebrow: 'For Investors & Funds',
+    title: 'Surface high-conviction founders without exposing your pipeline.',
+    subtitle: 'Coordinate thesis-aligned sourcing across partners while keeping personal relationships and confidential diligence notes private.',
+    points: [
+      ['Mandate-driven discovery', 'Encode sector, stage, geography, and check-size preferences as standing intentions that quietly evaluate new matches.'],
+      ['Partner privacy preserved', 'Colleagues’ private contacts are never surfaced automatically; warm paths require explicit opt-in and connector consent.'],
+      ['Diligence & co-investor routing', 'Request blind introductions to domain operators and complementary funds without broadcasting an active round.'],
+    ],
+  },
+  founders: {
+    eyebrow: 'For Founders & Executives',
+    title: 'Meet the right partners, investors, and hires—never the wrong crowd.',
+    subtitle: 'Replace hundred-email cold blasts with a handful of deeply aligned, mutually approved conversations each month.',
+    points: [
+      ['Selective availability', 'Declare exactly who you want to meet this quarter and cap weekly recommendations to protect focus.'],
+      ['Safe rejection', 'Declining a blind proposal leaves both identities undisclosed and can optionally suppress future pairings.'],
+      ['One-click context briefs', 'Once both sides approve, open a focused introduction room with shared overlap rationale and suggested agenda topics.'],
+    ],
+  },
+  enterprise: {
+    eyebrow: 'For Enterprise Teams',
+    title: 'Institutional relationship intelligence with verifiable governance.',
+    subtitle: 'Unify strategic partnerships, executive hiring, and account alliances under role-based policy enforcement and audit trails.',
+    points: [
+      ['Strict multi-tenant isolation', 'All records, memories, and proposals are scoped server-side to your organization with RBAC guards.'],
+      ['Autonomy ceiling', 'Administrators cap agent autonomy between Levels 0 and 3 across the entire workspace.'],
+      ['Enterprise readiness', 'Configurable retention periods, domain verification workflows, SSO/OIDC/SCIM setup tracks, and hash-chained audit logs.'],
+    ],
+  },
+  communities: {
+    eyebrow: 'For Private Communities',
+    title: 'Curate introductions worthy of your members’ trust.',
+    subtitle: 'Power member-to-member matching across investor guilds, alumni networks, and research fellowships with connector-gated stewardship.',
+    points: [
+      ['No public directory scraping', 'Members control field-by-field visibility across five tiers rather than exposing a flat member list.'],
+      ['Connector-gated warmth', 'Community stewards can remain in the loop as required approval nodes before sensitive introductions proceed.'],
+      ['Quality metrics over volume', 'Track bilateral approval rate and satisfaction ratings rather than vanity message counts.'],
+    ],
+  },
+  talent: {
+    eyebrow: 'For Talent & Advisors',
+    title: 'Explore board seats and leadership roles discreetly.',
+    subtitle: 'Stay open to extraordinary opportunities without announcing a search to your current employer or competitors.',
+    points: [
+      ['Hard exclusions', 'Block specific companies, sectors, or categories from ever appearing in discovery or match evaluation.'],
+      ['Never-match tier', 'Mark confidential background context so it stays strictly off-limits to agents and external queries.'],
+      ['Reciprocal offers', 'Publish advisory or technical-review offers with explicit monthly availability and visibility limits.'],
+    ],
+  },
+};
+
+export function AudiencePage({ slug }: { slug: keyof typeof AUDIENCE_COPY }) {
+  const data = AUDIENCE_COPY[slug];
+  return (
+    <PublicShell>
+      <EditorialHero
+        eyebrow={data.eyebrow}
+        title={data.title}
+        subtitle={data.subtitle}
+        actionTo="/request-demo"
+        actionLabel="Schedule a tailored briefing"
+      />
+      <section className="bg-salon-ivory py-20 text-[#211B1D]">
+        <div className="mx-auto max-w-[1200px] px-6 lg:px-8">
+          <div className="grid gap-10 md:grid-cols-3">
+            {data.points.map(([h, p], i) => (
+              <div key={h} className="space-y-3 border-t border-[#CFC0B1] pt-5">
+                <p className="font-mono text-xs text-[#8E623B]">0{i + 1}</p>
+                <h2 className="text-lg font-semibold text-[#211B1D]">{h}</h2>
+                <p className="text-sm leading-relaxed text-[#4E3D41]">{p}</p>
+              </div>
+            ))}
+          </div>
+          <div className="mt-14 border-t border-[#CFC0B1] pt-8">
+            <Link to="/auth/sign-in">
+              <Button variant="primary">Try inside the demonstration workspace</Button>
+            </Link>
+          </div>
+        </div>
+      </section>
+    </PublicShell>
+  );
+}
+
+export function TrustPage() {
+  const [reqType, setReqType] = useState<'security_pack' | 'dpa'>('security_pack');
+  const [reqName, setReqName] = useState('');
+  const [reqEmail, setReqEmail] = useState('');
+  const [reqCompany, setReqCompany] = useState('');
+  const [reqNotes, setReqNotes] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [doneMsg, setDoneMsg] = useState<string | null>(null);
+  const [errMsg, setErrMsg] = useState<string | null>(null);
+
+  const handleRequest = async (e: FormEvent) => {
+    e.preventDefault();
+    setSubmitting(true);
+    setDoneMsg(null);
+    setErrMsg(null);
+    try {
+      const res = await fetch('/api/public/compliance-request', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          requestType: reqType,
+          requesterName: reqName,
+          requesterEmail: reqEmail,
+          companyName: reqCompany,
+          notes: reqNotes,
+        }),
+      });
+      const body = (await res.json().catch(() => ({}))) as { message?: string; error?: string };
+      if (!res.ok) throw new Error(body.error || 'Unable to submit request.');
+      setDoneMsg(body.message || 'Request recorded.');
+      setReqName('');
+      setReqEmail('');
+      setReqCompany('');
+      setReqNotes('');
+    } catch (err) {
+      setErrMsg(err instanceof Error ? err.message : 'Unable to submit request.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <PublicShell>
+      <EditorialHero
+        eyebrow="Trust & Privacy"
+        title="Privacy is not a settings toggle. It is the data model."
+        subtitle="Every field carries an explicit visibility classification, and every user can inspect, revoke, and export their own records at any time."
+      />
+      <section className="bg-salon-ivory py-20 text-[#211B1D]">
+        <div className="mx-auto max-w-[1200px] space-y-16 px-6 lg:px-8">
+          <div className="space-y-4">
+            <h2 className="font-display text-2xl sm:text-3xl">Five-tier visibility model</h2>
+            <div className="divide-y divide-[#DFD2C5] border-y border-[#DFD2C5]">
+              {Object.entries(VISIBILITY_TIER_INFO).map(([key, info]) => (
+                <div key={key} className="grid gap-2 py-5 sm:grid-cols-12">
+                  <div className="font-mono text-xs text-[#8E623B] sm:col-span-3">{info.label}</div>
+                  <div className="text-sm text-[#4E3D41] sm:col-span-9">{info.description}</div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="space-y-4">
+            <h2 className="font-display text-2xl sm:text-3xl">Bounded agent autonomy (Levels 0–3)</h2>
+            <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-4">
+              {Object.entries(AUTONOMY_LEVEL_INFO).map(([lvl, info]) => (
+                <div key={lvl} className="rounded-[6px] border border-[#DFD2C5] bg-white p-5 space-y-2">
+                  <p className="font-mono text-xs text-[#8E623B]">Level {lvl}</p>
+                  <h3 className="text-sm font-semibold text-[#211B1D]">{info.name}</h3>
+                  <p className="text-xs leading-relaxed text-[#4E3D41]">{info.summary}</p>
+                </div>
+              ))}
+            </div>
+            <p className="text-xs text-[#614E53]">
+              Level 4 (unrestricted autonomous introductions) is intentionally prohibited in both
+              policy logic and database validation.
+            </p>
+          </div>
+
+          <div className="space-y-5 border-t border-[#CFC0B1] pt-12">
+            <div className="space-y-2">
+              <h2 className="font-display text-2xl sm:text-3xl">Control readiness & governance</h2>
+              <p className="max-w-3xl text-sm leading-relaxed text-[#4E3D41]">
+                Workspace administrators can track 18 internal security and privacy controls mapped
+                across SOC 2, ISO 27001, GDPR, and NDPR inside the Compliance Workbench, and export
+                SIG-Lite style self-assessment questionnaires in CSV or JSON.
+              </p>
+            </div>
+            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              {[
+                ['SOC 2', '5 tracked controls', 'Access, audit chain, change governance'],
+                ['ISO 27001', '5 tracked controls', 'Least privilege, key hashing, tenant isolation'],
+                ['GDPR', '4 tracked controls', 'Minimization, consent ledger, portability'],
+                ['NDPR', '4 tracked controls', 'Lawful basis, DSAR intake, regional posture'],
+              ].map(([fw, count, note]) => (
+                <div key={fw} className="rounded-[6px] border border-[#DFD2C5] bg-white p-4 space-y-1">
+                  <p className="font-mono text-xs text-[#8E623B]">{fw}</p>
+                  <p className="text-sm font-semibold text-[#211B1D]">{count}</p>
+                  <p className="text-xs text-[#4E3D41]">{note}</p>
+                </div>
+              ))}
+            </div>
+            <p className="rounded-[4px] border border-[#DFD2C5] bg-white px-4 py-3 text-xs text-[#4E3D41]">
+              <strong>Self-assessment notice:</strong> Tessera tracks internal readiness controls
+              for transparency and customer security reviews. No independent third-party SOC 2,
+              ISO 27001, or regulatory certifications are claimed.
+            </p>
+          </div>
+
+          <div className="space-y-4 border-t border-[#CFC0B1] pt-12">
+            <h2 className="font-display text-2xl sm:text-3xl">Subprocessor registry</h2>
+            <div className="overflow-x-auto rounded-[6px] border border-[#DFD2C5] bg-white">
+              <table className="w-full min-w-[640px] text-left text-xs">
+                <thead className="border-b border-[#DFD2C5] bg-[#F5EFE8] text-[#211B1D]">
+                  <tr>
+                    <th className="px-5 py-3 font-semibold">Subprocessor</th>
+                    <th className="px-5 py-3 font-semibold">Purpose</th>
+                    <th className="px-5 py-3 font-semibold">Region</th>
+                    <th className="px-5 py-3 font-semibold">Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#E5D9CD] text-[#4E3D41]">
+                  {SUBPROCESSORS.map((sp) => (
+                    <tr key={sp.name}>
+                      <td className="px-5 py-3 font-medium text-[#211B1D]">{sp.name}</td>
+                      <td className="px-5 py-3">{sp.purpose}</td>
+                      <td className="px-5 py-3 font-mono text-[11px]">{sp.region}</td>
+                      <td className="px-5 py-3">{sp.status}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div className="grid gap-10 border-t border-[#CFC0B1] pt-12 lg:grid-cols-12">
+            <div className="space-y-3 lg:col-span-5">
+              <h2 className="font-display text-2xl sm:text-3xl">Request DPA or Security Pack</h2>
+              <p className="text-sm leading-relaxed text-[#4E3D41]">
+                Procurement and legal teams can request our Data Processing Addendum template or
+                architecture review dossier directly.
+              </p>
+              <Link to="/status" className="inline-block text-xs font-medium text-[#4B303B] underline">
+                View live system status →
+              </Link>
+            </div>
+            <div className="rounded-[6px] border border-[#DFD2C5] bg-white p-6 lg:col-span-7">
+              {doneMsg && <Alert tone="ok" className="mb-4">{doneMsg}</Alert>}
+              {errMsg && <Alert tone="danger" className="mb-4">{errMsg}</Alert>}
+              <form onSubmit={handleRequest} className="space-y-4">
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <Field label="Request type">
+                    <Select value={reqType} onChange={(e) => setReqType(e.target.value as 'security_pack' | 'dpa')}>
+                      <option value="security_pack">Security architecture pack</option>
+                      <option value="dpa">Data Processing Addendum (DPA)</option>
+                    </Select>
+                  </Field>
+                  <Field label="Full name" required>
+                    <Input required value={reqName} onChange={(e) => setReqName(e.target.value)} placeholder="Your name" />
+                  </Field>
+                </div>
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <Field label="Work email" required>
+                    <Input type="email" required value={reqEmail} onChange={(e) => setReqEmail(e.target.value)} placeholder="name@organization.com" />
+                  </Field>
+                  <Field label="Organization" required>
+                    <Input required value={reqCompany} onChange={(e) => setReqCompany(e.target.value)} placeholder="Company or fund name" />
+                  </Field>
+                </div>
+                <Field label="Notes (optional)">
+                  <Textarea rows={3} value={reqNotes} onChange={(e) => setReqNotes(e.target.value)} placeholder="Target review timeline or jurisdiction questions…" />
+                </Field>
+                <Button type="submit" variant="primary" size="sm" loading={submitting}>
+                  Submit request
+                </Button>
+              </form>
+            </div>
+          </div>
+        </div>
+      </section>
+    </PublicShell>
+  );
+}
+
+export function SecurityPage() {
+  const controls = [
+    ['Identity & Sessions', 'Production accounts authenticate via Firebase Authentication (Google OAuth) with server-verified ID tokens. Demonstration sandbox sessions use isolated, in-memory-only signed tokens pinned strictly to synthetic demo data.'],
+    ['Tenant Isolation', 'Every organization-scoped API query applies an explicit verified organizationId constraint. Platform operations views return aggregate tenant metadata only and never private agent memories or messages.'],
+    ['Consent Replay & Version Lock', 'Approvals bind to an exact proposal version number. Replayed approvals, stale versions, expired proposals, and post-reveal withdrawals are rejected with HTTP 409 and recorded as security events.'],
+    ['A2A Gateway Defense', 'Outbound and inbound A2A discovery requests require HMAC-SHA256 signatures, 5-minute timestamp freshness windows, PostgreSQL single-use nonce replay rejection, and strict outbound URL validation blocking private/loopback ranges.'],
+    ['Tamper-Evident Audit Chain', 'Each audit event stores a SHA-256 hash linking to its predecessor inside the organization ledger. Administrators can run chain verification on demand.'],
+    ['Prompt-Injection & Data Hygiene', 'Untrusted external text is sanitized before matching and kept separated from system prompts. AI features run strictly server-side without exposing API credentials to the browser.'],
+  ];
+
+  return (
+    <PublicShell>
+      <EditorialHero
+        eyebrow="Security Architecture"
+        title="Engineered to verify, never ask for blind faith."
+        subtitle="A factual overview of the controls implemented in Tessera today—distinguishing live runtime safeguards from future external-audit milestones."
+      />
+      <section className="bg-salon-ivory py-20 text-[#211B1D]">
+        <div className="mx-auto max-w-[1200px] space-y-12 px-6 lg:px-8">
+          <div className="grid gap-8 md:grid-cols-2">
+            {controls.map(([title, body]) => (
+              <div key={title} className="space-y-2 border-t border-[#CFC0B1] pt-5">
+                <h2 className="text-base font-semibold text-[#211B1D]">{title}</h2>
+                <p className="text-sm leading-relaxed text-[#4E3D41]">{body}</p>
+              </div>
+            ))}
+          </div>
+          <div className="rounded-[6px] border border-[#DFD2C5] bg-white p-6 text-xs leading-relaxed text-[#4E3D41]">
+            <strong className="text-[#211B1D]">Compliance honesty notice:</strong> Tessera is built
+            around least-privilege, auditability, and data-minimization principles aligned with
+            enterprise security reviews. Independent third-party attestations (such as SOC 2 or ISO
+            27001) require formal external examination and are not claimed prior to completion.
+          </div>
+        </div>
+      </section>
+    </PublicShell>
+  );
+}
+
+export function PublicIntegrationsPage() {
+  const groups = [
+    ['Active local adapters (ready today)', ['Manual CSV / Registry Import', 'Internal Workspace Graph', 'Local A2A Test Agent Gateway (Helios)']],
+    ['Email & calendar (customer credentials required)', ['Google Workspace (Gmail metadata & Calendar)', 'Microsoft 365 (Outlook & Exchange)', 'Cal.com / Scheduling links']],
+    ['CRM & recruiting (customer credentials required)', ['Salesforce', 'HubSpot', 'Affinity', 'Attio', 'Greenhouse']],
+    ['Collaboration & identity (customer credentials required)', ['Slack', 'Microsoft Teams', 'SAML 2.0 / OIDC SSO', 'SCIM 2.0 Directory Sync']],
+  ];
+
+  return (
+    <PublicShell>
+      <EditorialHero
+        eyebrow="Integrations"
+        title="Optional by design. Metadata-first by default."
+        subtitle="Tessera delivers full value without connecting an email inbox. External adapters require your organization’s own OAuth or API credentials."
+      />
+      <section className="bg-salon-ivory py-20 text-[#211B1D]">
+        <div className="mx-auto max-w-[1200px] grid gap-10 px-6 md:grid-cols-2 lg:px-8">
+          {groups.map(([heading, items]) => (
+            <div key={heading as string} className="space-y-4 border-t border-[#CFC0B1] pt-5">
+              <h2 className="text-base font-semibold text-[#211B1D]">{heading as string}</h2>
+              <ul className="space-y-2 text-sm text-[#4E3D41]">
+                {(items as string[]).map((item) => (
+                  <li key={item} className="flex items-center gap-2.5">
+                    <Check className="h-3.5 w-3.5 text-[#8E623B] shrink-0" />
+                    <span>{item}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ))}
+        </div>
+      </section>
+    </PublicShell>
+  );
+}
+
+export function PricingPage() {
+  const [billingCycle, setBillingCycle] = useState<BillingCycle>('annual');
+  const [currency, setCurrency] = useState<CurrencyCode>('USD');
+  const plans = Object.values(BILLING_PLANS);
+  const curDef = CURRENCIES[currency];
+
+  const rows = [
+    ['Included seats', '1', '15', '50', '250'],
+    ['Extra seat pricing', '$65 / mo', '$35 / mo', '$28 / mo', '$18 / mo'],
+    ['Active standing intentions', '5', '40', '150', 'Unlimited'],
+    ['Agent autonomy ceiling', 'Levels 0–3', 'Levels 0–3', 'Levels 0–3', 'Configurable 0–3'],
+    ['Mutual-consent rooms', 'Included', 'Included', 'Included', 'Included'],
+    ['Workflow hubs (Templates, Salons, .ics)', 'Included', 'Included', 'Included', 'Included'],
+    ['Shared org graph & CSV/vCard import', '—', 'Included', 'Included', 'Included'],
+    ['API keys & signed webhooks', '—', 'Included', 'Included', 'Included'],
+    ['Compliance readiness workbench', '—', '—', 'Included', 'Included'],
+    ['Audit log retention', '90 days', '365 days', '730 days', 'Custom (up to 10y)'],
+    ['SSO / OIDC / SCIM readiness', '—', '—', 'OIDC ready', 'SAML + SCIM 2.0'],
+    ['Paid introduction priority', 'Never', 'Never', 'Never', 'Never'],
+  ];
+
+  return (
+    <PublicShell>
+      <EditorialHero
+        eyebrow="Pricing & Editions"
+        title="Straightforward commercial licensing."
+        subtitle="Subscription tiers cover seat capacity, governance depth, and support. Tessera never sells introduction priority, ranking boosts, or contact lists."
+        actionTo={`/org/checkout?plan=team&cycle=${billingCycle}&currency=${currency}`}
+        actionLabel="Open Paystack Checkout"
+      />
+      <section className="bg-salon-ivory py-20 text-[#211B1D]">
+        <div className="mx-auto max-w-[1200px] space-y-12 px-6 lg:px-8">
+          <div className="flex flex-wrap items-center justify-between gap-4 rounded-[6px] border border-[#DFD2C5] bg-white p-4">
+            <div className="inline-flex rounded-[4px] border border-[#DFD2C5] bg-[#F5EFE8] p-1 text-xs">
+              <button
+                type="button"
+                onClick={() => setBillingCycle('monthly')}
+                className={`rounded-[3px] px-3 py-1.5 font-medium cursor-pointer transition-colors ${
+                  billingCycle === 'monthly' ? 'bg-white text-[#211B1D] shadow-xs' : 'text-[#614E53]'
+                }`}
+              >
+                Monthly
+              </button>
+              <button
+                type="button"
+                onClick={() => setBillingCycle('annual')}
+                className={`rounded-[3px] px-3 py-1.5 font-medium cursor-pointer transition-colors ${
+                  billingCycle === 'annual' ? 'bg-white text-[#211B1D] shadow-xs' : 'text-[#614E53]'
+                }`}
+              >
+                Annual (save 20%)
+              </button>
+            </div>
+            <div className="flex items-center gap-3">
+              <label htmlFor="pricing-currency" className="text-xs font-medium text-[#4E3D41]">
+                Display currency
+              </label>
+              <select
+                id="pricing-currency"
+                value={currency}
+                onChange={(e) => setCurrency(e.target.value as CurrencyCode)}
+                className="h-9 rounded-[4px] border border-[#C5B3A2] bg-white px-2.5 text-xs text-[#211B1D]"
+              >
+                {Object.values(CURRENCIES).map((c) => (
+                  <option key={c.code} value={c.code}>
+                    {c.label}{c.paystackSupported ? '' : ' · settled in USD'}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="grid gap-5 md:grid-cols-2 lg:grid-cols-4">
+            {plans.map((p) => {
+              const effectiveMonthlyUsd = billingCycle === 'annual' ? Math.round(p.monthlyUsd * 0.8) : p.monthlyUsd;
+              const isFeatured = p.key === 'team';
+              return (
+                <div
+                  key={p.key}
+                  className={`flex flex-col justify-between gap-6 rounded-[6px] border p-6 ${
+                    isFeatured
+                      ? 'border-[#4B303B] bg-[#25161F] text-salon-ivory'
+                      : 'border-[#DFD2C5] bg-white text-[#211B1D]'
+                  }`}
+                >
+                  <div className="space-y-4">
+                    <div className="space-y-1">
+                      <p className={`text-xs font-semibold uppercase tracking-[0.12em] ${isFeatured ? 'text-salon-gold' : 'text-[#8E623B]'}`}>
+                        {p.includedSeats} {p.includedSeats === 1 ? 'seat' : 'seats'} included
+                      </p>
+                      <h2 className="font-display text-2xl font-normal">{p.name}</h2>
+                      <p className={`text-xs leading-relaxed ${isFeatured ? 'text-salon-blush' : 'text-[#4E3D41]'}`}>
+                        {p.tagline}
+                      </p>
+                    </div>
+                    <div className="space-y-0.5">
+                      <p className="font-mono text-2xl font-semibold tabular-nums">
+                        {formatCurrencyMajorFromUsd(effectiveMonthlyUsd, currency)}
+                        <span className={`text-xs font-normal ${isFeatured ? 'text-salon-blush/80' : 'text-[#614E53]'}`}> / mo</span>
+                      </p>
+                      <p className={`text-[11px] ${isFeatured ? 'text-salon-blush/75' : 'text-[#614E53]'}`}>
+                        {billingCycle === 'annual' ? 'Billed annually · 20% off' : 'Billed monthly'}
+                      </p>
+                    </div>
+                    <ul className={`space-y-2 border-t pt-4 text-xs ${isFeatured ? 'border-salon-ivory/15 text-salon-blush' : 'border-[#E5D9CD] text-[#4E3D41]'}`}>
+                      {p.highlights.map((h) => (
+                        <li key={h} className="flex items-start gap-2">
+                          <Check className={`mt-0.5 h-3.5 w-3.5 shrink-0 ${isFeatured ? 'text-salon-gold' : 'text-[#8E623B]'}`} />
+                          <span>{h}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                  <Link to={`/org/checkout?plan=${p.key}&cycle=${billingCycle}&currency=${currency}`}>
+                    <Button variant={isFeatured ? 'champagne' : 'primary'} size="sm" className="w-full">
+                      <span>Start Checkout</span>
+                      <ArrowRight className="h-3.5 w-3.5" />
+                    </Button>
+                  </Link>
+                </div>
+              );
+            })}
+          </div>
+
+          <div className="overflow-x-auto rounded-[6px] border border-[#DFD2C5] bg-white">
+            <table className="w-full min-w-[680px] text-left text-sm">
+              <thead className="border-b border-[#DFD2C5] bg-[#F5EFE8]">
+                <tr>
+                  <th className="px-5 py-4 font-semibold text-[#211B1D]">Capability</th>
+                  {plans.map((p) => {
+                    const eff = billingCycle === 'annual' ? Math.round(p.monthlyUsd * 0.8) : p.monthlyUsd;
+                    return (
+                      <th key={p.key} className="px-5 py-4 font-semibold text-[#211B1D]">
+                        {p.name}
+                        <div className="font-mono text-xs font-normal tabular-nums text-[#8E623B]">
+                          {formatCurrencyMajorFromUsd(eff, currency)} / mo
+                        </div>
+                      </th>
+                    );
+                  })}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#E5D9CD]">
+                {rows.map((r) => (
+                  <tr key={r[0]}>
+                    <td className="px-5 py-3.5 font-medium text-[#211B1D]">{r[0]}</td>
+                    {r.slice(1).map((cell, i) => (
+                      <td key={i} className="px-5 py-3.5 text-xs text-[#4E3D41]">
+                        {cell}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <p className="text-xs leading-relaxed text-[#614E53]">
+            Commercial checkout runs through Paystack (Card, Bank Transfer, USSD, Mobile Money, and
+            Direct Bank). NGN, USD, GHS, KES, and ZAR settle directly; {!curDef.paystackSupported ? `${curDef.code} quotes are indicative and settle in USD. ` : 'GBP and EUR display indicative conversions settled in USD. '}
+            Live Paystack charges require server-side PAYSTACK_SECRET_KEY configuration; demonstration
+            sandbox sessions use an isolated checkout without charging any card.
+          </p>
+        </div>
+      </section>
+    </PublicShell>
+  );
+}
+
+export function AboutPage() {
+  return (
+    <PublicShell>
+      <EditorialHero
+        eyebrow="About Tessera"
+        title="An independent venture by AI Azimara."
+        subtitle="Built around a single conviction: the most valuable connections happen when technology enforces restraint, clarity, and mutual permission."
+      />
+      <section className="bg-salon-ivory py-20 text-[#211B1D]">
+        <div className="mx-auto max-w-[1200px] space-y-16 px-6 lg:px-8">
+          <div className="grid gap-12 lg:grid-cols-12">
+            <div className="space-y-4 lg:col-span-7">
+              <h2 className="font-display text-2xl sm:text-3xl">Why the name Tessera</h2>
+              <p className="text-sm leading-relaxed text-[#4E3D41]">
+                In classical antiquity, a <em>tessera hospitalis</em> was a small token of bronze,
+                ivory, or stone broken into two complementary halves. Each half was kept separately;
+                only when reunited did the matching seam prove reciprocal trust and grant entrance.
+              </p>
+              <p className="text-sm leading-relaxed text-[#4E3D41]">
+                Tessera brings that exact discipline to enterprise relationship intelligence.
+                Evaluations occur quietly behind closed doors; identities unite only when both
+                halves—and any trusted intermediary—consent.
+              </p>
+            </div>
+            <div className="space-y-4 rounded-[6px] border border-[#DFD2C5] bg-white p-6 lg:col-span-5">
+              <p className="text-xs font-semibold uppercase tracking-[0.12em] text-[#8E623B]">
+                Identity system
+              </p>
+              <div className="flex items-center justify-between gap-4 border-b border-[#E5D9CD] pb-4">
+                <TesseraMark tone="dark" size="lg" />
+                <div className="rounded-[4px] bg-salon-aubergine px-3 py-2">
+                  <TesseraMark tone="light" size="sm" />
+                </div>
+              </div>
+              <p className="text-xs leading-relaxed text-[#4E3D41]">
+                Keep clear space equal to half the mark height on all sides. Never recolor the two
+                arcs with neon gradients, tilt the seam, or fuse them before consent is expressed.
+              </p>
+            </div>
+          </div>
+
+          <div className="grid gap-8 border-t border-[#CFC0B1] pt-10 lg:grid-cols-2">
+            <div className="space-y-3">
+              <h3 className="font-display text-2xl text-[#211B1D]">Editorial lineage</h3>
+              <p className="text-sm leading-relaxed text-[#4E3D41]">
+                Our visual direction—“The Private Salon”—marries burgundy-plaster print elegance
+                with warm-ivory analytical precision. Three visual studies were evaluated during
+                architecture (Private Salon, Network Atelier, and Institutional Intelligence), with
+                Private Salon selected for its unmistakable calm and human authority.
+              </p>
+            </div>
+            <EditorialImage
+              src={ASSETS.brassToken}
+              alt="Split brushed brass tessera token on wine paper"
+              className="aspect-[16/10] rounded-[4px] border border-[#DFD2C5]"
+            />
+          </div>
+        </div>
+      </section>
+    </PublicShell>
+  );
+}
+
+export function LegalPage({ kind }: { kind: 'privacy' | 'terms' }) {
+  const isPrivacy = kind === 'privacy';
+  return (
+    <PublicShell>
+      <EditorialHero
+        eyebrow="Legal & Governance"
+        title={isPrivacy ? 'Privacy Notice' : 'Terms of Service'}
+        subtitle={
+          isPrivacy
+            ? 'How Tessera handles workspace data, consent records, visibility tiers, and user-initiated exports.'
+            : 'Conditions governing commercial and demonstration use of the Tessera platform.'
+        }
+        actionTo="/contact"
+        actionLabel="Contact governance team"
+      />
+      <section className="bg-salon-ivory py-16 text-[#211B1D]">
+        <div className="mx-auto max-w-3xl space-y-8 px-6 text-sm leading-relaxed text-[#4E3D41] lg:px-8">
+          {isPrivacy ? (
+            <>
+              <div className="space-y-2">
+                <h2 className="text-base font-semibold text-[#211B1D]">1. Data minimization & ownership</h2>
+                <p>You retain ownership of every profile field, standing intention, offer, and note entered into Tessera. Fields classified as “Never use for matching” are excluded from discovery and external agent exchanges.</p>
+              </div>
+              <div className="space-y-2">
+                <h2 className="text-base font-semibold text-[#211B1D]">2. Mutual-consent disclosure</h2>
+                <p>Personal names, employers, and titles in blind proposals are withheld from counterparties until every required participant records explicit approval for the active proposal version. Direct email addresses require a separate post-reveal toggle.</p>
+              </div>
+              <div className="space-y-2">
+                <h2 className="text-base font-semibold text-[#211B1D]">3. Revocation & portability</h2>
+                <p>Pending approvals may be withdrawn prior to identity release. You may revoke active consent records, add block rules, and download a portable JSON export of permitted personal records from the Privacy Center at any time.</p>
+              </div>
+              <div className="space-y-2">
+                <h2 className="text-base font-semibold text-[#211B1D]">4. Demonstration workspace</h2>
+                <p>The public demonstration sandbox runs exclusively on synthetic records isolated from live customer tenants.</p>
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="space-y-2">
+                <h2 className="text-base font-semibold text-[#211B1D]">1. Acceptable use</h2>
+                <p>Tessera may not be used for automated cold outreach, contact scraping, harvesting or reselling personal data, or circumventing block and suppression rules.</p>
+              </div>
+              <div className="space-y-2">
+                <h2 className="text-base font-semibold text-[#211B1D]">2. Human responsibility</h2>
+                <p>Supervised agents assist with preparation, ranking, and drafting strictly up to Autonomy Level 3. Every introduction approval and disclosure remains the responsibility of an authorized human participant.</p>
+              </div>
+              <div className="space-y-2">
+                <h2 className="text-base font-semibold text-[#211B1D]">3. External integrations & AI outputs</h2>
+                <p>Optional third-party connectors rely on customer-supplied credentials. AI-assisted summaries and draft briefs are advisory and should be verified before relying on them in commercial decisions.</p>
+              </div>
+            </>
+          )}
+        </div>
+      </section>
+    </PublicShell>
+  );
+}

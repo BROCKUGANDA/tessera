@@ -1,0 +1,245 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-display: 'Playfair Display', Georgia, 'Times New Roman', serif;
+  --font-sans: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --color-salon-void: #140B10;
+  --color-salon-aubergine: #25161F;
+  --color-salon-plum: #341F2B;
+  --color-salon-wine: #4B303B;
+  --color-salon-burgundy: #5F3B49;
+  --color-salon-rose: #C8A0A6;
+  --color-salon-blush: #E4D0D2;
+  --color-salon-champagne: #C69B73;
+  --color-salon-gold: #DDC09A;
+  --color-salon-bronze: #8E623B;
+  --color-salon-ivory: #F7F1EA;
+  --color-salon-parchment: #EEE4DB;
+  --color-salon-linen: #E5D9CD;
+
+  --color-canvas: var(--ts-canvas);
+  --color-surface: var(--ts-surface);
+  --color-surface-muted: var(--ts-surface-muted);
+  --color-surface-hover: var(--ts-surface-hover);
+  --color-line: var(--ts-line);
+  --color-line-strong: var(--ts-line-strong);
+  --color-ink: var(--ts-ink);
+  --color-ink-secondary: var(--ts-ink-secondary);
+  --color-ink-muted: var(--ts-ink-muted);
+  --color-accent: var(--ts-accent);
+  --color-accent-hover: var(--ts-accent-hover);
+  --color-accent-ink: var(--ts-accent-ink);
+  --color-warm: var(--ts-warm);
+  --color-warm-soft: var(--ts-warm-soft);
+  --color-sidebar: var(--ts-sidebar);
+  --color-sidebar-line: var(--ts-sidebar-line);
+  --color-sidebar-hover: var(--ts-sidebar-hover);
+  --color-tone-ok: var(--ts-ok);
+  --color-tone-warn: var(--ts-warn);
+  --color-tone-danger: var(--ts-danger);
+  --color-tone-blind: var(--ts-blind);
+}
+
+:root {
+  color-scheme: light;
+  --ts-canvas: #F7F1EA;
+  --ts-surface: #FFFFFF;
+  --ts-surface-muted: #F1E8DF;
+  --ts-surface-hover: #EAE0D5;
+  --ts-line: #DFD2C5;
+  --ts-line-strong: #C5B3A2;
+  --ts-ink: #211B1D;
+  --ts-ink-secondary: #433438;
+  --ts-ink-muted: #614E53;
+  --ts-accent: #4B303B;
+  --ts-accent-hover: #38222B;
+  --ts-accent-ink: #FBF7F2;
+  --ts-warm: #8E623B;
+  --ts-warm-soft: #F3E7DA;
+  --ts-sidebar: #25161F;
+  --ts-sidebar-line: rgba(244, 236, 228, 0.12);
+  --ts-sidebar-hover: rgba(221, 192, 154, 0.1);
+  --ts-ok: #265C44;
+  --ts-warn: #865518;
+  --ts-danger: #8A2937;
+  --ts-blind: #5B3548;
+}
+
+.dark {
+  color-scheme: dark;
+  --ts-canvas: #170E13;
+  --ts-surface: #22141C;
+  --ts-surface-muted: #2B1A24;
+  --ts-surface-hover: #35212D;
+  --ts-line: #432D3A;
+  --ts-line-strong: #5E4253;
+  --ts-ink: #F5EDE5;
+  --ts-ink-secondary: #DDD0C9;
+  --ts-ink-muted: #C2AFA9;
+  --ts-accent: #DDC09A;
+  --ts-accent-hover: #E9D2B3;
+  --ts-accent-ink: #1D1118;
+  --ts-warm: #DDC09A;
+  --ts-warm-soft: rgba(198, 155, 115, 0.14);
+  --ts-sidebar: #130B10;
+  --ts-sidebar-line: rgba(245, 237, 229, 0.1);
+  --ts-sidebar-hover: rgba(221, 192, 154, 0.12);
+  --ts-ok: #88C6A7;
+  --ts-warn: #E6BC7B;
+  --ts-danger: #EA9CA7;
+  --ts-blind: #DBB7C8;
+}
+
+.force-light {
+  color-scheme: light;
+  --ts-canvas: #F7F1EA;
+  --ts-surface: #FFFFFF;
+  --ts-surface-muted: #F1E8DF;
+  --ts-surface-hover: #EAE0D5;
+  --ts-line: #DFD2C5;
+  --ts-line-strong: #C5B3A2;
+  --ts-ink: #211B1D;
+  --ts-ink-secondary: #433438;
+  --ts-ink-muted: #614E53;
+  --ts-accent: #4B303B;
+  --ts-accent-hover: #38222B;
+  --ts-accent-ink: #FBF7F2;
+  --ts-warm: #8E623B;
+  --ts-warm-soft: #F3E7DA;
+  --ts-ok: #265C44;
+  --ts-warn: #865518;
+  --ts-danger: #8A2937;
+  --ts-blind: #5B3548;
+  --color-canvas: #F7F1EA;
+  --color-surface: #FFFFFF;
+  --color-surface-muted: #F1E8DF;
+  --color-surface-hover: #EAE0D5;
+  --color-line: #DFD2C5;
+  --color-line-strong: #C5B3A2;
+  --color-ink: #211B1D;
+  --color-ink-secondary: #433438;
+  --color-ink-muted: #614E53;
+  --color-accent: #4B303B;
+  --color-accent-hover: #38222B;
+  --color-accent-ink: #FBF7F2;
+  --color-warm: #8E623B;
+  --color-warm-soft: #F3E7DA;
+  --color-tone-ok: #265C44;
+  --color-tone-warn: #865518;
+  --color-tone-danger: #8A2937;
+  --color-tone-blind: #5B3548;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    background-color: var(--ts-canvas);
+    color: var(--ts-ink);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    scroll-behavior: smooth;
+  }
+
+  body {
+    margin: 0;
+    min-height: 100vh;
+    overflow-x: clip;
+  }
+
+  h1, h2, .font-editorial {
+    text-wrap: balance;
+  }
+
+  html {
+    font-variant-numeric: tabular-nums;
+  }
+
+  .grain,
+  .architectural-grain {
+    position: relative;
+    isolation: isolate;
+  }
+
+  .grain::after,
+  .architectural-grain::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    z-index: 1;
+    opacity: 0.035;
+    mix-blend-mode: overlay;
+    background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+    background-size: 220px 220px;
+  }
+
+  p {
+    text-wrap: pretty;
+  }
+
+  :focus-visible {
+    outline: 2px solid #C69B73;
+    outline-offset: 2px;
+  }
+}
+
+.salon-grain {
+  background-image:
+    radial-gradient(ellipse 80% 60% at 70% 10%, rgba(198, 155, 115, 0.12), transparent 60%),
+    radial-gradient(ellipse 60% 50% at 15% 85%, rgba(200, 160, 166, 0.1), transparent 55%),
+    linear-gradient(180deg, #25161F 0%, #2C1A24 45%, #20121A 100%);
+}
+
+.salon-wine-sheet {
+  background-image:
+    radial-gradient(ellipse 75% 55% at 85% 15%, rgba(200, 160, 166, 0.14), transparent 60%),
+    linear-gradient(160deg, #533642 0%, #422934 55%, #341F28 100%);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.skip-link {
+  position: absolute;
+  left: -9999px;
+  top: 0;
+  z-index: 100;
+  background: #DDC09A;
+  color: #1D1118;
+  padding: 0.65rem 1rem;
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.skip-link:focus {
+  left: 0.75rem;
+  top: 0.75rem;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+@media print {
+  aside, header, .no-print {
+    display: none !important;
+  }
+  body, html {
+    background: #ffffff !important;
+    color: #111111 !important;
+  }
+  .print-receipt {
+    border: none !important;
+    box-shadow: none !important;
+    padding: 0 !important;
+  }
+}

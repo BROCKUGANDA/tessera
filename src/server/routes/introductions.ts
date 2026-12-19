@@ -1,0 +1,922 @@
+import crypto from 'node:crypto';
+import { Router } from 'express';
+import { and, asc, desc, eq } from 'drizzle-orm';
+import { z } from 'zod';
+import { db } from '../../db/index.ts';
+import * as s from '../../db/schema.ts';
+import type { AuthedRequest } from '../middleware/auth.ts';
+import {
+  evaluateApprovalAction,
+  evaluateWithdrawAction,
+  projectParticipantForViewer,
+  isRevealedState,
+  TERMINAL_STATES,
+  type IntroductionState,
+  type ParticipantRecord,
+} from '../../domain/introductionStateMachine.ts';
+import { evaluatePolicy } from '../../domain/policyEngine.ts';
+import { appendAuditEvent, recordSecurityEvent } from '../services/audit.ts';
+import { draftIntroBriefWithAi, AiUnavailableError } from '../services/ai.ts';
+
+function toParticipantRecord(r: typeof s.introductionParticipants.$inferSelect): ParticipantRecord {
+  return {
+    id: r.id,
+    role: r.role as ParticipantRecord['role'],
+    userId: r.userId,
+    displayName: r.displayName,
+    title: r.title,
+    organizationName: r.organizationName,
+    email: r.email,
+    anonymizedLabel: r.anonymizedLabel,
+    approvalStatus: r.approvalStatus as ParticipantRecord['approvalStatus'],
+    approvedVersion: r.approvedVersion,
+    contactShared: r.contactShared,
+    feedbackRating: r.feedbackRating,
+    feedbackNote: r.feedbackNote,
+    respondedAt: r.respondedAt,
+  };
+}
+
+export function createIntroductionsRouter(): Router {
+  const router = Router();
+
+  async function loadProjectedProposal(proposalId: string, orgId: string, viewerUserId: string) {
+    const [proposal] = await db
+      .select()
+      .from(s.introductionProposals)
+      .where(and(eq(s.introductionProposals.id, proposalId), eq(s.introductionProposals.organizationId, orgId)));
+    if (!proposal) return null;
+
+    const partRows = await db
+      .select()
+      .from(s.introductionParticipants)
+      .where(eq(s.introductionParticipants.proposalId, proposalId));
+    const events = await db
+      .select()
+      .from(s.introductionEvents)
+      .where(eq(s.introductionEvents.proposalId, proposalId))
+      .orderBy(asc(s.introductionEvents.createdAt));
+
+    const state = proposal.state as IntroductionState;
+    const revealed = isRevealedState(state);
+    const participants = partRows.map((p) =>
+      projectParticipantForViewer(toParticipantRecord(p), state, viewerUserId, 'requester'),
+    );
+
+    let room: (typeof s.introductionRooms.$inferSelect & { messages: Array<typeof s.introductionMessages.$inferSelect> }) | null = null;
+    if (revealed) {
+      const [roomRow] = await db
+        .select()
+        .from(s.introductionRooms)
+        .where(eq(s.introductionRooms.proposalId, proposalId));
+      if (roomRow) {
+        const messages = await db
+          .select()
+          .from(s.introductionMessages)
+          .where(eq(s.introductionMessages.roomId, roomRow.id))
+          .orderBy(asc(s.introductionMessages.createdAt));
+        room = { ...roomRow, messages };
+      }
+    }
+
+    return {
+      ...proposal,
+      isRevealed: revealed,
+      participants,
+      events,
+      room,
+    };
+  }
+
+  // GET /api/v1/introductions
+  router.get('/introductions', async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      const rows = await db
+        .select()
+        .from(s.introductionProposals)
+        .where(eq(s.introductionProposals.organizationId, actor.organizationId))
+        .orderBy(desc(s.introductionProposals.updatedAt));
+
+      const allParts = await db.select().from(s.introductionParticipants);
+      const partsByProp = new Map<string, Array<typeof s.introductionParticipants.$inferSelect>>();
+      for (const p of allParts) {
+        const list = partsByProp.get(p.proposalId) ?? [];
+        list.push(p);
+        partsByProp.set(p.proposalId, list);
+      }
+
+      const projected = rows.map((prop) => {
+        const state = prop.state as IntroductionState;
+        const parts = (partsByProp.get(prop.id) ?? []).map((p) =>
+          projectParticipantForViewer(toParticipantRecord(p), state, actor.userId, 'requester'),
+        );
+        return {
+          ...prop,
+          isRevealed: isRevealedState(state),
+          participants: parts,
+        };
+      });
+
+      res.json({ introductions: projected });
+    } catch (err) {
+      console.error('GET /introductions failed:', err instanceof Error ? err.message : err);
+      res.status(500).json({ error: 'Unable to load introductions.' });
+    }
+  });
+
+  // GET /api/v1/introductions/:id
+  router.get('/introductions/:id', async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      const projected = await loadProjectedProposal(String(req.params.id), actor.organizationId, actor.userId);
+      if (!projected) {
+        res.status(404).json({ error: 'Introduction proposal not found.' });
+        return;
+      }
+      res.json({ introduction: projected });
+    } catch {
+      res.status(500).json({ error: 'Unable to load introduction proposal.' });
+    }
+  });
+
+  // POST /api/v1/introductions (create blind proposal from match or person)
+  router.post('/introductions', async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      const schema = z.object({
+        matchId: z.string().optional(),
+        personId: z.string().optional(),
+        title: z.string().min(3).max(160).optional(),
+        requiresConnector: z.boolean().optional(),
+      });
+      const parsed = schema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Provide a valid matchId or personId.' });
+        return;
+      }
+
+      let targetPersonId = parsed.data.personId;
+      let intentId: string | null = null;
+      let connectorPersonId: string | null = null;
+      let sharedReasons: string[] = [];
+
+      if (parsed.data.matchId) {
+        const [match] = await db
+          .select()
+          .from(s.matchCandidates)
+          .where(
+            and(
+              eq(s.matchCandidates.id, parsed.data.matchId),
+              eq(s.matchCandidates.organizationId, actor.organizationId),
+            ),
+          );
+        if (!match) {
+          res.status(404).json({ error: 'Match candidate not found.' });
+          return;
+        }
+        targetPersonId = match.personId;
+        intentId = match.intentId;
+        connectorPersonId = match.connectorPersonId;
+        sharedReasons = match.signals.slice(0, 3).map((sg) => sg.rationale);
+      }
+
+      if (!targetPersonId) {
+        res.status(400).json({ error: 'A target candidate is required.' });
+        return;
+      }
+
+      const [person] = await db
+        .select()
+        .from(s.people)
+        .where(and(eq(s.people.id, targetPersonId), eq(s.people.organizationId, actor.organizationId)));
+      if (!person) {
+        res.status(404).json({ error: 'Candidate not found in authorized scope.' });
+        return;
+      }
+
+      // Check suppression & policy
+      const supRows = await db
+        .select()
+        .from(s.suppressionRules)
+        .where(
+          and(
+            eq(s.suppressionRules.organizationId, actor.organizationId),
+            eq(s.suppressionRules.counterpartyKey, person.id),
+            eq(s.suppressionRules.active, true),
+          ),
+        );
+      const decision = evaluatePolicy({
+        actorUserId: actor.userId,
+        actorOrganizationId: actor.organizationId,
+        actorRole: actor.role,
+        targetOrganizationId: person.organizationId,
+        visibilityScope: person.visibilityScope as 'public' | 'approved_network' | 'private_agent' | 'confidential_enterprise' | 'never_match',
+        action: 'create_proposal',
+        isSuppressed: supRows.length > 0,
+      });
+      if (!decision.allowed) {
+        await appendAuditEvent({
+          organizationId: actor.organizationId,
+          actorUserId: actor.userId,
+          actorLabel: actor.displayName,
+          action: 'policy.suppression_hit',
+          resourceType: 'person',
+          resourceId: person.id,
+          outcome: 'denied',
+          summary: decision.reason,
+          correlationId: req.correlationId,
+          isDemo: actor.isSandbox,
+        });
+        res.status(403).json({ error: decision.reason });
+        return;
+      }
+
+      const [profile] = await db.select().from(s.userProfiles).where(eq(s.userProfiles.userId, actor.userId));
+      const [company] = person.companyId
+        ? await db.select().from(s.companies).where(eq(s.companies.id, person.companyId))
+        : [undefined];
+      const [connector] = connectorPersonId
+        ? await db.select().from(s.people).where(eq(s.people.id, connectorPersonId))
+        : [undefined];
+      const requiresConnector = parsed.data.requiresConnector ?? Boolean(connector);
+
+      const proposalId = `intro_${crypto.randomBytes(6).toString('hex')}`;
+      const title = parsed.data.title || `${person.industry} introduction (${person.region})`;
+      const initialState: IntroductionState = requiresConnector
+        ? 'awaiting_connector_approval'
+        : 'awaiting_participant_approvals';
+
+      await db.insert(s.introductionProposals).values({
+        id: proposalId,
+        organizationId: actor.organizationId,
+        intentId,
+        matchId: parsed.data.matchId ?? null,
+        title,
+        anonymizedHeadline: `${person.seniority} · ${person.anonymizedDescriptor}`,
+        anonymizedSummary: `A potential professional connection has been identified with ${person.anonymizedDescriptor} (${person.industry}, ${person.region}). Their identity and private profile remain undisclosed unless all required participants approve version 1.`,
+        sharedOverlapReasons:
+          sharedReasons.length > 0
+            ? sharedReasons
+            : [
+                `Sector alignment in ${person.industry}.`,
+                `Regional alignment in ${person.region}.`,
+                'Mutual blind approval is required prior to identity release.',
+              ],
+        sectorLabel: person.industry,
+        regionLabel: person.region,
+        state: initialState,
+        version: 1,
+        requiresConnector,
+        connectorLabel: connector ? 'Trusted shared intermediary (pending confirmation)' : null,
+        expiresAt: new Date(Date.now() + 14 * 86_400_000),
+        createdByUserId: actor.userId,
+        isDemo: actor.isSandbox,
+      });
+
+      await db.insert(s.introductionParticipants).values([
+        {
+          id: `ip_${crypto.randomBytes(5).toString('hex')}`,
+          proposalId,
+          role: 'requester',
+          userId: actor.userId,
+          displayName: profile?.fullName || actor.displayName,
+          title: profile?.title || 'Member',
+          organizationName: profile?.currentOrganization || 'Workspace',
+          email: actor.email,
+          anonymizedLabel: `${profile?.title || 'Executive'} (${profile?.regions?.[0] || 'Global'})`,
+          approvalStatus: 'pending',
+        },
+        {
+          id: `ip_${crypto.randomBytes(5).toString('hex')}`,
+          proposalId,
+          role: 'counterparty',
+          personId: person.id,
+          displayName: person.fullName,
+          title: person.title,
+          organizationName: company?.name || 'Undisclosed',
+          email: person.email,
+          anonymizedLabel: person.anonymizedDescriptor,
+          approvalStatus: 'pending',
+        },
+        ...(requiresConnector
+          ? [
+              {
+                id: `ip_${crypto.randomBytes(5).toString('hex')}`,
+                proposalId,
+                role: 'connector' as const,
+                personId: connector?.id ?? null,
+                displayName: connector?.fullName || 'Shared Intermediary',
+                title: connector?.title || 'Advisor',
+                organizationName: 'Approved Network',
+                email: connector?.email ?? null,
+                anonymizedLabel: 'Trusted shared intermediary',
+                approvalStatus: 'pending' as const,
+              },
+            ]
+          : []),
+      ]);
+
+      await db.insert(s.introductionEvents).values({
+        id: `ie_${crypto.randomBytes(5).toString('hex')}`,
+        proposalId,
+        fromState: 'proposal_created',
+        toState: initialState,
+        actorLabel: actor.displayName,
+        summary: 'Anonymized proposal v1 prepared after deterministic policy and suppression checks.',
+      });
+
+      if (parsed.data.matchId) {
+        await db
+          .update(s.matchCandidates)
+          .set({ status: 'proposed' })
+          .where(eq(s.matchCandidates.id, parsed.data.matchId));
+      }
+
+      await appendAuditEvent({
+        organizationId: actor.organizationId,
+        actorUserId: actor.userId,
+        actorLabel: actor.displayName,
+        action: 'introduction.proposal_created',
+        resourceType: 'introduction',
+        resourceId: proposalId,
+        summary: `Created blind proposal v1 "${title}" (requiresConnector=${requiresConnector}).`,
+        correlationId: req.correlationId,
+        isDemo: actor.isSandbox,
+      });
+
+      const projected = await loadProjectedProposal(proposalId, actor.organizationId, actor.userId);
+      res.status(201).json({ introduction: projected });
+    } catch (err) {
+      console.error('POST /introductions failed:', err instanceof Error ? err.message : err);
+      res.status(500).json({ error: 'Unable to create introduction proposal.' });
+    }
+  });
+
+  // POST /api/v1/introductions/:id/approve (Transactional state machine + atomic coordinated reveal)
+  router.post('/introductions/:id/approve', async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      const proposalId = String(req.params.id);
+      const schema = z.object({
+        proposalVersion: z.number().int().min(1),
+        actAsRole: z.enum(['requester', 'counterparty', 'connector']).optional().default('requester'),
+        authorizedCategories: z
+          .array(z.string())
+          .default(['name', 'title', 'organization', 'approved_summary']),
+        note: z.string().max(400).optional().default(''),
+      });
+      const parsed = schema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Invalid approval payload.' });
+        return;
+      }
+
+      // Only sandbox sessions may simulate counterparty/connector responses for testing!
+      const isSimulated = parsed.data.actAsRole !== 'requester';
+      if (isSimulated && !actor.isSandbox) {
+        res.status(403).json({
+          error: 'Only the designated participant may submit their own approval on live workspaces.',
+        });
+        return;
+      }
+
+      const [proposal] = await db
+        .select()
+        .from(s.introductionProposals)
+        .where(and(eq(s.introductionProposals.id, proposalId), eq(s.introductionProposals.organizationId, actor.organizationId)));
+      if (!proposal) {
+        res.status(404).json({ error: 'Introduction proposal not found.' });
+        return;
+      }
+
+      const partRows = await db
+        .select()
+        .from(s.introductionParticipants)
+        .where(eq(s.introductionParticipants.proposalId, proposalId));
+
+      const evalResult = evaluateApprovalAction(
+        {
+          id: proposal.id,
+          state: proposal.state as IntroductionState,
+          version: proposal.version,
+          requiresConnector: proposal.requiresConnector,
+          expiresAt: proposal.expiresAt,
+          participants: partRows.map(toParticipantRecord),
+        },
+        parsed.data.actAsRole,
+        parsed.data.proposalVersion,
+      );
+
+      if (!evalResult.ok) {
+        if (evalResult.code === 'ALREADY_APPROVED' || evalResult.code === 'VERSION_MISMATCH' || evalResult.code === 'TERMINAL') {
+          await recordSecurityEvent({
+            organizationId: actor.organizationId,
+            severity: 'medium',
+            eventType: 'consent_replay_or_version_mismatch',
+            summary: `Rejected approval (${evalResult.code}) on proposal ${proposalId}: ${evalResult.reason}`,
+            isDemo: actor.isSandbox,
+          });
+        }
+        if (evalResult.code === 'EXPIRED' && !TERMINAL_STATES.has(proposal.state as IntroductionState)) {
+          await db
+            .update(s.introductionProposals)
+            .set({ state: 'expired', updatedAt: new Date() })
+            .where(eq(s.introductionProposals.id, proposalId));
+        }
+        res.status(409).json({ error: evalResult.reason, code: evalResult.code });
+        return;
+      }
+
+      const targetParticipant = partRows.find((p) => p.role === parsed.data.actAsRole)!;
+
+      // Transactional update + atomic coordinated reveal when all required parties agree
+      await db.transaction(async (tx) => {
+        await tx
+          .update(s.introductionParticipants)
+          .set({
+            approvalStatus: 'approved',
+            approvedVersion: proposal.version,
+            respondedAt: new Date(),
+          })
+          .where(eq(s.introductionParticipants.id, targetParticipant.id));
+
+        await tx.insert(s.introductionApprovals).values({
+          id: `ia_${crypto.randomBytes(6).toString('hex')}`,
+          proposalId,
+          participantId: targetParticipant.id,
+          proposalVersion: proposal.version,
+          decision: 'approved',
+          authorizedCategories: parsed.data.authorizedCategories,
+          note: parsed.data.note,
+          actorUserId: isSimulated ? null : actor.userId,
+          isSimulatedCounterparty: isSimulated,
+        });
+
+        await tx.insert(s.consentRecords).values({
+          id: `con_${crypto.randomBytes(6).toString('hex')}`,
+          organizationId: actor.organizationId,
+          proposalId,
+          userId: actor.userId,
+          humanAuthorized: true,
+          requestedAction: `approve_${parsed.data.actAsRole}_v${proposal.version}`,
+          authorizedCategories: parsed.data.authorizedCategories,
+          intendedRecipient: evalResult.shouldReveal
+            ? partRows.find((p) => p.role === 'counterparty')?.displayName || 'Counterparty'
+            : 'Undisclosed (pending mutual approval)',
+          purpose: proposal.title,
+          policyVersion: proposal.policyVersion,
+          revocationState: 'active',
+          requestOrigin: isSimulated ? 'sandbox_counterparty_simulator' : 'web_workbench',
+          correlationId: req.correlationId || 'corr_tx',
+          expiresAt: proposal.expiresAt,
+          isDemo: actor.isSandbox,
+        });
+
+        if (evalResult.shouldReveal) {
+          // Atomic simultaneous transition: mutually_approved -> identity_release_pending -> introduction_active
+          await tx
+            .update(s.introductionProposals)
+            .set({
+              state: 'introduction_active',
+              revealedAt: new Date(),
+              approvedBrief:
+                proposal.approvedBrief ||
+                `All required participants approved version ${proposal.version} of "${proposal.title}". Agreed profile details are now visible below; direct contact addresses remain private unless each party separately enables contact sharing.`,
+              updatedAt: new Date(),
+            })
+            .where(eq(s.introductionProposals.id, proposalId));
+
+          const roomId = `room_${crypto.randomBytes(6).toString('hex')}`;
+          const existingRoom = await tx
+            .select({ id: s.introductionRooms.id })
+            .from(s.introductionRooms)
+            .where(eq(s.introductionRooms.proposalId, proposalId));
+
+          if (existingRoom.length === 0) {
+            const reqP = partRows.find((p) => p.role === 'requester');
+            const cntP = partRows.find((p) => p.role === 'counterparty');
+            await tx.insert(s.introductionRooms).values({
+              id: roomId,
+              proposalId,
+              organizationId: actor.organizationId,
+              brief: `${reqP?.displayName || 'Participant A'} and ${cntP?.displayName || 'Participant B'} mutually approved this introduction on version ${proposal.version}. Shared alignment: ${proposal.sharedOverlapReasons.join(' ')}`,
+              suggestedTopics: [
+                `Confirm alignment on ${proposal.sectorLabel} priorities in ${proposal.regionLabel}`,
+                'Explore scope, timing, and preferred collaboration structure',
+                'Decide whether to exchange direct contact addresses for a follow-up session',
+              ],
+              schedulingOptions: [
+                'Tue, Dec 22 · 10:00–10:30 GMT (Video)',
+                'Wed, Dec 23 · 14:30–15:00 GMT (Video)',
+                'Thu, Dec 24 · 16:00–16:30 GMT (Video)',
+              ],
+              status: 'open',
+            });
+
+            await tx.insert(s.introductionMessages).values({
+              id: `msg_${crypto.randomBytes(5).toString('hex')}`,
+              roomId,
+              senderRole: 'system',
+              senderName: 'Tessera Protocol',
+              body: `Coordinated reveal complete. Every required participant approved proposal v${proposal.version}. Direct email addresses remain hidden until each person turns on contact sharing.`,
+            });
+          }
+
+          await tx.insert(s.introductionEvents).values([
+            {
+              id: `ie_${crypto.randomBytes(5).toString('hex')}`,
+              proposalId,
+              fromState: proposal.state,
+              toState: 'mutually_approved',
+              actorLabel: isSimulated ? `${parsed.data.actAsRole} (sandbox)` : actor.displayName,
+              summary: `Approved version ${proposal.version}. All required consents verified.`,
+            },
+            {
+              id: `ie_${crypto.randomBytes(5).toString('hex')}`,
+              proposalId,
+              fromState: 'identity_release_pending',
+              toState: 'introduction_active',
+              actorLabel: 'Tessera Consent Service',
+              summary: 'Atomic coordinated identity release executed. Private introduction room opened.',
+            },
+          ]);
+        } else {
+          await tx
+            .update(s.introductionProposals)
+            .set({ state: evalResult.nextState!, updatedAt: new Date() })
+            .where(eq(s.introductionProposals.id, proposalId));
+
+          await tx.insert(s.introductionEvents).values({
+            id: `ie_${crypto.randomBytes(5).toString('hex')}`,
+            proposalId,
+            fromState: proposal.state,
+            toState: evalResult.nextState!,
+            actorLabel: isSimulated ? `${parsed.data.actAsRole} (blind, sandbox)` : actor.displayName,
+            summary: `Approved version ${proposal.version}. Counterparty identity remains hidden until all required approvals complete.`,
+          });
+        }
+      });
+
+      await appendAuditEvent({
+        organizationId: actor.organizationId,
+        actorUserId: actor.userId,
+        actorLabel: isSimulated ? `${actor.displayName} (sandbox ${parsed.data.actAsRole})` : actor.displayName,
+        action: evalResult.shouldReveal ? 'introduction.revealed' : 'consent.approved',
+        resourceType: 'introduction',
+        resourceId: proposalId,
+        summary: evalResult.shouldReveal
+          ? `Mutual approval completed for v${proposal.version}; atomic identity reveal executed.`
+          : `${parsed.data.actAsRole} approved v${proposal.version}; awaiting remaining approvals (no identity leaked).`,
+        correlationId: req.correlationId,
+        isDemo: actor.isSandbox,
+      });
+
+      const projected = await loadProjectedProposal(proposalId, actor.organizationId, actor.userId);
+      res.json({ introduction: projected, revealed: Boolean(evalResult.shouldReveal) });
+    } catch (err) {
+      console.error('POST /introductions/:id/approve failed:', err instanceof Error ? err.message : err);
+      res.status(500).json({ error: 'Unable to record approval.' });
+    }
+  });
+
+  // POST /api/v1/introductions/:id/decline (non-leaking)
+  router.post('/introductions/:id/decline', async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      const proposalId = String(req.params.id);
+      const body = req.body as {
+        actAsRole?: 'requester' | 'counterparty' | 'connector';
+        suppressFuture?: boolean;
+        reason?: string;
+      };
+      const role = actor.isSandbox && body.actAsRole ? body.actAsRole : 'requester';
+
+      const [proposal] = await db
+        .select()
+        .from(s.introductionProposals)
+        .where(and(eq(s.introductionProposals.id, proposalId), eq(s.introductionProposals.organizationId, actor.organizationId)));
+      if (!proposal) {
+        res.status(404).json({ error: 'Proposal not found.' });
+        return;
+      }
+      if (TERMINAL_STATES.has(proposal.state as IntroductionState) || isRevealedState(proposal.state as IntroductionState)) {
+        res.status(409).json({ error: `Proposal cannot be declined from state "${proposal.state}".` });
+        return;
+      }
+
+      const [part] = await db
+        .select()
+        .from(s.introductionParticipants)
+        .where(and(eq(s.introductionParticipants.proposalId, proposalId), eq(s.introductionParticipants.role, role)));
+      if (part) {
+        await db
+          .update(s.introductionParticipants)
+          .set({ approvalStatus: 'declined', respondedAt: new Date() })
+          .where(eq(s.introductionParticipants.id, part.id));
+      }
+
+      await db
+        .update(s.introductionProposals)
+        .set({ state: 'declined', updatedAt: new Date() })
+        .where(eq(s.introductionProposals.id, proposalId));
+
+      await db.insert(s.introductionEvents).values({
+        id: `ie_${crypto.randomBytes(5).toString('hex')}`,
+        proposalId,
+        fromState: proposal.state,
+        toState: 'declined',
+        actorLabel: role === 'requester' ? actor.displayName : `${role} (blind)`,
+        summary: 'Proposal declined before identity disclosure. Undisclosed identities remain permanently hidden.',
+      });
+
+      if (body.suppressFuture) {
+        const [cnt] = await db
+          .select()
+          .from(s.introductionParticipants)
+          .where(and(eq(s.introductionParticipants.proposalId, proposalId), eq(s.introductionParticipants.role, 'counterparty')));
+        if (cnt?.personId) {
+          await db.insert(s.suppressionRules).values({
+            id: `sup_${crypto.randomBytes(6).toString('hex')}`,
+            organizationId: actor.organizationId,
+            subjectKey: actor.userId,
+            counterpartyKey: cnt.personId,
+            ruleReason: 'repeated_decline',
+            active: true,
+          });
+        }
+      }
+
+      await appendAuditEvent({
+        organizationId: actor.organizationId,
+        actorUserId: actor.userId,
+        actorLabel: actor.displayName,
+        action: 'introduction.declined',
+        resourceType: 'introduction',
+        resourceId: proposalId,
+        summary: 'Proposal declined without disclosing undisclosed identities.',
+        correlationId: req.correlationId,
+        isDemo: actor.isSandbox,
+      });
+
+      const projected = await loadProjectedProposal(proposalId, actor.organizationId, actor.userId);
+      res.json({ introduction: projected });
+    } catch {
+      res.status(500).json({ error: 'Unable to decline proposal.' });
+    }
+  });
+
+  // POST /api/v1/introductions/:id/withdraw (revoke consent prior to disclosure)
+  router.post('/introductions/:id/withdraw', async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      const proposalId = String(req.params.id);
+      const [proposal] = await db
+        .select()
+        .from(s.introductionProposals)
+        .where(and(eq(s.introductionProposals.id, proposalId), eq(s.introductionProposals.organizationId, actor.organizationId)));
+      if (!proposal) {
+        res.status(404).json({ error: 'Proposal not found.' });
+        return;
+      }
+
+      const check = evaluateWithdrawAction({
+        id: proposal.id,
+        state: proposal.state as IntroductionState,
+        version: proposal.version,
+        requiresConnector: proposal.requiresConnector,
+        expiresAt: proposal.expiresAt,
+        participants: [],
+      });
+      if (!check.ok) {
+        res.status(409).json({ error: check.reason });
+        return;
+      }
+
+      await db
+        .update(s.introductionProposals)
+        .set({ state: 'withdrawn', updatedAt: new Date() })
+        .where(eq(s.introductionProposals.id, proposalId));
+      await db
+        .update(s.introductionParticipants)
+        .set({ approvalStatus: 'withdrawn', respondedAt: new Date() })
+        .where(and(eq(s.introductionParticipants.proposalId, proposalId), eq(s.introductionParticipants.role, 'requester')));
+      await db
+        .update(s.consentRecords)
+        .set({ revocationState: 'revoked' })
+        .where(eq(s.consentRecords.proposalId, proposalId));
+
+      await db.insert(s.introductionEvents).values({
+        id: `ie_${crypto.randomBytes(5).toString('hex')}`,
+        proposalId,
+        fromState: proposal.state,
+        toState: 'withdrawn',
+        actorLabel: actor.displayName,
+        summary: 'Consent withdrawn prior to identity release. Proposal closed cleanly.',
+      });
+
+      await appendAuditEvent({
+        organizationId: actor.organizationId,
+        actorUserId: actor.userId,
+        actorLabel: actor.displayName,
+        action: 'consent.revoked',
+        resourceType: 'introduction',
+        resourceId: proposalId,
+        summary: 'Withdrew pre-disclosure consent and revoked linked consent records.',
+        correlationId: req.correlationId,
+        isDemo: actor.isSandbox,
+      });
+
+      const projected = await loadProjectedProposal(proposalId, actor.organizationId, actor.userId);
+      res.json({ introduction: projected });
+    } catch {
+      res.status(500).json({ error: 'Unable to withdraw consent.' });
+    }
+  });
+
+  // POST /api/v1/introductions/:id/contact-share (separate post-reveal permission!)
+  router.post('/introductions/:id/contact-share', async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      const proposalId = String(req.params.id);
+      const share = Boolean((req.body as { share?: boolean })?.share);
+
+      const [proposal] = await db
+        .select()
+        .from(s.introductionProposals)
+        .where(and(eq(s.introductionProposals.id, proposalId), eq(s.introductionProposals.organizationId, actor.organizationId)));
+      if (!proposal || !isRevealedState(proposal.state as IntroductionState)) {
+        res.status(409).json({ error: 'Contact sharing can only be changed after mutual identity reveal.' });
+        return;
+      }
+
+      await db
+        .update(s.introductionParticipants)
+        .set({ contactShared: share })
+        .where(and(eq(s.introductionParticipants.proposalId, proposalId), eq(s.introductionParticipants.role, 'requester')));
+
+      await appendAuditEvent({
+        organizationId: actor.organizationId,
+        actorUserId: actor.userId,
+        actorLabel: actor.displayName,
+        action: share ? 'consent.contact_shared' : 'consent.contact_unshared',
+        resourceType: 'introduction',
+        resourceId: proposalId,
+        summary: share ? 'Authorized direct email visibility inside introduction room.' : 'Disabled direct email visibility.',
+        correlationId: req.correlationId,
+        isDemo: actor.isSandbox,
+      });
+
+      const projected = await loadProjectedProposal(proposalId, actor.organizationId, actor.userId);
+      res.json({ introduction: projected });
+    } catch {
+      res.status(500).json({ error: 'Unable to update contact-sharing preference.' });
+    }
+  });
+
+  // POST /api/v1/introductions/:id/messages
+  router.post('/introductions/:id/messages', async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      const proposalId = String(req.params.id);
+      const body = String((req.body as { body?: string })?.body ?? '').trim();
+      if (!body || body.length > 2000) {
+        res.status(400).json({ error: 'Message must be between 1 and 2000 characters.' });
+        return;
+      }
+      const [room] = await db
+        .select()
+        .from(s.introductionRooms)
+        .where(and(eq(s.introductionRooms.proposalId, proposalId), eq(s.introductionRooms.organizationId, actor.organizationId)));
+      if (!room) {
+        res.status(404).json({ error: 'Introduction room is not open yet.' });
+        return;
+      }
+
+      const [msg] = await db
+        .insert(s.introductionMessages)
+        .values({
+          id: `msg_${crypto.randomBytes(6).toString('hex')}`,
+          roomId: room.id,
+          senderRole: 'requester',
+          senderName: actor.displayName,
+          body,
+        })
+        .returning();
+
+      res.status(201).json({ message: msg });
+    } catch {
+      res.status(500).json({ error: 'Unable to send message.' });
+    }
+  });
+
+  // POST /api/v1/introductions/:id/schedule
+  router.post('/introductions/:id/schedule', async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      const proposalId = String(req.params.id);
+      const slot = String((req.body as { slot?: string })?.slot ?? '').trim();
+      if (!slot) {
+        res.status(400).json({ error: 'Select a meeting slot.' });
+        return;
+      }
+      const [proposal] = await db
+        .select()
+        .from(s.introductionProposals)
+        .where(and(eq(s.introductionProposals.id, proposalId), eq(s.introductionProposals.organizationId, actor.organizationId)));
+      if (!proposal || !isRevealedState(proposal.state as IntroductionState)) {
+        res.status(409).json({ error: 'Introduction must be active before scheduling.' });
+        return;
+      }
+      await db
+        .update(s.introductionProposals)
+        .set({ state: 'meeting_scheduled', scheduledSlot: slot, updatedAt: new Date() })
+        .where(eq(s.introductionProposals.id, proposalId));
+      await db.insert(s.introductionEvents).values({
+        id: `ie_${crypto.randomBytes(5).toString('hex')}`,
+        proposalId,
+        fromState: proposal.state,
+        toState: 'meeting_scheduled',
+        actorLabel: actor.displayName,
+        summary: `Selected preferred meeting slot: ${slot} (no external calendar invite sent automatically).`,
+      });
+      const projected = await loadProjectedProposal(proposalId, actor.organizationId, actor.userId);
+      res.json({ introduction: projected });
+    } catch {
+      res.status(500).json({ error: 'Unable to schedule introduction.' });
+    }
+  });
+
+  // POST /api/v1/introductions/:id/feedback
+  router.post('/introductions/:id/feedback', async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      const proposalId = String(req.params.id);
+      const schema = z.object({
+        rating: z.number().int().min(1).max(5),
+        note: z.string().max(1000).optional().default(''),
+        markCompleted: z.boolean().optional().default(true),
+      });
+      const parsed = schema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Provide a rating between 1 and 5.' });
+        return;
+      }
+      const [proposal] = await db
+        .select()
+        .from(s.introductionProposals)
+        .where(and(eq(s.introductionProposals.id, proposalId), eq(s.introductionProposals.organizationId, actor.organizationId)));
+      if (!proposal || !isRevealedState(proposal.state as IntroductionState)) {
+        res.status(409).json({ error: 'Feedback is only available for active introductions.' });
+        return;
+      }
+      await db
+        .update(s.introductionParticipants)
+        .set({ feedbackRating: parsed.data.rating, feedbackNote: parsed.data.note })
+        .where(and(eq(s.introductionParticipants.proposalId, proposalId), eq(s.introductionParticipants.role, 'requester')));
+      if (parsed.data.markCompleted) {
+        await db
+          .update(s.introductionProposals)
+          .set({ state: 'completed', updatedAt: new Date() })
+          .where(eq(s.introductionProposals.id, proposalId));
+      }
+      const projected = await loadProjectedProposal(proposalId, actor.organizationId, actor.userId);
+      res.json({ introduction: projected });
+    } catch {
+      res.status(500).json({ error: 'Unable to record feedback.' });
+    }
+  });
+
+  // POST /api/v1/introductions/:id/brief (Gemini)
+  router.post('/introductions/:id/brief', async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      const proposalId = String(req.params.id);
+      const projected = await loadProjectedProposal(proposalId, actor.organizationId, actor.userId);
+      if (!projected || !projected.isRevealed) {
+        res.status(409).json({ error: 'Introduction brief can only be generated after mutual reveal.' });
+        return;
+      }
+      const result = await draftIntroBriefWithAi({
+        headline: projected.title,
+        sector: projected.sectorLabel,
+        region: projected.regionLabel,
+        overlapReasons: projected.sharedOverlapReasons,
+        participantLabels: projected.participants.map((p) => `${p.label} (${p.title || p.role})`),
+      });
+      await db
+        .update(s.introductionRooms)
+        .set({ brief: result.data.brief, suggestedTopics: result.data.suggestedTopics })
+        .where(eq(s.introductionRooms.proposalId, proposalId));
+      res.json({ ...result.data, model: result.model });
+    } catch (err) {
+      if (err instanceof AiUnavailableError) {
+        res.status(err.status).json({ error: err.message });
+        return;
+      }
+      res.status(500).json({ error: 'Unable to generate introduction brief.' });
+    }
+  });
+
+  return router;
+}

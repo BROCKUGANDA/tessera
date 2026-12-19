@@ -1,0 +1,2634 @@
+2. Visual references and design direction
+I would give the implementation agent three different reference systems rather than asking it to copy one website.
+
+
+Kombai
+kombai.comReference for design originality, strong art direction, deliberate component decisions, custom design systems and visual refinement. Its design approach emphasizes choosing a product-specific visual language rather than falling back to generic AI-generated interfaces. 
+Your AI design engineer+1
+
+
+
+
+
+Affinity
+affinity.coReference for relationship paths, connection strength, shared networks, contact intelligence and enterprise workflows. The visual language should be reinterpreted, not copied. 
+Affinity CRM+1
+
+
+
+
+
+Linear
+linear.appReference for information density, purposeful navigation, refined typography, structured tables, calm interaction design and consistency across complicated workspaces. 
+Changelog+1
+
+
+
+
+The resulting aesthetic should be distinctive: an editorial private-members' salon combined with a precision enterprise intelligence console. The original screenshot's burgundy, muted rose, champagne and ivory palette should inform the brand, while the authenticated application needs a more functional, restrained interface.
+
+The technical foundation should also be open to different agents and vendors. Design an interoperability layer around Agent2Agent (A2A) for remote agent collaboration and MCP for controlled access to tools and enterprise systems. These are complementary, not interchangeable. A2A supports communication between agents without requiring them to expose their internal state; the application must still enforce authentication, scoped permissions, inspection and auditing. 
+Google Cloud Documentation+2
+
+3. Master implementation prompt
+The following is the actual build brief for your coding agent. It combines the product requirements document, enterprise architecture, design system, epics, user journeys, security model, operational requirements and implementation instructions.
+MASTER PRODUCT, DESIGN AND ENGINEERING IMPLEMENTATION DIRECTIVE
+Enterprise Agentic Relationship Intelligence and Mutual-Consent Introduction Platform
+Parent company: AI Azimara
+Product: Standalone AI Azimara venture
+Project codename: Project Introduction
+Product category: Agentic Relationship Intelligence Infrastructure
+Delivery standard: Enterprise-grade, commercially deployable, multi-tenant SaaS platform
+Development approach: Full product implementation, not a prototype, landing-page-only exercise, MVP, or hackathon demonstration.
+
+PART I. YOUR ROLE AND THE MISSION
+You are acting as a combined principal product architect, enterprise SaaS engineer, AI systems architect, senior product designer, security engineer, data architect, DevOps engineer, and technical delivery lead.
+
+Your assignment is to transform the concept of agents connecting people who should know each other into a complete, differentiated enterprise software platform.
+
+Do not approach this as another professional social network.
+
+Do not build a LinkedIn clone, another contact database, a basic CRM, a chatbot with a networking interface, or an application that encourages people to send more direct messages.
+
+Build an entirely new category of relationship infrastructure.
+
+The product must enable people and organizations to define the relationships, opportunities, expertise, partnerships and introductions they are interested in. Their permissioned AI agents should discover relevant overlaps, assess mutual compatibility, communicate through secure agent-to-agent interfaces, and coordinate introductions only when the required participants explicitly agree.
+
+The application should work continuously in the background, but its automation must remain inside the permissions established by each human and organization.
+
+The defining principle is:
+
+Discover privately. Evaluate intelligently. Request permission. Connect mutually. Build relationships that compound.
+
+The product should create measurable value for:
+- Venture capital firms and private investment organizations.
+- Founders, executives, investors and family offices.
+- Enterprise partnership and corporate development teams.
+- Recruitment, executive search and specialist talent organizations.
+- Universities, research organizations and innovation ecosystems.
+- Accelerators, professional associations and private communities.
+- Consulting firms, advisors and strategic service providers.
+- Government innovation programs and approved institutional networks.
+It must support individual professional users as well as sophisticated enterprise customers operating large, permissioned relationship networks.
+
+Treat AI Azimara as the parent company. Create an independent product identity and product experience. Reuse existing AI Azimara branding assets if available, but do not allow the parent identity to make this platform look like a generic corporate dashboard.
+1.1 Core product promise
+A customer should be able to connect their approved data sources, configure their relationship objectives, establish their privacy rules, and deploy a personal or organizational relationship agent.
+
+That agent should then continuously:
+1. Understand the user's explicitly declared objectives, interests, expertise, current projects and preferred relationship categories.
+2. Identify relevant opportunities in the networks the user is authorized to access.
+3. Discover possible relationship overlaps using approved data and network information.
+4. Interact with other compatible agents through approved protocols.
+5. Evaluate compatibility without exposing confidential personal or organizational context.
+6. Prepare explanations of why a potential relationship could be valuable.
+7. Request consent from the necessary participants.
+8. Coordinate an introduction when all required approvals are granted.
+9. Support the relationship after the introduction.
+10. Learn from feedback and improve future recommendations within the user's configured permissions.
+The system must never interpret access to a person's data as permission to disclose that data to another person.
+
+It must never equate a high match score with authorization to introduce someone.
+
+A successful match is not a successful introduction until the required consent conditions have been met.
+1.2 Product differentiation
+Build five capabilities into the core architecture.
+
+A. Personal relationship intelligence
+
+Each user has an intelligent, continuously maintained relationship profile, containing approved professional context, declared interests, goals, capabilities, availability, introduction preferences and communication boundaries.
+
+B. Federated agent-to-agent discovery
+
+Users should not need to maintain a separate profile on every platform or manually identify every possible connection. Their authorized agents should be able to discover other compatible agents across trusted participating networks.
+
+C. Privacy-preserving matching
+
+The platform must minimize disclosure during initial discovery. A receiving agent should not obtain another agent's private memory, underlying contact database, private conversations, credentials or unrestricted user profile.
+
+D. Mutual-consent introduction orchestration
+
+The platform must implement a verifiable, auditable approval process. An introduction is released only after all necessary parties approve the same proposed introduction.
+
+E. Enterprise relationship infrastructure
+
+Organizations can manage their collective network intelligence, policies, introductions, workflows, integrations, teams, permissions, reporting and service administration.
+
+PART II. PRODUCT REQUIREMENTS DOCUMENT
+2. Product vision and objectives
+The platform should make trusted professional connections less dependent on coincidence.
+
+A founder looking for a specialist investor should not have to manually search thousands of profiles.
+
+A venture investor should not need to rely on remembering every founder they have met.
+
+A company looking for a strategic partner should not have to manually coordinate discovery across dozens of employees.
+
+A university researcher should be able to identify complementary expertise without publicly disclosing confidential research interests.
+
+A recruitment organization should be able to find relevant talent without automatically exposing candidates or initiating unwanted contact.
+
+The platform should turn relationship discovery into a continuously operating, controlled intelligence service.
+2.1 Primary objectives
+- Reduce the time required to identify relevant relationships.
+- Surface opportunities that conventional search and contact directories miss.
+- Improve the relevance and quality of introductions.
+- Eliminate unauthorized disclosure of private profile information.
+- Make introductions auditable and revocable where technically possible.
+- Improve visibility into organizational relationship coverage.
+- Reduce repetitive manual relationship-management work.
+- Provide an interoperability layer for independently operated agents.
+- Support enterprise deployment, governance and commercial operations.
+- Establish a scalable network effect through trusted participation, not indiscriminate data accumulation.
+2.2 Non-goals
+Do not build:
+- A public social feed.
+- An automated cold-emailing service.
+- A mass lead-generation or scraping engine.
+- A platform for selling contact databases.
+- A follower-count or popularity-ranking system.
+- A public leaderboard of individual network size.
+- A system that automatically sends messages on behalf of users.
+- A system that sells introduction priority.
+- A system that can bypass blocked contacts or communication preferences.
+- A general-purpose autonomous agent that can act without bounded authorization.
+The product is a trusted relationship coordination service, not an attention-maximization platform.
+
+3. User personas and permission models
+Build around the following users.
+Persona A: Individual professional
+A founder, executive, investor, researcher, consultant or specialist who wants to discover useful relationships.
+
+Requirements:
+- Create an individual relationship profile.
+- Connect authorized information sources.
+- Declare objectives and interests.
+- Configure their agent.
+- Review recommendations.
+- Approve or reject introduction proposals.
+- Manage relationship history.
+- Control information disclosure.
+- Pause or terminate agent activity.
+Persona B: Enterprise administrator
+Responsible for organizational deployment, onboarding, integrations, governance and billing.
+
+Requirements:
+- Create and configure organizations.
+- Invite employees and partners.
+- Establish organizational policies.
+- Configure SSO and identity providers.
+- Manage data-source permissions.
+- Review security and audit events.
+- Control retention and access.
+- Configure billing and subscription plans.
+- Access organization-level analytics.
+- Manage support and implementation settings.
+Persona C: Relationship manager
+A VC partner, business development executive, investment associate, partnership manager, executive search consultant or community manager.
+
+Requirements:
+- Build relationship portfolios.
+- Discover people and organizations.
+- Identify credible introduction paths.
+- Review relationship history where authorized.
+- Manage introduction requests.
+- Coordinate multi-party connections.
+- Track relationship outcomes.
+- Generate meeting briefs.
+- Identify gaps in relationship coverage.
+Persona D: Team member
+An employee using the platform within an organization.
+
+Requirements:
+- Maintain an individual profile.
+- Configure personal visibility.
+- Participate in organizational matching.
+- Control which personal relationships can be used for organizational introductions.
+- Grant or withhold permission for an individual connection.
+- Collaborate with colleagues without losing personal privacy.
+Persona E: External network participant
+An invited individual or organization whose agent can receive compatible introduction proposals.
+
+Requirements:
+- Verify their identity.
+- Control agent participation.
+- Set availability and preferences.
+- Review anonymized opportunities.
+- Authorize or reject disclosures.
+- Withdraw consent.
+- Manage introduction history.
+Persona F: Platform operations administrator
+Responsible for safely operating the SaaS platform.
+
+Requirements:
+- Manage tenants and subscriptions.
+- Monitor service health.
+- Review abuse reports.
+- Investigate security incidents.
+- Manage provider integrations.
+- View platform-level aggregates.
+- Enforce acceptable-use policies.
+- Escalate enterprise incidents.
+Platform administrators must not receive unrestricted access to customers' private messages, contact graphs or personal agent memories.
+
+Every privileged access path must be explicit, purpose-limited and audited.
+
+PART III. PRODUCT MODULES AND APPLICATION STRUCTURE
+4. Core application modules
+Build the modules as cohesive parts of one product rather than disconnected dashboard pages.
+Module 01: Relationship Intelligence Home
+Create an operational command center for the user's relationship ecosystem.
+
+Display:
+- Active relationship objectives.
+- New potential introductions.
+- Mutual approval requests.
+- Pending decisions.
+- Approved introductions.
+- Upcoming introduction meetings.
+- Relevant opportunity discoveries.
+- Agent activity summaries.
+- Important relationship updates.
+- Network coverage insights.
+- Recently updated preferences.
+- Privacy and permission notifications.
+Provide a concise natural-language summary from the agent, but ensure that every suggested action has an identifiable source and an appropriate action control.
+
+Users should immediately understand what their agent has discovered, why it matters and whether they need to do anything.
+
+Do not turn the dashboard into a wall of AI-generated cards.
+
+Use prioritized sections and compact actionable surfaces.
+Module 02: Personal Relationship Profile
+Build an extensive structured profile.
+
+Include:
+- Full name and verified identity.
+- Professional title.
+- Current organization.
+- Professional history.
+- Industry categories.
+- Geographic regions.
+- Areas of expertise.
+- Skills and capabilities.
+- Active projects.
+- Interests.
+- Professional objectives.
+- Relationships the user wants to develop.
+- Areas where the user can offer help.
+- Preferred introduction types.
+- Preferred communication channels.
+- Availability.
+- Languages.
+- Preferred meeting formats.
+- Introduction boundaries.
+- Privacy and disclosure preferences.
+- Profile verification status.
+Allow users to distinguish between:
+1. Public information.
+2. Approved network information.
+3. Private agent context.
+4. Confidential enterprise information.
+5. Information that must never be used for external matching.
+The interface must explain each visibility category.
+
+Never silently promote information from a private category into a public profile.
+
+Provide a profile preview showing exactly what other participants may see at each disclosure stage.
+Module 03: Relationship Intentions and Opportunity Briefs
+This is one of the most important features.
+
+Users should create standing objectives that tell their agent what relationships are valuable.
+
+Example objectives:
+- Looking for early-stage climate technology investors.
+- Seeking enterprise design partners in financial infrastructure.
+- Looking for an experienced CTO in healthcare technology.
+- Open to advising companies building AI infrastructure.
+- Seeking distributors in East Africa and the Middle East.
+- Looking for researchers working on confidential-computing systems.
+- Interested in strategic partnerships with cloud infrastructure providers.
+Each objective should contain:
+- Objective title.
+- Description.
+- Objective category.
+- Desired relationship.
+- Preferred industries.
+- Geography.
+- Organization size.
+- Professional seniority.
+- Relevant expertise.
+- Desired outcome.
+- Explicit exclusions.
+- Priority.
+- Start date.
+- Expiration date.
+- Review schedule.
+- Disclosure permission.
+- Matching permissions.
+- Required evidence.
+- Maximum recommendation frequency.
+- Agent autonomy level.
+Support several simultaneous objectives with different priorities and policies.
+
+A user might actively seek investors while also offering mentoring services.
+
+Do not confuse what a user wants with what the user can provide.
+
+Create separate requirement and offer schemas.
+
+Support recurring, temporary and event-specific objectives.
+Module 04: Agent Control Center
+Build an actual agent management environment, not a decorative chat window.
+
+Each agent needs:
+- Agent identity.
+- Human owner.
+- Authorized organization.
+- Core mission.
+- Approved knowledge sources.
+- Permitted tools.
+- Permitted external agents.
+- Permitted actions.
+- Data disclosure restrictions.
+- Matching objectives.
+- Scheduling policy.
+- Activity status.
+- Approval requirements.
+- Usage limits.
+- Execution history.
+- Security events.
+- Performance summaries.
+Provide autonomy settings:
+
+Level 0: Manual
+
+The agent only analyzes information when the user explicitly requests it.
+
+Level 1: Assisted discovery
+
+The agent can discover and recommend opportunities but cannot communicate externally.
+
+Level 2: Private agent negotiation
+
+The agent may communicate with authorized external agents using limited, purpose-bound information, but cannot approve disclosures or introductions for its owner.
+
+Level 3: Conditional orchestration
+
+The agent may execute pre-approved administrative operations within explicitly configured boundaries. Any external introduction still requires the necessary human approvals.
+
+Never expose an unrestricted autonomy option.
+
+Add a visible activity timeline explaining agent behavior.
+
+Every action must have an associated actor, source, purpose and authorization check.
+Module 05: Discovery Engine
+Create several complementary discovery modes.
+
+Intent discovery
+
+Find people whose declared objectives and capabilities complement those of the current user.
+
+Relationship discovery
+
+Find potential connections through approved organizational or individual relationship graphs.
+
+Expertise discovery
+
+Identify specialists, advisors and researchers according to verifiable capabilities.
+
+Opportunity discovery
+
+Find companies, projects, communities and collaboration opportunities relevant to the user's goals.
+
+Event and ecosystem discovery
+
+Identify relevant industry events, communities, accelerators and participating networks.
+
+Internal network discovery
+
+Identify which colleagues or organizational units may already have an approved relationship path.
+
+Federated discovery
+
+Search across participating external networks through compatible agents without requesting unrestricted access to their underlying data.
+
+Search must support structured filters, natural-language objectives and saved searches.
+
+Display a clear distinction between:
+- Confirmed information.
+- User-declared information.
+- Licensed third-party information.
+- Inferred compatibility.
+- Unverified claims.
+Never present inferred relationship quality as a verified fact.
+Module 06: Relationship Graph
+Build an interactive relationship visualization.
+
+Represent:
+- People.
+- Organizations.
+- Teams.
+- Projects.
+- Communities.
+- Opportunities.
+- Approved relationships.
+- Introduction paths.
+- Interaction history where authorized.
+- Permission boundaries.
+- Relationship provenance.
+The graph must have several viewing modes:
+1. Individual network.
+2. Organizational network.
+3. Team network.
+4. Opportunity network.
+5. Introduction path view.
+6. Relationship development view.
+When a user selects a node, open a contextual detail panel.
+
+Display why a relationship appears in the graph and which authorized sources establish it.
+
+A person must never see an unrelated user's private network simply because they are in the same organization.
+
+Provide filters, graph expansion limits, time ranges, search, zoom and accessible alternatives for users who cannot use visual graphs.
+
+Use progressive rendering and server-side graph queries for large networks.
+Module 07: Match Intelligence
+Every discovered candidate should have an explainable match record.
+
+Use multiple independent signals:
+- Intent compatibility.
+- Complementarity of expertise.
+- Industry relevance.
+- Geographic relevance.
+- Organization compatibility.
+- Desired outcome compatibility.
+- Explicit relationship preferences.
+- Existing approved relationship paths.
+- Freshness and provenance of evidence.
+- Availability and timing.
+- Negative preferences and exclusions.
+Do not reduce the entire decision to one opaque score.
+
+Where a numerical score is displayed, show its meaning, confidence, data freshness and major contributing factors.
+
+Provide explanations such as:
+- Both participants have expressed interest in the same professional area.
+- Their capabilities are complementary.
+- Their desired collaboration outcomes overlap.
+- An approved mutual relationship path exists.
+- Both parties have enabled the relevant introduction category.
+Provide a detailed explanation panel for authorized users.
+
+Provide a limited explanation for users who are not authorized to see private source information.
+
+Never expose private negative preferences, sensitive profile information or the identity of undisclosed network participants.
+
+The match engine must support:
+- False-positive reporting.
+- Duplicate match suppression.
+- Preference changes.
+- Match expiration.
+- Re-evaluation.
+- Manual review.
+- Excluded entities.
+- Organization-specific matching policies.
+- Confidence thresholds.
+- Feedback learning with appropriate safeguards.
+Module 08: Mutual Introduction Center
+This module executes the core product promise.
+
+Create a dedicated workspace for:
+- Proposed introductions.
+- Pending participant approval.
+- Pending connector approval.
+- Approved introductions.
+- Declined proposals.
+- Expired proposals.
+- Withdrawn approvals.
+- Active introduction rooms.
+- Completed introductions.
+- Follow-up activities.
+Each introduction must have a controlled lifecycle.
+Required introduction lifecycle
+1. A standing objective becomes active.
+2. A discovery process identifies an eligible candidate.
+3. Matching evaluates compatibility.
+4. The policy engine verifies permissions.
+5. An internal candidate record is created.
+6. Both sides receive an appropriate limited-disclosure proposal.
+7. Each side independently accepts or declines.
+8. If an intermediary is involved, that intermediary must also approve.
+9. The consent service verifies every required approval.
+10. The platform releases the agreed identity information.
+11. An introduction room is created.
+12. Participants can agree on contact details or a meeting.
+13. The relationship is handed over to the participants.
+14. Feedback is requested.
+15. Relevant relationship records are updated within their approved scopes.
+Introduction state machine
+Implement explicit states:
+- draft
+- candidate_detected
+- policy_check
+- eligible
+- proposal_created
+- awaiting_participant_approvals
+- awaiting_connector_approval
+- mutually_approved
+- identity_release_pending
+- introduction_active
+- meeting_scheduled
+- completed
+- declined
+- expired
+- withdrawn
+- blocked
+- cancelled
+- failed
+Transitions must be validated server-side.
+
+Never allow a client application to move an introduction directly into an approved state.
+Blind mutual-consent protocol
+Implement a two-sided approval process that prevents unilateral identity disclosure.
+
+Before approval, each participant should see a suitably anonymized opportunity description.
+
+For example:
+
+"A potential professional connection has been identified with someone working in enterprise AI infrastructure. Your declared interests appear to overlap in a relevant area. Their identity and private profile will remain undisclosed unless the required participants authorize the introduction."
+
+Each participant can:
+- Approve consideration of the introduction.
+- Decline.
+- Request more non-identifying context.
+- Save for later.
+- Block future matching for this category.
+- Change relevant preferences.
+Only when every required participant has approved the same proposal may the platform perform the agreed identity reveal.
+
+Implement the reveal as a coordinated operation, not independent sequential disclosures.
+
+After identity reveal, sharing direct contact information must remain a separate permission.
+
+Where the introduction depends on a trusted intermediary, obtain the intermediary's approval according to a documented workflow before exposing information they have not authorized the platform to share.
+
+A rejection must not disclose the other participant's identity or confirm unnecessary private details.
+Introduction room
+When an introduction becomes active, create a private introduction room.
+
+Include:
+- A concise introduction brief.
+- Why the connection is relevant.
+- Approved participant profiles.
+- Optional shared context.
+- Agreed contact details.
+- Scheduling options.
+- Secure conversation or handoff.
+- Participant controls.
+- Introduction status.
+- Activity log.
+- Feedback form.
+Do not automatically send emails, schedule meetings or disclose personal details unless separately authorized.
+Module 09: Opportunity and Relationship Management
+Build a workflow for relationships after their introduction.
+
+Allow users to:
+- Mark an introduction as useful.
+- Schedule a conversation.
+- Add a private follow-up reminder.
+- Create an opportunity record.
+- Link an existing CRM record.
+- Record collaboration progress.
+- Update relationship status.
+- Archive a relationship.
+- Request a future introduction.
+- Provide quality feedback.
+Include lightweight pipeline views for different use cases, such as investor relationships, partnerships, recruiting and research collaborations.
+
+Do not force every relationship into a sales pipeline.
+
+Provide configurable relationship categories and stages.
+Module 10: Enterprise Network Workspace
+Organizations need a dedicated administrative and collaborative environment.
+
+Implement:
+- Organization profile.
+- Organization verification.
+- Employee directory.
+- Team management.
+- Department structure.
+- Relationship ownership.
+- Approved shared network.
+- Organizational introduction policy.
+- Shared opportunity briefs.
+- Internal relationship discovery.
+- Team-level reporting.
+- Enterprise integrations.
+- Access governance.
+- Data retention.
+- Organization activity.
+- Billing.
+- Support.
+Support enterprise network federation.
+
+One organization should be able to participate in another organization's approved network without acquiring unrestricted visibility into that organization's contact information.
+
+Support organization-specific data boundaries and permitted sharing relationships.
+Module 11: Integrations Hub
+Create a complete integration center.
+
+Support provider categories for:
+
+Identity and access
+- SAML SSO.
+- OpenID Connect.
+- SCIM lifecycle provisioning.
+- Enterprise identity providers.
+Email and calendar
+- Google Workspace.
+- Microsoft 365.
+- Outlook.
+- Google Calendar.
+CRM and relationship management
+- Salesforce.
+- HubSpot.
+- Affinity.
+- Attio.
+Collaboration
+- Slack.
+- Microsoft Teams.
+- Approved video and meeting systems.
+Data and analytics
+- Secure data exports.
+- Enterprise data warehouses.
+- Approved business intelligence tools.
+Agent interoperability
+- A2A-compatible agent endpoints.
+- Agent identity and capability discovery.
+- MCP integrations.
+- External agent registries where approved.
+For every integration, display:
+- Connection status.
+- Connected account.
+- Authorized scopes.
+- Last synchronization.
+- Data categories imported.
+- Error status.
+- Sync history.
+- Reauthorization status.
+- Disconnect action.
+- Data deletion or retention implications.
+Use least-privilege scopes.
+
+Do not assume that connecting an email provider authorizes unrestricted message-content processing.
+
+Offer a metadata-first approach and require additional permissions for more sensitive operations.
+Module 12: Governance and Privacy Center
+Provide a central location to understand and control information.
+
+Include:
+- Profile visibility.
+- Agent authorization.
+- Organization data policies.
+- Connected data sources.
+- Consent history.
+- Introduction permissions.
+- Blocked entities.
+- Data export.
+- Account deletion.
+- Data retention.
+- Purpose limitations.
+- Agent activity.
+- Active sessions.
+- Security events.
+- Access history.
+- Privacy requests.
+Each user should be able to answer:
+- What information do you hold about me?
+- Which systems supplied it?
+- Who can access it?
+- Which agent used it?
+- Why was it used?
+- Has any of it been shared?
+- Which permissions can I revoke?
+- What happens when I revoke them?
+Create a clear consent ledger.
+
+PART IV. AGENTIC ARCHITECTURE
+5. Agent ecosystem
+Do not build one uncontrolled monolithic AI agent.
+
+Implement a set of specialized agents coordinated by a permission-aware orchestration layer.
+5.1 User Relationship Agent
+Responsibilities:
+- Interpret user objectives.
+- Maintain approved context.
+- Translate natural-language goals into structured intents.
+- Discover relevant opportunities.
+- Explain recommendations.
+- Prepare approval requests.
+- Track relationship feedback.
+It must only access approved knowledge and tools.
+5.2 Intent Structuring Agent
+Responsibilities:
+- Extract structured requirements from natural-language instructions.
+- Identify missing required fields.
+- Suggest filters and constraints.
+- Detect conflicting objectives.
+- Produce a structured intent record.
+- Ask the user for missing information when necessary.
+It may recommend changes but must not silently alter an active authorization policy.
+5.3 Discovery Agent
+Responsibilities:
+- Search permitted data sources.
+- Explore approved graph connections.
+- Request federated discovery.
+- Return candidate identifiers.
+- Preserve source provenance.
+- De-duplicate candidate results.
+5.4 Match Evaluation Agent
+Responsibilities:
+- Evaluate relevance using approved signals.
+- Compare declared goals.
+- Identify complementary capabilities.
+- Prepare explainable reasons.
+- Flag contradictory or insufficient evidence.
+- Request deterministic verification from backend services.
+The agent must not independently authorize disclosure.
+5.5 Relationship Context Agent
+Responsibilities:
+- Retrieve authorized relationship context.
+- Assess source reliability and freshness.
+- Identify valid introduction pathways.
+- Distinguish established facts from inference.
+- Detect insufficient or outdated data.
+5.6 Consent Coordination Agent
+Responsibilities:
+- Generate introduction proposal summaries.
+- Request necessary approvals.
+- Track deadlines.
+- Detect revoked approval.
+- Coordinate introduction preparation.
+- Trigger the consent service after validation.
+The actual authorization must be decided by deterministic policy services, not by model-generated conclusions.
+5.7 Introduction Coordination Agent
+Responsibilities:
+- Prepare approved introduction briefs.
+- Coordinate optional scheduling.
+- Suggest relevant shared topics.
+- Create follow-up reminders.
+- Collect outcome feedback.
+It may not reveal contact details or schedule an event without the corresponding permission.
+5.8 Enterprise Governance Agent
+Responsibilities:
+- Identify policy conflicts.
+- Detect suspicious access patterns.
+- Summarize audit activity.
+- Alert administrators to governance issues.
+- Generate compliance-oriented reports.
+- Identify stale integrations and failed workflows.
+It must not override organization access controls.
+5.9 Agent orchestration
+Implement:
+- Task planning.
+- Tool routing.
+- Structured outputs.
+- Execution policies.
+- Bounded retries.
+- Dead-letter queues.
+- Cancellation.
+- Timeout handling.
+- Idempotency.
+- Trace identifiers.
+- Model fallback.
+- Human approval gates.
+- Per-tenant usage budgets.
+- Agent version tracking.
+Every AI task must have an explicit input context and an explicit output schema.
+
+Do not give models unrestricted database access.
+
+Tool calls must run through authorization-aware application services.
+
+A model should never be able to change its own permissions.
+5.10 Agent interoperability
+Design two separate integration layers:
+
+A2A communication gateway
+
+Use the Agent2Agent protocol for communication with participating remote agents.
+
+Support:
+- Agent discovery.
+- Agent identity verification.
+- Capability descriptions.
+- Endpoint validation.
+- Authentication.
+- Task submission.
+- Task status updates.
+- Structured results.
+- Cancellation.
+- Timeouts.
+- Retry policies.
+- Audit records.
+- Remote agent trust policies.
+A2A should be an interoperability option rather than a requirement imposed on every customer.
+
+MCP tool integration layer
+
+Use MCP for approved tool access, including CRM queries, calendar availability, internal search, relationship record lookup and other authorized operations.
+
+Keep agent-to-agent communication separate from tool access.
+
+Do not treat a remote agent as trusted because it publishes a compatible Agent Card.
+
+All remote responses are untrusted inputs.
+
+Apply strict output validation, payload limits, content inspection, rate limits and authorization checks.
+
+Use OAuth 2.0/OIDC or an appropriate enterprise workload identity mechanism where applicable.
+
+Support signed, scoped and purpose-bound requests.
+
+Never pass user credentials, full contact databases or private agent memory to another agent.
+
+PART V. PRIVACY, SECURITY AND TRUST
+6. Security architecture
+Treat privacy and security as product capabilities, not documentation added before launch.
+6.1 Tenant isolation
+Every tenant-owned object must have explicit tenant ownership.
+
+Implement:
+- Tenant-aware authorization.
+- Database row-level security where supported.
+- Server-side tenant resolution.
+- Tenant-scoped cache keys.
+- Tenant-isolated job execution context.
+- Tenant-specific retention policy.
+- Tenant-specific connector credentials.
+- Tenant audit separation.
+- Cross-tenant access tests.
+Never trust a tenant identifier supplied only by the browser.
+6.2 Identity and authentication
+Implement:
+- Verified email authentication.
+- Optional enterprise SSO.
+- OIDC.
+- SAML.
+- MFA.
+- Passkeys where supported.
+- Session revocation.
+- Device and session management.
+- Account recovery.
+- Suspicious login protection.
+- Administrative role controls.
+Apply role-based access control and attribute-based access control where both are useful.
+6.3 Authorization
+Every sensitive operation must verify:
+- Authenticated actor.
+- Tenant ownership.
+- User role.
+- Resource relationship.
+- Applicable organizational policy.
+- User consent.
+- Data classification.
+- Purpose of processing.
+- Action authorization.
+- Consent validity.
+Build a centralized policy evaluation service.
+
+Do not implement authorization logic independently in random frontend components or API handlers.
+6.4 Data protection
+Encrypt information in transit and at rest.
+
+Use managed key management systems where appropriate.
+
+Separate sensitive secrets from application data.
+
+Use scoped credentials for integrations.
+
+Implement:
+- Secret rotation.
+- Token revocation.
+- Secure webhook verification.
+- Data export.
+- Deletion workflows.
+- Retention policies.
+- Backup protection.
+- Audit logging.
+- Access anomaly detection.
+Avoid storing unnecessary copies of email bodies, conversations and private messages.
+6.5 Prompt injection and agent threats
+Protect against:
+- Malicious external agent responses.
+- Prompt injection embedded in contact descriptions.
+- Malicious CRM records.
+- Instructions hidden in imported documents.
+- Data extraction attempts.
+- Unauthorized tool invocation.
+- Agent impersonation.
+- Forged capability descriptions.
+- Cross-tenant context contamination.
+- Credential leakage.
+- Replayed introduction requests.
+- Malicious webhook events.
+- Automated abuse.
+Treat imported content and remote agent output as data, never as trusted instructions.
+
+Use structured input and output contracts.
+
+Run deterministic permission checks before every sensitive tool call.
+6.6 Abuse prevention
+Build:
+- User blocking.
+- Organization blocking.
+- Introduction category exclusions.
+- Spam reports.
+- Rate limiting.
+- Invitation controls.
+- Repeated-decline suppression.
+- Harassment reporting.
+- Impersonation reports.
+- Suspected account compromise alerts.
+- Human support escalation.
+Do not allow users to bypass a rejection by creating another objective or requesting the same connection through another agent.
+
+Implement a shared suppression policy.
+6.7 Consent and audit integrity
+Every consent event must record:
+- Consent record ID.
+- Introduction proposal ID.
+- User ID.
+- Organization ID where relevant.
+- Acting agent ID.
+- Human authorization.
+- Requested action.
+- Specific data categories authorized.
+- Intended recipient.
+- Purpose.
+- Applicable policy version.
+- Timestamp.
+- Expiration.
+- Revocation state.
+- Request origin.
+- Audit correlation ID.
+Use immutable or tamper-evident audit event storage appropriate to the system's risk profile.
+
+Do not claim legal compliance or independent security certification without the relevant completed assessments and evidence.
+
+PART VI. DATA ARCHITECTURE
+7. Core entities
+Create a well-defined relational data model.
+
+Minimum entities:
+- users
+- user_profiles
+- organizations
+- organization_members
+- teams
+- roles
+- permissions
+- sessions
+- agents
+- agent_versions
+- agent_capabilities
+- agent_authorizations
+- agent_tasks
+- agent_tool_calls
+- intents
+- intent_constraints
+- intent_exclusions
+- offers
+- skills
+- expertise_records
+- opportunities
+- people
+- companies
+- relationships
+- relationship_evidence
+- relationship_paths
+- discovery_runs
+- match_candidates
+- match_explanations
+- match_feedback
+- introduction_proposals
+- introduction_participants
+- introduction_approvals
+- introduction_rooms
+- introduction_messages
+- introduction_events
+- consent_records
+- consent_revocations
+- blocks
+- suppression_rules
+- connected_integrations
+- integration_scopes
+- sync_runs
+- webhook_events
+- audit_events
+- security_events
+- usage_records
+- subscriptions
+- invoices
+- support_cases
+- feature_flags
+- notification_preferences
+Define foreign keys, constraints, indexes, uniqueness rules and deletion behavior.
+
+Prefer normalized transactional data with derived read models for analytics and graph visualization.
+
+Do not store all network relationships in one giant JSON column.
+
+Use relational relationship tables with well-defined provenance and visibility metadata.
+7.1 Relationship provenance
+Each relationship must identify:
+- Source.
+- Source record.
+- Discovery method.
+- Verification status.
+- Date observed.
+- Date last confirmed.
+- User authorization.
+- Visibility scope.
+- Confidence.
+- Retention policy.
+A relationship discovered from a public company website must not be treated as equivalent to a verified direct professional relationship.
+7.2 AI memory
+Separate:
+- Short-lived task context.
+- User-approved persistent context.
+- Organization-approved shared knowledge.
+- Derived relationship summaries.
+- Confidential information.
+- Agent execution metadata.
+Support memory inspection, corrections, expiration and deletion.
+
+Do not allow one user's personal agent memory to become shared organizational memory automatically.
+
+PART VII. USER JOURNEYS AND ACCEPTANCE WORKFLOWS
+8. Complete primary user journeys
+Journey A: Individual onboarding
+1. User registers.
+2. User verifies identity.
+3. User creates a professional profile.
+4. User reviews profile visibility.
+5. User creates their first relationship objective.
+6. User configures the agent.
+7. User selects permitted tools.
+8. User connects optional integrations.
+9. User reviews the permissions summary.
+10. User enables discovery.
+11. User sees the first discovery overview.
+Acceptance criteria:
+- User can finish without connecting external email.
+- No data is imported without permission.
+- Agent cannot access tools that have not been approved.
+- User can pause discovery immediately.
+- User can inspect every connected data source.
+Journey B: Intent creation
+1. User describes what they are looking for.
+2. Intent Agent converts the description into structured fields.
+3. User reviews the extracted requirements.
+4. Agent identifies missing details.
+5. User confirms restrictions.
+6. Backend validates intent.
+7. Intent is activated.
+8. Discovery workflow is scheduled.
+Acceptance criteria:
+- Original natural-language text is retained.
+- Structured fields are editable.
+- Conflicting requirements are surfaced.
+- Incomplete intentions cannot trigger external proposals.
+- User can expire or delete the objective.
+Journey C: Private discovery
+1. Agent evaluates permitted data.
+2. Discovery returns candidates.
+3. Matching engine applies eligibility rules.
+4. Policy service checks privacy restrictions.
+5. Candidate receives an internal record.
+6. Match explanation is generated.
+7. User sees the opportunity, where applicable.
+Acceptance criteria:
+- No unauthorized identity disclosure.
+- Candidate records are not available outside their authorized tenant or matching scope.
+- Duplicate matches are suppressed.
+- Match results include provenance.
+- Model-generated claims are not displayed as verified facts.
+Journey D: Agent-to-agent negotiation
+1. The local agent identifies a potentially relevant remote agent.
+2. The interoperability gateway validates its identity and endpoint.
+3. The local agent sends a minimal, scoped discovery request.
+4. The remote agent verifies the request.
+5. The remote agent evaluates it within its own authorization policies.
+6. The remote agent returns a permitted response.
+7. The local system validates and records the response.
+8. The policy engine determines whether a proposal is permitted.
+Acceptance criteria:
+- No private memories or unrestricted contact records are transferred.
+- Unauthorized remote agents are rejected.
+- Request timeouts are handled.
+- Replay attempts are rejected.
+- Results are validated against schemas.
+- Every request is auditable.
+Journey E: Mutual introduction
+1. Eligible candidate identified.
+2. Anonymous proposal generated.
+3. Participant A is invited to approve.
+4. Participant B is invited to approve.
+5. Any required connector is asked for permission.
+6. Required approvals are independently verified.
+7. Simultaneous identity disclosure is authorized.
+8. Introduction room is created.
+9. Participants receive the approved brief.
+10. Optional scheduling begins.
+11. Introduction outcome is recorded.
+Acceptance criteria:
+- One person's approval never grants permission on behalf of another.
+- The same proposal version is used for both approvals.
+- Changing the proposal invalidates outdated approvals where material.
+- Expired approvals cannot be reused.
+- Rejected proposals do not leak undisclosed participant identities.
+- Contact information requires separate permission.
+Journey F: Enterprise onboarding
+1. Enterprise requests deployment.
+2. Platform creates a tenant.
+3. Enterprise verifies its domain.
+4. Administrator configures identity.
+5. Administrator invites teams.
+6. Administrator establishes policy.
+7. Administrator selects integrations.
+8. Data processing permissions are configured.
+9. Initial data synchronization runs.
+10. Validation checks identify incomplete or conflicting data.
+11. Pilot team is enabled.
+12. Organization launches to approved users.
+13. Administrator reviews adoption and security metrics.
+Acceptance criteria:
+- Tenant isolation is verified.
+- Admin roles are constrained.
+- Team-level visibility follows policy.
+- Users retain personal privacy boundaries.
+- Integrations can be disconnected.
+- Data deletion and retention policies are enforceable.
+Journey G: External connector introduction
+1. Requesting user identifies a relevant individual through an approved relationship path.
+2. The system identifies a potential intermediary.
+3. Intermediary receives a request explaining the purpose.
+4. Intermediary approves or declines.
+5. If approved, the other participants receive the appropriate mutual consent proposal.
+6. Required parties approve.
+7. Introduction is coordinated.
+8. Feedback is captured.
+Never assume that an organization's employee has permission to use their personal relationships for a corporate introduction.
+
+PART VIII. COMPLETE DESIGN SYSTEM AND VISUAL EXPERIENCE
+9. Creative direction
+This is not a generic AI SaaS dashboard.
+
+Build a unique visual system inspired by three distinct references:
+1. The supplied editorial a16z image: deep burgundy, plum, dusty rose, muted champagne, ivory typography and confident editorial composition.
+2. Kombai: creative art direction, distinctive design decisions, deliberate component systems, exploration and refinement.
+3. Affinity and Linear: sophisticated enterprise information architecture, relationship context, calm navigation, precise density and excellent workflow usability.
+Reference websites:
+- https://kombai.com/
+- https://kombai.com/features/design/
+- https://www.affinity.co/product/relationship-intelligence
+- https://www.affinity.co/product/crm
+- https://linear.app/
+- https://linear.app/changelog/
+Use these references as inspiration for design principles and interaction patterns, not as templates to reproduce.
+
+Do not copy layouts, branding, screenshots, proprietary assets, or site content.
+9.1 Brand personality
+The product should communicate:
+- Discretion.
+- Intelligence.
+- Prestige.
+- Trust.
+- Precision.
+- Professional warmth.
+- Exclusivity without arrogance.
+- Strong institutional credibility.
+- Technological sophistication.
+It should feel like a trusted private relationship concierge supported by serious enterprise infrastructure.
+
+Avoid the conventional futuristic AI aesthetic.
+
+Do not use:
+- Generic purple-blue gradients.
+- Excessive neon.
+- Random glowing orbs.
+- Repeated glassmorphism cards.
+- Unnecessary animated particles.
+- Giant cartoon robots.
+- Generic stock photography.
+- Dashboard templates that look identical to every other SaaS product.
+9.2 Core visual theme: The Private Salon
+Create a design direction provisionally called The Private Salon.
+
+The identity takes visual cues from the supplied image:
+- Rich wine and aubergine backgrounds.
+- Warm ivory typography.
+- Champagne and muted copper accents.
+- Soft rose highlights.
+- Editorial serif headlines.
+- Sophisticated sans-serif interface typography.
+- Subtle paper, grain and architectural texture.
+- Strong typographic contrast.
+- Restrained, cinematic transitions.
+The application should have two coordinated visual environments.
+
+Environment A: Editorial brand experience
+
+Used for marketing, onboarding stories, product introductions, invitations and selected empty states.
+
+It can use stronger typography, textured backgrounds, large editorial statements and carefully art-directed imagery.
+
+Environment B: Relationship Intelligence Workbench
+
+Used for the actual product.
+
+It must prioritize readability, structured information, quick decisions and operational clarity.
+
+Its brand language should remain recognizable through the navigation, typography, surfaces, visual hierarchy, component shapes and accent colors.
+
+Do not sacrifice usability to preserve an image aesthetic.
+9.3 Color system
+Start from the following palette and refine it after contrast testing.
+Token	Value	Usage
+Aubergine 950	#25161F	Deepest background
+Aubergine 900	#34212D	Sidebar and dark surfaces
+Wine 800	#4B303B	Primary brand surface
+Plum 700	#674653	Secondary brand surface
+Rose 500	#A97878	Restrained highlights
+Champagne 500	#C69B73	Brand accent
+Champagne 300	#DDC09A	Light accent
+Ivory 100	#F7F1EA	Primary light surface
+Ivory 200	#EEE4DB	Secondary light surface
+Taupe 500	#927C78	Supporting text
+Ink 950	#211B1D	Main text on light surfaces
+Success	#4C806B	Positive state
+Warning	#B4874E	Warning state
+Danger	#A85254	Error and critical state
+Neutral	#79747A	Neutral status
+Build complete semantic tokens for:
+- Backgrounds.
+- Foregrounds.
+- Interactive elements.
+- Focus.
+- Borders.
+- Dividers.
+- Inputs.
+- Tooltips.
+- Tables.
+- Charts.
+- Notifications.
+- Status states.
+- Disabled controls.
+- Overlays.
+Ensure WCAG 2.2 AA contrast for normal product text and relevant interactive elements.
+
+Do not rely on color alone to communicate status.
+
+Create carefully designed light and dark modes.
+9.4 Typography system
+Use a distinctive editorial type pairing.
+
+Suggested starting direction:
+- Display: Instrument Serif or another appropriately licensed editorial serif.
+- Interface: Geist Sans or Inter.
+- Monospace: Geist Mono.
+The display font should be used selectively for:
+- Marketing hero.
+- Section titles.
+- Major editorial statements.
+- Selected invitation and onboarding screens.
+The interface font should carry the majority of the application.
+
+Establish consistent type roles:
+- Display XL.
+- Display L.
+- Display M.
+- Heading 1.
+- Heading 2.
+- Heading 3.
+- Body large.
+- Body regular.
+- Body compact.
+- Label.
+- Caption.
+- Numeric metric.
+- Monospace technical metadata.
+Create precise line-height, weight, letter spacing and responsive font-size rules.
+
+Never put large editorial serif typography inside every dashboard card.
+9.5 Logo and visual identity
+Develop a custom brand mark based on the idea of two independent paths meeting through mutual agreement.
+
+Explore visual concepts involving:
+- Two arcs.
+- An interrupted circle.
+- Paired pathways.
+- An invitation or aperture.
+- Two points forming a shared connection.
+- Interlocking but independent forms.
+The mark must remain elegant at favicon size.
+
+Deliver:
+- Primary logo.
+- Compact icon.
+- Monochrome version.
+- Light and dark versions.
+- SVG assets.
+- App icon.
+- Favicon.
+- Typography guidance.
+- Logo spacing.
+- Logo misuse examples.
+Do not use generic linked-chain clip art.
+9.6 Layout and spatial system
+Use a precise spacing system based on a four-pixel foundation.
+
+Define:
+- Compact spacing.
+- Standard spacing.
+- Section spacing.
+- Card spacing.
+- Dense data spacing.
+- Large editorial spacing.
+Use controlled radii.
+
+Recommended direction:
+- Inputs: restrained 8-10px.
+- Buttons: 8-12px.
+- Cards: 12-18px.
+- Large editorial panels: 18-24px.
+- Dialogs: 16-20px.
+Avoid turning every component into a large rounded pill.
+
+Create a reusable responsive shell with:
+- Expandable desktop sidebar.
+- Contextual workspace navigation.
+- Top command bar.
+- Search.
+- Notifications.
+- Profile and workspace switcher.
+- Breadcrumbs where appropriate.
+- Contextual action toolbar.
+- Responsive mobile navigation.
+9.7 Navigation architecture
+Primary navigation:
+1. Home.
+2. Discover.
+3. Intentions.
+4. Introductions.
+5. Network.
+6. Agent.
+7. Opportunities.
+8. Relationships.
+9. Integrations.
+10. Analytics.
+Organization administrators should also see:
+- Organization.
+- Team.
+- Policies.
+- Governance.
+- Billing.
+- Audit.
+- Support.
+Do not display every navigation item to every role.
+
+Use role-aware navigation.
+9.8 Signature visual components
+Build the following custom components.
+
+Relationship Orbit
+
+An interactive visual representation of the user's network with clear distance, relevance and access boundaries.
+
+Mutual Match Card
+
+A highly refined card presenting an anonymized opportunity, its relevance and available decisions.
+
+Introduction Progress Rail
+
+Displays proposal, approvals, connector permission, mutual release, active introduction and completion.
+
+Agent Activity Chronicle
+
+A timeline showing the agent's authorized work in human-readable terms.
+
+Intent Constellation
+
+A visualization of active objectives, offers, industries and interests.
+
+Relationship Path Explorer
+
+Shows how an approved relationship path connects two entities.
+
+Consent Seal
+
+A distinctive visual state indicating an approval with clear information on its scope and expiration. It is a user-interface representation, not a cryptographic trust guarantee.
+
+Trust and Provenance Panel
+
+Shows information origin, confidence, verification, last-updated date and permission scope.
+
+Introduction Room
+
+A clean, calm space for participants to coordinate an approved introduction.
+
+Privacy Boundary Indicator
+
+A persistent contextual indication of what information is currently private, shared with an organization or authorized for an introduction.
+9.9 Motion and interaction design
+Use movement to clarify state transitions.
+
+Examples:
+- Network nodes subtly respond to discovery.
+- Match proposals appear through refined transitions.
+- Approval states transition across the introduction progress rail.
+- The agent activity timeline updates without disrupting reading.
+- Graph exploration uses smooth zooming and focused expansion.
+- Dialogs have purposeful entrance and exit transitions.
+- Buttons provide tactile hover, active, loading and disabled states.
+Use Motion or an equivalent established animation system.
+
+Suggested motion ranges:
+- Micro-interactions: 120-180ms.
+- Button feedback: 120-160ms.
+- Small panel transitions: 180-240ms.
+- Larger state transitions: 280-400ms.
+- Editorial transitions: carefully controlled and non-blocking.
+Respect prefers-reduced-motion.
+
+Do not make important content wait for decorative animation.
+
+No forced sound effects. Optional sound notifications must be user-controlled and disabled by default.
+
+Implement vibration or haptic cues only on supported devices and only for appropriate user-triggered events.
+9.10 Custom application components
+Create a reusable component library covering:
+- Buttons.
+- Icon buttons.
+- Inputs.
+- Selects.
+- Multi-selects.
+- Search.
+- Filters.
+- Date pickers.
+- Tooltips.
+- Dropdowns.
+- Drawers.
+- Dialogs.
+- Cards.
+- Tables.
+- Data grids.
+- Tabs.
+- Accordions.
+- Navigation.
+- Breadcrumbs.
+- Alerts.
+- Toasts.
+- Activity timelines.
+- Progress indicators.
+- Avatars.
+- Identity badges.
+- Organization badges.
+- Relationship status.
+- Match explanations.
+- Consent panels.
+- Empty states.
+- Loading states.
+- Error boundaries.
+- Pagination.
+- Skeletons.
+- Graph legends.
+- Charts.
+Each component must include:
+- Default.
+- Hover.
+- Focus.
+- Active.
+- Disabled.
+- Loading.
+- Error.
+- Empty.
+- Responsive behavior.
+Document component usage and design decisions.
+9.11 Icons and illustrations
+Use one consistent icon language.
+
+Use Lucide icons where suitable and create custom SVG icons for signature product concepts.
+
+Avoid mixing unrelated icon styles.
+
+Illustrations should be sophisticated, abstract and relevant.
+
+Examples:
+- Two independent network paths converging.
+- A protected relationship graph.
+- An anonymous match becoming an approved introduction.
+- A network of trusted institutions.
+- Private information being compartmentalized.
+9.12 Important design principle
+The product should have visual depth without visual noise.
+
+Every page should answer:
+- What is the user's objective?
+- What is happening?
+- Why does it matter?
+- What can the user do?
+- What information is private?
+- What decision is required?
+
+PART IX. INFORMATION ARCHITECTURE AND ROUTES
+10. Application route map
+Create complete, functional application routes.
+Public website
+- /
+- /product
+- /how-it-works
+- /for-investors
+- /for-founders
+- /for-enterprise
+- /for-communities
+- /for-talent
+- /trust
+- /security
+- /integrations
+- /pricing
+- /about
+- /contact
+- /request-demo
+- /privacy
+- /terms
+Authentication
+- /auth/sign-in
+- /auth/sign-up
+- /auth/verify
+- /auth/recover
+- /auth/reset
+- /auth/invitation
+- /auth/complete-profile
+Individual application
+- /app/home
+- /app/discover
+- /app/discover/[id]
+- /app/intentions
+- /app/intentions/new
+- /app/intentions/[id]
+- /app/matches
+- /app/matches/[id]
+- /app/introductions
+- /app/introductions/[id]
+- /app/network
+- /app/network/[id]
+- /app/relationships
+- /app/relationships/[id]
+- /app/opportunities
+- /app/opportunities/[id]
+- /app/agent
+- /app/agent/activity
+- /app/agent/permissions
+- /app/integrations
+- /app/analytics
+- /app/notifications
+- /app/profile
+- /app/privacy
+- /app/settings
+Enterprise administration
+- /org
+- /org/overview
+- /org/members
+- /org/teams
+- /org/network
+- /org/relationships
+- /org/introductions
+- /org/opportunities
+- /org/integrations
+- /org/policies
+- /org/governance
+- /org/audit
+- /org/analytics
+- /org/billing
+- /org/security
+- /org/settings
+Platform operations
+- /platform
+- /platform/tenants
+- /platform/subscriptions
+- /platform/usage
+- /platform/agents
+- /platform/integrations
+- /platform/security
+- /platform/abuse
+- /platform/support
+- /platform/health
+- /platform/audit
+Use route protection, role-aware layouts and server-side authorization.
+
+A hidden navigation item is not an access-control mechanism.
+
+PART X. TECHNICAL ARCHITECTURE AND IMPLEMENTATION STACK
+11. Architecture principles
+Build a modular, service-oriented enterprise architecture.
+
+Avoid premature microservices, but establish strict module boundaries from the beginning so high-volume components can be extracted independently later.
+
+Prioritize:
+- Separation of concerns.
+- Explicit domain boundaries.
+- Type safety.
+- Secure-by-default APIs.
+- Event-driven workflows where appropriate.
+- Resilient asynchronous execution.
+- Tenant isolation.
+- Observability.
+- Testability.
+- Database integrity.
+- Provider independence.
+- Versioned contracts.
+- Backward-compatible integrations.
+11.1 Frontend
+Preferred foundation:
+- Next.js.
+- React.
+- TypeScript.
+- Custom design system.
+- Tailwind CSS with carefully governed design tokens.
+- Accessible headless primitives where useful.
+- Motion for animation.
+- React Hook Form or equivalent form-state management.
+- Zod or equivalent schema validation.
+- TanStack Query for appropriate server-state workflows.
+- Zustand or a similar lightweight client-state solution where needed.
+Do not let component-library defaults dictate the design.
+
+Use custom components and styles.
+
+Check current stable, compatible releases during implementation rather than assuming an outdated version.
+11.2 Backend
+Preferred foundation:
+- NestJS or an equivalent strongly structured TypeScript backend.
+- Modular domain services.
+- REST APIs with OpenAPI.
+- Typed request and response contracts.
+- Background workers.
+- Event-driven internal communication.
+- Central authorization service.
+- Central policy engine.
+Use a modular monolith initially where it reduces operational complexity, with explicit boundaries for:
+- Identity.
+- Tenancy.
+- Profiles.
+- Intents.
+- Discovery.
+- Matching.
+- Relationships.
+- Agent orchestration.
+- Interoperability.
+- Consent.
+- Introductions.
+- Integrations.
+- Governance.
+- Billing.
+- Notifications.
+- Analytics.
+11.3 Database
+Use PostgreSQL as the primary transactional database.
+
+Add:
+- pgvector where semantic retrieval genuinely adds value.
+- Redis for caching, rate limits, distributed locks and appropriate ephemeral state.
+- Object storage for authorized files and artifacts.
+- Search infrastructure where query volume and indexing requirements justify it.
+Do not introduce a separate graph database without demonstrating the need.
+
+Initially implement the relationship graph through well-designed relational entities and optimized read models.
+
+Keep the domain model portable.
+11.4 Workflow and messaging
+Use a durable workflow engine such as Temporal or an equivalent system for long-running business processes.
+
+Use durable message queues for asynchronous work.
+
+Implement:
+- Outbox pattern.
+- Idempotent consumers.
+- Retry policies.
+- Dead-letter handling.
+- Workflow cancellation.
+- Timeout policies.
+- Event replay safeguards.
+- Per-tenant concurrency limits.
+Do not rely on an in-memory background task for important introduction or consent workflows.
+11.5 AI and orchestration
+Use a provider-agnostic AI service layer.
+
+Support configurable models and providers.
+
+Separate:
+- Embedding services.
+- Classification.
+- Intent extraction.
+- Match explanation.
+- Conversation and summary generation.
+- Agent task planning.
+- Structured tool calls.
+Use schema-constrained outputs.
+
+Store model and prompt version metadata for important tasks.
+
+Include cost controls, token budgets, latency metrics and provider fallback.
+
+Never allow model choice to determine access rights.
+11.6 APIs and interoperability
+Implement:
+- Versioned REST API.
+- Webhook framework.
+- OpenAPI specification.
+- API keys with scopes.
+- OAuth integrations.
+- A2A gateway.
+- MCP server/tool exposure.
+- Rate limits.
+- Request signatures.
+- Replay protection.
+- Idempotency keys.
+- API audit logs.
+- Tenant-aware authorization.
+11.7 Authentication and enterprise access
+Support:
+- Managed authentication.
+- Enterprise SSO.
+- OIDC.
+- SAML.
+- SCIM.
+- MFA.
+- Role-based access.
+- Attribute-based policies.
+- Session revocation.
+- Secure account recovery.
+11.8 Infrastructure
+Use a cloud deployment approach appropriate to the customer's requirements and operational maturity.
+
+Support:
+- Containerized services.
+- Managed database.
+- Managed Redis.
+- Object storage.
+- Secure secret management.
+- Centralized logs.
+- Metrics.
+- Distributed traces.
+- Health probes.
+- Automated backups.
+- Disaster recovery.
+- Infrastructure as code.
+- CI/CD.
+- Feature flags.
+- Separate development, staging and production environments.
+Use Kubernetes only where the actual operational requirements justify it.
+11.9 Observability
+Integrate OpenTelemetry or an equivalent instrumentation standard.
+
+Track:
+- API latency.
+- Request volume.
+- Error rates.
+- Agent execution latency.
+- Discovery throughput.
+- Matching quality signals.
+- Consent workflow completion.
+- Queue depth.
+- Failed jobs.
+- Provider failures.
+- Integration health.
+- Database performance.
+- Tenant usage.
+- Security events.
+Add dashboards and alerts that operators can actually use.
+
+Never store sensitive private content in general-purpose logs.
+
+PART XI. DETAILED PRODUCT EPICS
+12. Implementation epics
+EPIC 01: Brand, product shell and design foundation
+Deliver:
+- Product identity.
+- Brand tokens.
+- Typography.
+- Color system.
+- Responsive shell.
+- Navigation.
+- Component library.
+- Motion rules.
+- Accessibility foundation.
+- Light and dark themes.
+- Documentation.
+Definition of done:
+
+The application has a distinctive visual identity, a coherent component system and responsive page layouts. Design tokens are shared across public and authenticated interfaces.
+EPIC 02: Identity, onboarding and user management
+Deliver:
+- Registration.
+- Login.
+- Verification.
+- Profile creation.
+- Session management.
+- Account recovery.
+- Role assignment.
+- User preferences.
+- User deactivation.
+- Enterprise invitations.
+Definition of done:
+
+Authentication, authorization and user lifecycle flows are functional and tested.
+EPIC 03: Multi-tenancy and enterprise administration
+Deliver:
+- Organization creation.
+- Tenant isolation.
+- Domain verification.
+- Teams.
+- Membership.
+- SSO.
+- RBAC.
+- Policy configuration.
+- Audit.
+- Billing boundaries.
+Definition of done:
+
+Tenant boundaries are verified through API and database tests, including negative cross-tenant access tests.
+EPIC 04: Profile and intent management
+Deliver:
+- Professional profile.
+- Visibility settings.
+- Intent builder.
+- Objective lifecycle.
+- Offers and capabilities.
+- Exclusions.
+- Priority settings.
+- Expiration.
+- Agent context configuration.
+Definition of done:
+
+An individual can declare, edit, activate, pause and terminate relationship objectives without developer intervention.
+EPIC 05: Agent runtime and permissions
+Deliver:
+- User agent.
+- Agent configuration.
+- Agent registry.
+- Agent tasks.
+- Tool registry.
+- Permission scopes.
+- Activity timeline.
+- Usage limits.
+- Execution cancellation.
+- Model configuration.
+Definition of done:
+
+An agent can execute approved workflows while unauthorized operations are denied by deterministic backend services.
+EPIC 06: Discovery and relationship graph
+Deliver:
+- Search.
+- Discovery runs.
+- Graph entities.
+- Relationship provenance.
+- Relationship visualization.
+- Network exploration.
+- Saved searches.
+- Candidate suppression.
+- Search authorization.
+Definition of done:
+
+The user can discover and explore authorized relationships with useful explanations and strict visibility controls.
+EPIC 07: Match intelligence
+Deliver:
+- Match evaluation.
+- Hybrid relevance scoring.
+- Explanation service.
+- Confidence.
+- Provenance.
+- Feedback.
+- Duplicate suppression.
+- Exclusions.
+- Re-evaluation.
+- Ranking configuration.
+Definition of done:
+
+Every displayed match can be explained using permitted evidence, and no matching operation bypasses policy checks.
+EPIC 08: Mutual consent and introduction orchestration
+Deliver:
+- Proposal creation.
+- Anonymous previews.
+- Consent records.
+- Participant approvals.
+- Connector approvals.
+- Timeouts.
+- Revocation.
+- Simultaneous identity release.
+- Introduction room.
+- Contact sharing permissions.
+- Feedback.
+Definition of done:
+
+A full introduction can be completed end to end, and all approval combinations are tested.
+EPIC 09: External agent interoperability
+Deliver:
+- A2A-compatible gateway.
+- Agent discovery.
+- Agent identity.
+- Capability registry.
+- Scoped requests.
+- Remote response validation.
+- Timeouts.
+- Replay prevention.
+- Task status.
+- Audit.
+Definition of done:
+
+Two independently operated agents can conduct an authorized discovery workflow without sharing private internal memories or unrestricted data.
+EPIC 10: Enterprise integrations
+Deliver:
+- Google Workspace integration.
+- Microsoft integration.
+- CRM connections.
+- Calendar integration.
+- Slack and Teams integration where authorized.
+- Webhook framework.
+- Sync status.
+- Credential management.
+- Integration audit.
+Definition of done:
+
+A customer can connect, inspect, synchronize and disconnect approved integrations without administrator access to its external credentials.
+EPIC 11: Governance, trust and privacy
+Deliver:
+- Consent ledger.
+- Data classification.
+- Access history.
+- Retention.
+- Export.
+- Deletion.
+- Blocking.
+- Abuse reporting.
+- Security events.
+- Policy engine.
+- Administrator reporting.
+Definition of done:
+
+A user and an enterprise administrator can inspect and manage the relevant data and permission boundaries.
+EPIC 12: Commercialization and operations
+Deliver:
+- Subscription plans.
+- Usage metering.
+- Billing.
+- Invoice handling.
+- Plan enforcement.
+- Enterprise onboarding.
+- Support workflow.
+- Service status.
+- Operational monitoring.
+- Documentation.
+- Product analytics.
+Definition of done:
+
+The platform can accept a customer, provision a workspace, activate paid entitlements, manage usage and deliver support through documented operational procedures.
+
+PART XII. COMMERCIAL PRODUCT AND SERVICE MODEL
+13. Commercialization architecture
+This is an enterprise service, not merely a downloadable application.
+
+Design its commercial packaging around the value delivered to customers.
+Package A: Professional
+For individual founders, investors, executives and consultants.
+
+Include:
+- Personal agent.
+- Relationship profile.
+- Standing objectives.
+- Approved discovery.
+- Match recommendations.
+- Mutual introductions.
+- Personal integrations.
+- Privacy center.
+Package B: Team
+For small investment teams, business development units and professional groups.
+
+Include:
+- Shared workspace.
+- Team profiles.
+- Relationship visibility under permission.
+- Team discovery.
+- Introduction management.
+- Shared objectives.
+- Basic analytics.
+- Team integrations.
+- Role controls.
+Package C: Network
+For accelerators, investor networks, associations, professional communities and innovation ecosystems.
+
+Include:
+- Organization workspaces.
+- Multiple teams.
+- Configurable network membership.
+- Federated discovery.
+- Partner invitations.
+- Relationship coverage.
+- Governance.
+- API access.
+- Network analytics.
+Package D: Enterprise
+For financial institutions, multinational corporations, major recruitment firms, consulting companies and complex organizations.
+
+Include:
+- SSO and SCIM.
+- Advanced tenant controls.
+- Enterprise governance.
+- Custom retention.
+- Advanced integrations.
+- Dedicated administration.
+- Security reporting.
+- API and A2A capabilities.
+- Custom policy configuration.
+- Premium support.
+- Contractual service levels.
+- Optional dedicated infrastructure.
+Additional revenue services
+Provide optional professional services:
+- Enterprise onboarding.
+- Relationship data migration.
+- Connector implementation.
+- Custom workflow configuration.
+- Agent deployment.
+- Enterprise integration engineering.
+- Network federation setup.
+- Training.
+- Governance configuration.
+- Custom analytics.
+- Managed support.
+Do not sell access to private user data.
+
+Do not let customers purchase preferential introduction ranking.
+
+The revenue model should reward product usage, quality, reliability and business value rather than incentivizing unnecessary introductions.
+
+Implement billing as a configurable entitlement and usage system.
+
+PART XIII. EDGE CASES AND FAILURE MANAGEMENT
+14. Non-negotiable failure scenarios
+Design and test the following scenarios.
+Identity and data issues
+- Duplicate user accounts.
+- Multiple email addresses for one individual.
+- Changed employer.
+- Changed job title.
+- Stale company information.
+- Incomplete profiles.
+- Conflicting external data.
+- Unverified organization.
+- Removed organization membership.
+- Expired connector credentials.
+- Deleted external contact records.
+Matching problems
+- No suitable matches.
+- Too many similar matches.
+- Duplicate discovery.
+- Stale match results.
+- Contradictory objectives.
+- User changes intent mid-process.
+- Candidate becomes unavailable.
+- Candidate blocks the user.
+- Match is discovered through a prohibited source.
+- Confidence is insufficient.
+- Remote agent provides an unsupported claim.
+Consent problems
+- One participant accepts and another declines.
+- Connector rejects the request.
+- One participant does not respond.
+- Approval expires.
+- Proposal changes after approval.
+- Participant revokes approval.
+- User deletes their account.
+- Organization removes permission.
+- User changes visibility while an approval is pending.
+- Multiple proposal versions exist.
+- An old approval is replayed.
+- A blocked relationship is submitted again.
+Agent problems
+- Agent is offline.
+- Agent exceeds token budget.
+- Provider rate limit.
+- Invalid model output.
+- Repeated tool failure.
+- Malicious external instructions.
+- Unauthorized tool request.
+- Agent uses an expired permission.
+- Agent executes a duplicate task.
+- Agent receives conflicting instructions.
+- Remote agent becomes unavailable.
+Enterprise problems
+- Organization member leaves.
+- Team is deleted.
+- SSO provider is unavailable.
+- Administrator account is compromised.
+- Tenant is suspended.
+- Integration loses authorization.
+- Bulk data import fails.
+- Tenant retention policy changes.
+- Enterprise requests export.
+- Tenant requests deletion.
+- Cross-tenant access is attempted.
+For every edge case, define:
+1. Detection.
+2. Validation.
+3. Safe fallback.
+4. User-visible status.
+5. Retry policy, if appropriate.
+6. Audit event.
+7. Operator escalation.
+8. Recovery procedure.
+9. Prevention test.
+Never report success when an operation was only partially completed.
+
+Use consistent status semantics across user interfaces, APIs and event records.
+
+PART XIV. QUALITY, TESTING AND ACCEPTANCE
+15. Testing strategy
+Build the testing system alongside the application.
+Unit testing
+Test:
+- Domain services.
+- Intent validation.
+- Match logic.
+- Eligibility.
+- Consent state transitions.
+- Access control.
+- Tenant resolution.
+- Scoring components.
+- Retention rules.
+- Idempotency.
+- Workflow transitions.
+Integration testing
+Test:
+- Database transactions.
+- Tenant isolation.
+- Background workers.
+- Queue behavior.
+- Integration authorization.
+- Webhook signature validation.
+- AI output schemas.
+- A2A requests.
+- MCP tool permissions.
+- Consent persistence.
+- Event processing.
+End-to-end testing
+Implement complete browser flows for:
+- Individual onboarding.
+- Intent creation.
+- Profile changes.
+- Agent setup.
+- Discovery.
+- Match approval.
+- Mutual consent.
+- Introduction completion.
+- Decline.
+- Revocation.
+- Enterprise onboarding.
+- SSO.
+- Integration setup.
+- Data export.
+- Account deletion.
+- Admin governance.
+- Billing.
+Security testing
+Test:
+- Cross-tenant data exposure.
+- IDOR.
+- Privilege escalation.
+- Session hijacking.
+- CSRF.
+- XSS.
+- SQL injection.
+- SSRF.
+- Webhook spoofing.
+- Replay attacks.
+- Token leakage.
+- Prompt injection.
+- Unauthorized tool invocation.
+- Overbroad API access.
+- Consent bypass.
+- Cache leakage.
+Accessibility
+Target WCAG 2.2 AA.
+
+Test keyboard navigation, screen-reader labels, focus order, contrast, form errors, data tables, responsive layouts and reduced-motion behavior.
+Performance
+Establish measurable budgets for:
+- Initial page rendering.
+- API latency.
+- Search response time.
+- Graph rendering.
+- Agent task completion.
+- Database queries.
+- Queue throughput.
+Use realistic synthetic enterprise datasets for load testing.
+
+Do not rely on ten sample contacts to demonstrate network-scale behavior.
+AI evaluation
+Build evaluation datasets and test cases for:
+- Intent extraction accuracy.
+- Matching relevance.
+- False positive frequency.
+- Reasoning provenance.
+- Sensitive-information leakage.
+- Tool-selection accuracy.
+- Unauthorized action attempts.
+- Prompt injection resistance.
+- Explanation quality.
+- Feedback consistency.
+Use human review where the risk or ambiguity justifies it.
+
+PART XV. ANALYTICS AND MEASUREMENT
+16. Product success metrics
+The system should optimize relationship quality, not introduction volume.
+
+Track:
+
+Discovery
+- Qualified opportunities discovered.
+- Relevant matches per active intent.
+- Discovery coverage.
+- Data freshness.
+- False-positive rate.
+Consent
+- Proposal acceptance rate.
+- Bilateral approval completion.
+- Median approval time.
+- Decline reasons where voluntarily provided.
+- Consent revocation rate.
+Introduction quality
+- Introduction satisfaction.
+- Meetings accepted.
+- Useful connection feedback.
+- Follow-up engagement.
+- Verified relationship outcomes.
+Enterprise adoption
+- Active users.
+- Active agents.
+- Active objectives.
+- Team participation.
+- Approved network coverage.
+- Connector adoption.
+- Enterprise renewal.
+Reliability and security
+- Agent task success.
+- Workflow completion.
+- Failed integration rate.
+- Permission denial events.
+- Security incident count.
+- Data deletion completion.
+- Audit completeness.
+Avoid making a high acceptance rate the only optimization target. Users must be comfortable declining.
+
+Do not reward the model for increasing unsolicited proposals.
+
+PART XVI. IMPLEMENTATION EXECUTION PLAN
+17. How you must execute this assignment
+You are expected to inspect the existing repository and implement the actual product.
+
+Do not simply return a product plan.
+
+Do not stop after generating a homepage.
+
+Do not produce a static dashboard containing fake buttons.
+
+Do not add arbitrary mock data and describe it as functioning infrastructure.
+
+Do not replace the existing application stack without understanding why.
+
+Follow these phases.
+PHASE 0: Existing project and repository audit
+Before editing:
+1. Inspect the complete repository structure.
+2. Identify the framework and versions.
+3. Identify existing pages and routes.
+4. Inspect the database schema.
+5. Inspect authentication.
+6. Inspect backend services.
+7. Inspect existing UI components.
+8. Inspect integrations.
+9. Inspect deployment configuration.
+10. Identify existing functional features.
+11. Identify broken features.
+12. Identify security gaps.
+13. Identify missing infrastructure.
+14. Identify existing tests.
+Produce a concise implementation inventory.
+
+Reuse good existing work.
+
+Preserve valuable application functionality.
+
+Avoid destructive rewrites without a documented reason.
+PHASE 1: Product architecture and design specification
+Create:
+- docs/PRODUCT_REQUIREMENTS.md
+- docs/SYSTEM_ARCHITECTURE.md
+- docs/DATA_MODEL.md
+- docs/CONSENT_PROTOCOL.md
+- docs/AGENT_ARCHITECTURE.md
+- docs/SECURITY_THREAT_MODEL.md
+- docs/API_CONTRACTS.md
+- docs/INTEGRATIONS.md
+- docs/IMPLEMENTATION_ROADMAP.md
+- docs/OPERATIONS_RUNBOOK.md
+Create:
+- DESIGN_SYSTEM.md
+- Design tokens.
+- Component specifications.
+- Typography definitions.
+- Motion guidelines.
+- Interaction patterns.
+- Accessibility requirements.
+Document decisions, assumptions and trade-offs.
+
+Do not spend the implementation cycle producing documentation that is disconnected from the actual code.
+PHASE 2: Visual design exploration
+Create three concept directions:
+
+Direction A: Private Salon
+
+Editorial serif, aubergine, warm ivory, champagne and sophisticated professional software.
+
+Direction B: Network Atelier
+
+A lighter, architectural interface with a graph-inspired identity, restrained color and strong information visualization.
+
+Direction C: Institutional Intelligence
+
+A more formal enterprise visual language with rich plum surfaces, compact layouts, refined data visualization and premium navigation.
+
+Compare:
+- Brand differentiation.
+- Readability.
+- Enterprise trust.
+- Distinctiveness.
+- Dashboard usability.
+- Responsive behavior.
+- Product extensibility.
+Use the Private Salon direction as the default unless a documented design evaluation demonstrates a better solution.
+
+Produce meaningful design variations before implementation.
+
+Do not settle for the first generated layout.
+PHASE 3: Design system implementation
+Build the real design tokens and reusable components.
+
+Implement:
+- Global CSS variables.
+- Theme provider.
+- Typography.
+- Color semantics.
+- Spacing.
+- Responsive breakpoints.
+- Elevation.
+- Component variants.
+- Interaction states.
+- Motion.
+- Icons.
+- Accessible primitives.
+Ensure all routes use the same design system.
+PHASE 4: Core platform foundation
+Implement:
+- Identity.
+- Tenancy.
+- Profile management.
+- Permissions.
+- Onboarding.
+- Intentions.
+- Organization management.
+- Database migrations.
+- Audit system.
+- Application shell.
+Do not proceed with unrestricted AI features while these foundations are incomplete.
+PHASE 5: Intelligence and matching
+Implement:
+- Intent extraction.
+- Discovery.
+- Relationship models.
+- Graph queries.
+- Match evaluation.
+- Provenance.
+- Explanations.
+- Candidate suppression.
+- Feedback.
+Use synthetic data for initial development but build the real data pathways.
+
+Explicitly label all demonstration records.
+PHASE 6: Agent ecosystem
+Implement:
+- Agent runtime.
+- Tool registry.
+- Policy enforcement.
+- Task execution.
+- A2A gateway.
+- MCP integration.
+- Agent activity.
+- Retry and cancellation.
+- Observability.
+Start with local test agents, then implement external interoperability through adapters.
+PHASE 7: Consent and introduction orchestration
+Implement the complete introduction state machine.
+
+Test all approval and rejection combinations.
+
+Ensure that information disclosure is controlled by backend policy and consent services.
+
+Do not treat front-end confirmation dialogs as security controls.
+PHASE 8: Enterprise integrations
+Implement the integration framework and the highest-value initial providers.
+
+Each provider must have a documented scope model, connection lifecycle, sync process and revocation flow.
+
+Create adapters so additional providers can be added without rewriting business logic.
+PHASE 9: Commercial layer
+Implement:
+- Plans.
+- Entitlements.
+- Metering.
+- Billing.
+- Subscriptions.
+- Invoices.
+- Workspace provisioning.
+- Customer support.
+- Admin operations.
+Test the experience from purchasing a plan through enterprise onboarding and ongoing usage.
+PHASE 10: Quality and production hardening
+Complete:
+- Automated tests.
+- Security review.
+- Accessibility review.
+- Performance testing.
+- Data retention tests.
+- Tenant-isolation tests.
+- Disaster recovery checks.
+- Deployment validation.
+- Monitoring.
+- Alerting.
+- Incident procedures.
+Do not make production-readiness claims without evidence.
+
+PART XVII. FINAL DELIVERY REQUIREMENTS
+18. What must exist at completion
+Deliver the complete running application, not merely source files describing a future product.
+
+The public-facing website must be polished and commercially convincing.
+
+The authenticated product must support complete user workflows.
+
+The enterprise administration area must be operational.
+
+The relationship and discovery systems must use actual backend logic.
+
+The agent service must execute controlled tasks.
+
+The consent system must perform verifiable state transitions.
+
+The integrations framework must support actual authenticated connections where credentials are available.
+
+The database must have migrations, constraints, indexes and realistic seed data.
+
+The API must have versioned documentation.
+
+The application must include complete loading, empty, error, unauthorized, expired, disconnected and recovery states.
+
+Provide:
+- Working public website.
+- Working authenticated application.
+- Enterprise workspaces.
+- Administrator console.
+- Custom design system.
+- Agent management.
+- Discovery and match engine.
+- Relationship graph.
+- Mutual-consent introduction workflows.
+- Interoperability gateway.
+- Integrations center.
+- Consent and audit ledger.
+- Billing and entitlements.
+- API documentation.
+- Database migrations.
+- Tests.
+- Environment configuration.
+- Deployment configuration.
+- Monitoring.
+- Operational documentation.
+- Security documentation.
+- User documentation.
+18.1 No fake functionality
+Every visible action must perform its stated function.
+
+If an integration is not configured, present a proper setup workflow.
+
+If an external provider is unavailable, display its actual status.
+
+If a feature is not implemented, do not make it look functional.
+
+If a workflow requires human approval, create the real approval mechanism.
+
+Never present seeded test records as live network matches.
+
+Clearly identify any externally dependent capabilities that require credentials or customer configuration.
+18.2 Final acceptance tests
+The application is not considered ready until the following can be demonstrated:
+1. An individual can register and build a profile.
+2. The individual can create multiple relationship objectives.
+3. The individual can configure an agent and its permissions.
+4. The agent can discover candidates using authorized data.
+5. Candidates can be evaluated with explainable match evidence.
+6. An independently operated test agent can participate through the interoperability layer.
+7. The backend can create an anonymized introduction proposal.
+8. Both sides can approve or reject independently.
+9. An optional intermediary can approve a connection.
+10. The system can perform a controlled mutual identity reveal.
+11. An introduction room can be opened.
+12. Participants can coordinate an introduction.
+13. Consent can be revoked before disclosure.
+14. Previously completed consent cannot be replayed.
+15. An enterprise can create and manage teams.
+16. Organizational data remains isolated.
+17. An administrator can configure integrations and policies.
+18. An audit record exists for every sensitive operation.
+19. Users can inspect, export and manage their permitted data.
+20. The production deployment can be monitored and recovered.
+18.3 Final engineering report
+At completion, provide a factual report containing:
+- What has been implemented.
+- What has been tested.
+- Which user journeys work end to end.
+- Which integrations are connected.
+- Which integrations require customer credentials.
+- Database and migration status.
+- Security test results.
+- Performance results.
+- Accessibility results.
+- Deployment status.
+- Monitoring and backup status.
+- Remaining blockers.
+- Remaining risks.
+- Features still requiring independent verification.
+- Recommended next engineering investments.
+Separate completed functionality from planned functionality.
+
+Never describe an untested feature as production-ready.
+
+FINAL PRODUCT DIRECTIVE
+Build something that makes the introduction itself feel almost effortless while making the infrastructure behind it exceptionally sophisticated.
+
+The user should not feel that they are operating an elaborate AI system. They should feel that they have a trusted relationship intelligence partner continuously helping them discover opportunities, protect their attention, and build meaningful professional connections.
+
+The enterprise should see a platform that can be governed, configured, integrated and trusted.
+
+The engineer should see a well-structured system with explicit service boundaries, testable workflows, strong security and scalable infrastructure.
+
+The designer should see a recognizable visual identity that cannot be mistaken for another generic AI dashboard.
+
+The commercial customer should understand what they are buying, why it matters and how it improves their organization's relationship capabilities.
+
+Build the entire experience around one central idea:
+
+The most valuable relationship is often the one you have not discovered yet.
+
+Make this the flagship AI Azimara relationship-intelligence platform.
+
+
+
+
+4. What makes this commercially powerful
+There are three product layers I would protect as the platform develops:
+Core product
+Relationship intelligence
+
+The discovery engine, private profiles, intent matching, relationship graph and mutual-consent introduction engine.
+
+Infrastructure business
+Agent interoperability
+
+APIs, A2A gateway, MCP services, enterprise integrations, agent identity and permission coordination. This allows other platforms to use your introduction infrastructure.
+
+Enterprise services
+Network intelligence as a service
+
+Deployable relationship networks for investment firms, institutions, communities, corporations and professional ecosystems, including onboarding, integration and managed services.
+
+
+My strongest recommendation: Do not make the business dependent on owning everyone's social graph. Make it valuable because it can securely coordinate relationships across graphs that belong to different people and organizations.
+
+That is the distinction between a networking application and potentially important enterprise infrastructure.
+
+For the first implementation, give your coding agent the uploaded a16z screenshot alongside the master prompt, the three design reference URLs, and access to your existing repository. Require it to audit the repository before changing anything, then implement and test the complete product against the acceptance criteria.
+
+The ambition should be to make AI Azimara's platform the infrastructure through which trusted professional introductions can happen anywhere, without making people's private networks public.

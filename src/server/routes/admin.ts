@@ -1,0 +1,461 @@
+import crypto from 'node:crypto';
+import { Router } from 'express';
+import { and, desc, eq } from 'drizzle-orm';
+import { z } from 'zod';
+import { db } from '../../db/index.ts';
+import * as s from '../../db/schema.ts';
+import { requireRole, type AuthedRequest } from '../middleware/auth.ts';
+import { appendAuditEvent, verifyOrgAuditChain } from '../services/audit.ts';
+import { isAiConfigured } from '../services/ai.ts';
+import {
+  CONTACT_REQUEST_STATUSES,
+  COMPLIANCE_REQUEST_STATUSES,
+  isOpenContactStatus,
+  isOpenComplianceStatus,
+} from '../../domain/billingAndTools.ts';
+
+export function createAdminRouter(): Router {
+  const router = Router();
+
+  // ============================================================================
+  // ENTERPRISE ADMINISTRATION (/api/v1/org/*)
+  // ============================================================================
+  router.get('/org/overview', requireRole('org_admin', 'platform_admin'), async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      const [org] = await db.select().from(s.organizations).where(eq(s.organizations.id, actor.organizationId));
+      const [teamRows, memberRows, userRows, subRows, usageRows, invoiceRows, caseRows, secRows] =
+        await Promise.all([
+          db.select().from(s.teams).where(eq(s.teams.organizationId, actor.organizationId)),
+          db.select().from(s.organizationMembers).where(eq(s.organizationMembers.organizationId, actor.organizationId)),
+          db.select({ id: s.users.id, email: s.users.email, displayName: s.users.displayName }).from(s.users),
+          db.select().from(s.subscriptions).where(eq(s.subscriptions.organizationId, actor.organizationId)),
+          db.select().from(s.usageRecords).where(eq(s.usageRecords.organizationId, actor.organizationId)),
+          db.select().from(s.invoices).where(eq(s.invoices.organizationId, actor.organizationId)).orderBy(desc(s.invoices.issuedAt)),
+          db.select().from(s.supportCases).where(eq(s.supportCases.organizationId, actor.organizationId)).orderBy(desc(s.supportCases.createdAt)),
+          db.select().from(s.securityEvents).where(eq(s.securityEvents.organizationId, actor.organizationId)).orderBy(desc(s.securityEvents.createdAt)).limit(15),
+        ]);
+      const uMap = new Map(userRows.map((u) => [u.id, u]));
+      const tMap = new Map(teamRows.map((t) => [t.id, t.name]));
+      res.json({
+        organization: org ?? null,
+        teams: teamRows,
+        members: memberRows.map((m) => ({
+          ...m,
+          email: uMap.get(m.userId)?.email || 'invited@example.com',
+          displayName: uMap.get(m.userId)?.displayName || 'Invited member',
+          teamName: (m.teamId && tMap.get(m.teamId)) || 'Unassigned',
+        })),
+        subscription: subRows[0] ?? null,
+        usage: usageRows,
+        invoices: invoiceRows,
+        supportCases: caseRows,
+        securityEvents: secRows,
+      });
+    } catch {
+      res.status(500).json({ error: 'Unable to load organization workspace.' });
+    }
+  });
+
+  router.post('/org/teams', requireRole('org_admin', 'platform_admin'), async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      const schema = z.object({
+        name: z.string().min(2).max(100),
+        department: z.string().min(2).max(80).default('General'),
+        description: z.string().max(400).optional().default(''),
+      });
+      const parsed = schema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Provide a valid team name.' });
+        return;
+      }
+      const [created] = await db
+        .insert(s.teams)
+        .values({
+          id: `team_${crypto.randomBytes(6).toString('hex')}`,
+          organizationId: actor.organizationId,
+          ...parsed.data,
+          isDemo: actor.isSandbox,
+        })
+        .returning();
+      await appendAuditEvent({
+        organizationId: actor.organizationId,
+        actorUserId: actor.userId,
+        actorLabel: actor.displayName,
+        action: 'org.team_created',
+        resourceType: 'team',
+        resourceId: created.id,
+        summary: `Created team "${created.name}" (${created.department}).`,
+        correlationId: req.correlationId,
+        isDemo: actor.isSandbox,
+      });
+      res.status(201).json({ team: created });
+    } catch {
+      res.status(500).json({ error: 'Unable to create team.' });
+    }
+  });
+
+  router.patch('/org/policies', requireRole('org_admin', 'platform_admin'), async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      const schema = z.object({
+        policies: z.record(z.string(), z.unknown()).optional(),
+        retentionDays: z.number().int().min(30).max(3650).optional(),
+        domain: z.string().max(120).optional(),
+      });
+      const parsed = schema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Invalid policy payload.' });
+        return;
+      }
+      const [existing] = await db.select().from(s.organizations).where(eq(s.organizations.id, actor.organizationId));
+      const mergedPolicies = { ...(existing?.policies ?? {}), ...(parsed.data.policies ?? {}) };
+      if (typeof mergedPolicies['maxAgentAutonomy'] === 'number') {
+        mergedPolicies['maxAgentAutonomy'] = Math.min(3, Math.max(0, mergedPolicies['maxAgentAutonomy']));
+      }
+      const [updated] = await db
+        .update(s.organizations)
+        .set({
+          policies: mergedPolicies,
+          ...(parsed.data.retentionDays ? { retentionDays: parsed.data.retentionDays } : {}),
+          ...(parsed.data.domain ? { domain: parsed.data.domain } : {}),
+          updatedAt: new Date(),
+        })
+        .where(eq(s.organizations.id, actor.organizationId))
+        .returning();
+      await appendAuditEvent({
+        organizationId: actor.organizationId,
+        actorUserId: actor.userId,
+        actorLabel: actor.displayName,
+        action: 'organization.policy_updated',
+        resourceType: 'organization',
+        resourceId: actor.organizationId,
+        summary: `Updated organizational governance policies (retention=${updated.retentionDays}d).`,
+        correlationId: req.correlationId,
+        isDemo: actor.isSandbox,
+      });
+      res.json({ organization: updated });
+    } catch {
+      res.status(500).json({ error: 'Unable to update policies.' });
+    }
+  });
+
+  router.get('/org/audit', requireRole('org_admin', 'platform_admin'), async (req: AuthedRequest, res) => {
+    try {
+      const rows = await db
+        .select()
+        .from(s.auditEvents)
+        .where(eq(s.auditEvents.organizationId, req.actor!.organizationId))
+        .orderBy(desc(s.auditEvents.createdAt))
+        .limit(100);
+      res.json({ events: rows });
+    } catch {
+      res.status(500).json({ error: 'Unable to load audit ledger.' });
+    }
+  });
+
+  router.post('/org/audit/verify', requireRole('org_admin', 'platform_admin'), async (req: AuthedRequest, res) => {
+    try {
+      const verification = await verifyOrgAuditChain(req.actor!.organizationId);
+      res.json({ verification });
+    } catch {
+      res.status(500).json({ error: 'Unable to verify audit hash chain.' });
+    }
+  });
+
+  router.post('/org/billing/plan', requireRole('org_admin', 'platform_admin'), async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      const schema = z.object({
+        planKey: z.enum(['professional', 'team', 'network', 'enterprise']),
+        billingCycle: z.enum(['monthly', 'annual']).default('annual'),
+      });
+      const parsed = schema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Select a valid commercial plan.' });
+        return;
+      }
+      const catalog = {
+        professional: { name: 'Professional', seats: 1, monthly: 95 },
+        team: { name: 'Team', seats: 15, monthly: 490 },
+        network: { name: 'Network', seats: 50, monthly: 1400 },
+        enterprise: { name: 'Enterprise', seats: 250, monthly: 4200 },
+      }[parsed.data.planKey];
+
+      const [updated] = await db
+        .update(s.subscriptions)
+        .set({
+          planKey: parsed.data.planKey,
+          planName: catalog.name,
+          billingCycle: parsed.data.billingCycle,
+          seatLimit: catalog.seats,
+          monthlyPriceUsd: catalog.monthly,
+          updatedAt: new Date(),
+        })
+        .where(eq(s.subscriptions.organizationId, actor.organizationId))
+        .returning();
+      await db
+        .update(s.organizations)
+        .set({ planTier: parsed.data.planKey, updatedAt: new Date() })
+        .where(eq(s.organizations.id, actor.organizationId));
+      await appendAuditEvent({
+        organizationId: actor.organizationId,
+        actorUserId: actor.userId,
+        actorLabel: actor.displayName,
+        action: 'billing.plan_changed',
+        resourceType: 'subscription',
+        resourceId: updated?.id || actor.organizationId,
+        summary: `Updated entitlement tier to ${catalog.name} (${parsed.data.billingCycle}). Payment processor requires customer billing integration.`,
+        correlationId: req.correlationId,
+        isDemo: actor.isSandbox,
+      });
+      res.json({ subscription: updated });
+    } catch {
+      res.status(500).json({ error: 'Unable to update subscription plan.' });
+    }
+  });
+
+  router.post('/org/support', requireRole('org_admin', 'platform_admin', 'member', 'relationship_manager'), async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      const schema = z.object({
+        subject: z.string().min(4).max(160),
+        category: z.enum(['onboarding', 'integration', 'governance', 'security', 'billing', 'abuse']).default('governance'),
+        priority: z.enum(['low', 'normal', 'high', 'urgent']).default('normal'),
+        description: z.string().min(10).max(2000),
+      });
+      const parsed = schema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid support case.' });
+        return;
+      }
+      const [created] = await db
+        .insert(s.supportCases)
+        .values({
+          id: `supc_${crypto.randomBytes(6).toString('hex')}`,
+          organizationId: actor.organizationId,
+          createdByUserId: actor.userId,
+          ...parsed.data,
+          isDemo: actor.isSandbox,
+        })
+        .returning();
+      res.status(201).json({ supportCase: created });
+    } catch {
+      res.status(500).json({ error: 'Unable to create support case.' });
+    }
+  });
+
+  // ============================================================================
+  // PLATFORM OPERATIONS (/api/v1/platform/*) — Aggregates only, zero private graphs!
+  // ============================================================================
+  router.get('/platform/overview', requireRole('platform_admin'), async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      // Sandbox platform_admin preview strictly sees demo tenants only!
+      const orgRows = actor.isSandbox
+        ? await db.select().from(s.organizations).where(eq(s.organizations.isDemo, true))
+        : await db.select().from(s.organizations);
+      const subRows = actor.isSandbox
+        ? await db.select().from(s.subscriptions).where(eq(s.subscriptions.isDemo, true))
+        : await db.select().from(s.subscriptions);
+      const caseRows = actor.isSandbox
+        ? await db.select().from(s.supportCases).where(eq(s.supportCases.isDemo, true)).orderBy(desc(s.supportCases.createdAt))
+        : await db.select().from(s.supportCases).orderBy(desc(s.supportCases.createdAt));
+      const secRows = actor.isSandbox
+        ? await db.select().from(s.securityEvents).where(eq(s.securityEvents.isDemo, true)).orderBy(desc(s.securityEvents.createdAt))
+        : await db.select().from(s.securityEvents).orderBy(desc(s.securityEvents.createdAt)).limit(30);
+      const flags = await db.select().from(s.featureFlags);
+      const contactRows = actor.isSandbox
+        ? await db.select().from(s.contactRequests).where(eq(s.contactRequests.isDemo, true)).orderBy(desc(s.contactRequests.createdAt)).limit(50)
+        : await db.select().from(s.contactRequests).orderBy(desc(s.contactRequests.createdAt)).limit(100);
+      const complianceRows = actor.isSandbox
+        ? await db.select().from(s.complianceRequests).where(eq(s.complianceRequests.isDemo, true)).orderBy(desc(s.complianceRequests.createdAt)).limit(50)
+        : await db.select().from(s.complianceRequests).orderBy(desc(s.complianceRequests.createdAt)).limit(100);
+      const orgNameMap = new Map(orgRows.map((o) => [o.id, o.name]));
+
+      res.json({
+        aggregates: {
+          tenantCount: orgRows.length,
+          activeTenants: orgRows.filter((o) => o.status === 'active').length,
+          totalMrrUsd: subRows.reduce((sum, sb) => sum + sb.monthlyPriceUsd, 0),
+          openSupportCases: caseRows.filter((c) => c.status !== 'resolved').length,
+          openContactRequests: contactRows.filter((r) => isOpenContactStatus(r.status)).length,
+          openComplianceRequests: complianceRows.filter((r) => isOpenComplianceStatus(r.status)).length,
+          unresolvedSecurityEvents: secRows.filter((e) => !e.resolved).length,
+          uptimeSeconds: Math.floor(process.uptime()),
+          aiConfigured: isAiConfigured(),
+        },
+        tenants: orgRows.map((o) => ({
+          id: o.id,
+          name: o.name,
+          domain: o.domain,
+          planTier: o.planTier,
+          status: o.status,
+          region: o.region,
+          domainVerified: o.domainVerified,
+          isDemo: o.isDemo,
+          createdAt: o.createdAt,
+        })),
+        subscriptions: subRows,
+        supportCases: caseRows,
+        securityEvents: secRows,
+        featureFlags: flags,
+        contactRequests: contactRows,
+        complianceRequests: complianceRows.map((r) => ({
+          ...r,
+          organizationName: r.organizationId ? orgNameMap.get(r.organizationId) ?? r.companyName : null,
+        })),
+        privacyNotice: 'Platform operations displays tenant-level aggregates and explicit inbound requests only. Private agent memories, introduction messages, and contact graphs are excluded.',
+      });
+    } catch {
+      res.status(500).json({ error: 'Unable to load platform overview.' });
+    }
+  });
+
+  router.patch('/platform/support/:id', requireRole('platform_admin'), async (req: AuthedRequest, res) => {
+    try {
+      const id = String(req.params.id);
+      const schema = z.object({
+        status: z.enum(['open', 'in_progress', 'resolved']),
+        resolutionNote: z.string().max(1000).optional(),
+      });
+      const parsed = schema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Invalid status.' });
+        return;
+      }
+      const whereClause = req.actor!.isSandbox
+        ? and(eq(s.supportCases.id, id), eq(s.supportCases.isDemo, true))
+        : eq(s.supportCases.id, id);
+      const [updated] = await db
+        .update(s.supportCases)
+        .set({ ...parsed.data, updatedAt: new Date() })
+        .where(whereClause)
+        .returning();
+      res.json({ supportCase: updated });
+    } catch {
+      res.status(500).json({ error: 'Unable to update support case.' });
+    }
+  });
+
+  router.patch('/platform/contact-requests/:id', requireRole('platform_admin'), async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      const id = String(req.params.id);
+      const schema = z.object({
+        status: z.enum(CONTACT_REQUEST_STATUSES).optional(),
+        reviewNote: z.string().max(1000).optional(),
+      });
+      const parsed = schema.safeParse(req.body);
+      if (!parsed.success || (parsed.data.status === undefined && parsed.data.reviewNote === undefined)) {
+        res.status(400).json({ error: 'Provide a valid status or review note.' });
+        return;
+      }
+      const whereClause = actor.isSandbox
+        ? and(eq(s.contactRequests.id, id), eq(s.contactRequests.isDemo, true))
+        : eq(s.contactRequests.id, id);
+      const [updated] = await db
+        .update(s.contactRequests)
+        .set({
+          ...(parsed.data.status !== undefined ? { status: parsed.data.status } : {}),
+          ...(parsed.data.reviewNote !== undefined ? { reviewNote: parsed.data.reviewNote.trim() } : {}),
+        })
+        .where(whereClause)
+        .returning();
+      if (!updated) {
+        res.status(404).json({ error: 'Contact request not found.' });
+        return;
+      }
+      await appendAuditEvent({
+        organizationId: actor.organizationId,
+        actorUserId: actor.userId,
+        actorLabel: actor.displayName,
+        action: 'platform.contact_request_updated',
+        resourceType: 'contact_request',
+        resourceId: updated.id,
+        summary: `Updated ${updated.requestType} inquiry from ${updated.fullName} to "${updated.status}".`,
+        correlationId: req.correlationId,
+        isDemo: actor.isSandbox,
+      });
+      res.json({ contactRequest: updated });
+    } catch {
+      res.status(500).json({ error: 'Unable to update contact request.' });
+    }
+  });
+
+  router.patch('/platform/compliance-requests/:id', requireRole('platform_admin'), async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      const id = String(req.params.id);
+      const schema = z.object({
+        status: z.enum(COMPLIANCE_REQUEST_STATUSES).optional(),
+        reviewNote: z.string().max(1000).optional(),
+      });
+      const parsed = schema.safeParse(req.body);
+      if (!parsed.success || (parsed.data.status === undefined && parsed.data.reviewNote === undefined)) {
+        res.status(400).json({ error: 'Provide a valid status or review note.' });
+        return;
+      }
+      const whereClause = actor.isSandbox
+        ? and(eq(s.complianceRequests.id, id), eq(s.complianceRequests.isDemo, true))
+        : eq(s.complianceRequests.id, id);
+      const [updated] = await db
+        .update(s.complianceRequests)
+        .set({
+          ...(parsed.data.status !== undefined ? { status: parsed.data.status } : {}),
+          ...(parsed.data.reviewNote !== undefined ? { reviewNote: parsed.data.reviewNote.trim() } : {}),
+        })
+        .where(whereClause)
+        .returning();
+      if (!updated) {
+        res.status(404).json({ error: 'Compliance request not found.' });
+        return;
+      }
+      await appendAuditEvent({
+        organizationId: updated.organizationId || actor.organizationId,
+        actorUserId: actor.userId,
+        actorLabel: actor.displayName,
+        action: 'platform.compliance_request_updated',
+        resourceType: 'compliance_request',
+        resourceId: updated.id,
+        summary: `Updated ${updated.requestType} request from ${updated.requesterName} to "${updated.status}".`,
+        correlationId: req.correlationId,
+        isDemo: actor.isSandbox,
+      });
+      res.json({ complianceRequest: updated });
+    } catch {
+      res.status(500).json({ error: 'Unable to update compliance request.' });
+    }
+  });
+
+  router.patch('/platform/flags/:id', requireRole('platform_admin'), async (req: AuthedRequest, res) => {
+    try {
+      const id = String(req.params.id);
+      const enabled = Boolean((req.body as { enabled?: boolean })?.enabled);
+      if (req.actor!.isSandbox) {
+        const [existing] = await db.select().from(s.featureFlags).where(eq(s.featureFlags.id, id));
+        if (!existing) {
+          res.status(404).json({ error: 'Feature flag not found.' });
+          return;
+        }
+        res.json({
+          flag: { ...existing, enabled, updatedAt: new Date().toISOString() },
+          sandboxSimulated: true,
+          notice: 'Global feature flag changes are preview-only inside the demonstration sandbox.',
+        });
+        return;
+      }
+      const [updated] = await db
+        .update(s.featureFlags)
+        .set({ enabled, updatedAt: new Date() })
+        .where(eq(s.featureFlags.id, id))
+        .returning();
+      res.json({ flag: updated });
+    } catch {
+      res.status(500).json({ error: 'Unable to toggle feature flag.' });
+    }
+  });
+
+  return router;
+}

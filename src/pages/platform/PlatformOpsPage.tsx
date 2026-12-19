@@ -1,0 +1,582 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
+import { apiJson } from '../../lib/firebase';
+import { formatDate, formatDateTime, formatUptime, formatUsd } from '../../lib/format';
+import { isOpenComplianceStatus, isOpenContactStatus } from '../../domain/billingAndTools';
+import {
+  Alert,
+  Button,
+  Input,
+  MetaLine,
+  PageHeader,
+  SegmentedControl,
+  Select,
+  Skeleton,
+  StatusLine,
+  Surface,
+  Switch,
+  Tabs,
+  useToast,
+} from '../../components/ui';
+
+interface PlatformOverview {
+  aggregates: {
+    tenantCount: number;
+    activeTenants: number;
+    totalMrrUsd: number;
+    openSupportCases: number;
+    openContactRequests: number;
+    openComplianceRequests: number;
+    unresolvedSecurityEvents: number;
+    uptimeSeconds: number;
+    aiConfigured: boolean;
+  };
+  tenants: Array<{
+    id: string;
+    name: string;
+    domain: string;
+    planTier: string;
+    status: string;
+    region: string;
+    domainVerified: boolean;
+    isDemo: boolean;
+    createdAt: string;
+  }>;
+  supportCases: Array<{
+    id: string;
+    subject: string;
+    category: string;
+    priority: string;
+    status: string;
+    createdAt: string;
+  }>;
+  securityEvents: Array<{
+    id: string;
+    severity: string;
+    eventType: string;
+    summary: string;
+    createdAt: string;
+  }>;
+  featureFlags: Array<{
+    id: string;
+    flagKey: string;
+    label: string;
+    description: string;
+    enabled: boolean;
+  }>;
+  contactRequests: Array<{
+    id: string;
+    requestType: string;
+    fullName: string;
+    email: string;
+    organizationName: string;
+    roleTitle: string;
+    audience: string;
+    message: string;
+    status: string;
+    reviewNote: string;
+    isDemo?: boolean;
+    createdAt: string;
+  }>;
+  complianceRequests: Array<{
+    id: string;
+    organizationId: string | null;
+    organizationName: string | null;
+    requestType: string;
+    requesterName: string;
+    requesterEmail: string;
+    companyName: string;
+    notes: string;
+    status: string;
+    reviewNote: string;
+    isDemo?: boolean;
+    createdAt: string;
+  }>;
+  privacyNotice: string;
+}
+
+const PLAT_TABS = [
+  { value: 'tenants', label: 'Tenants & Billing', to: '/platform/tenants' },
+  { value: 'requests', label: 'Request Queue', to: '/platform/requests' },
+  { value: 'health', label: 'Health & Support', to: '/platform/health' },
+  { value: 'security', label: 'Security & Flags', to: '/platform/security' },
+];
+
+function resolveSection(pathname: string): string {
+  const seg = pathname.split('/')[2] || 'tenants';
+  if (['subscriptions', 'usage'].includes(seg)) return 'tenants';
+  if (['requests', 'inquiries', 'compliance'].includes(seg)) return 'requests';
+  if (['support', 'agents', 'integrations'].includes(seg)) return 'health';
+  if (['abuse', 'audit', 'feature-flags'].includes(seg)) return 'security';
+  return PLAT_TABS.some((t) => t.value === seg) ? seg : 'tenants';
+}
+
+export function PlatformOpsPage() {
+  const { pathname } = useLocation();
+  const navigate = useNavigate();
+  const { pushToast } = useToast();
+  const section = resolveSection(pathname);
+
+  const [data, setData] = useState<PlatformOverview | null>(null);
+  const [health, setHealth] = useState<{ status?: string; database?: string; uptimeSeconds?: number } | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  const [queueType, setQueueType] = useState<'all' | 'contact' | 'compliance'>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'open' | 'closed'>('all');
+  const [search, setSearch] = useState('');
+  const [noteDrafts, setNoteDrafts] = useState<Record<string, string>>({});
+  const [savingNoteId, setSavingNoteId] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const [ov, hl] = await Promise.all([
+        apiJson<PlatformOverview>('/api/v1/platform/overview'),
+        fetch('/api/health').then((r) => r.json()).catch(() => ({})),
+      ]);
+      setData(ov);
+      setHealth(hl);
+      const drafts: Record<string, string> = {};
+      for (const r of ov.contactRequests) drafts[`c:${r.id}`] = r.reviewNote || '';
+      for (const r of ov.complianceRequests || []) drafts[`m:${r.id}`] = r.reviewNote || '';
+      setNoteDrafts(drafts);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load platform operations.');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const updateCase = async (id: string, status: string) => {
+    try {
+      await apiJson(`/api/v1/platform/support/${id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status }),
+      });
+      pushToast('Support case status updated.');
+      await load();
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Unable to update support case.', 'danger');
+    }
+  };
+
+  const updateContactRequest = async (id: string, patch: { status?: string; reviewNote?: string }) => {
+    if (patch.reviewNote !== undefined) setSavingNoteId(`c:${id}`);
+    try {
+      await apiJson(`/api/v1/platform/contact-requests/${id}`, {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      });
+      pushToast(patch.status ? 'Inquiry status updated.' : 'Review note saved.', 'ok');
+      await load();
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Unable to update inquiry.', 'danger');
+    } finally {
+      if (patch.reviewNote !== undefined) setSavingNoteId(null);
+    }
+  };
+
+  const updateComplianceRequest = async (id: string, patch: { status?: string; reviewNote?: string }) => {
+    if (patch.reviewNote !== undefined) setSavingNoteId(`m:${id}`);
+    try {
+      await apiJson(`/api/v1/platform/compliance-requests/${id}`, {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      });
+      pushToast(patch.status ? 'Compliance request status updated.' : 'Review note saved.', 'ok');
+      await load();
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Unable to update compliance request.', 'danger');
+    } finally {
+      if (patch.reviewNote !== undefined) setSavingNoteId(null);
+    }
+  };
+
+  const filteredContacts = useMemo(() => {
+    if (!data) return [];
+    const q = search.trim().toLowerCase();
+    return data.contactRequests.filter((r) => {
+      if (statusFilter === 'open' && !isOpenContactStatus(r.status)) return false;
+      if (statusFilter === 'closed' && isOpenContactStatus(r.status)) return false;
+      if (!q) return true;
+      return `${r.fullName} ${r.email} ${r.organizationName} ${r.requestType} ${r.message}`.toLowerCase().includes(q);
+    });
+  }, [data, statusFilter, search]);
+
+  const filteredCompliance = useMemo(() => {
+    if (!data) return [];
+    const q = search.trim().toLowerCase();
+    return (data.complianceRequests || []).filter((r) => {
+      if (statusFilter === 'open' && !isOpenComplianceStatus(r.status)) return false;
+      if (statusFilter === 'closed' && isOpenComplianceStatus(r.status)) return false;
+      if (!q) return true;
+      return `${r.requesterName} ${r.requesterEmail} ${r.companyName} ${r.organizationName || ''} ${r.requestType} ${r.notes}`.toLowerCase().includes(q);
+    });
+  }, [data, statusFilter, search]);
+
+  const toggleFlag = async (id: string, enabled: boolean) => {
+    const res = await apiJson<{ flag: { id: string; enabled: boolean }; notice?: string }>(
+      `/api/v1/platform/flags/${id}`,
+      { method: 'PATCH', body: JSON.stringify({ enabled }) },
+    );
+    setData((prev) =>
+      prev
+        ? {
+            ...prev,
+            featureFlags: prev.featureFlags.map((f) => (f.id === id ? { ...f, enabled: res.flag.enabled } : f)),
+          }
+        : null,
+    );
+    pushToast(res.notice || 'Feature flag updated.', 'info');
+  };
+
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        eyebrow="AI Azimara Operations"
+        title="Platform Operations"
+        description="Aggregate tenant telemetry, cross-tenant request queue, support cases, health probe, and feature flags."
+      />
+
+      {data?.privacyNotice && <Alert tone="info">{data.privacyNotice}</Alert>}
+
+      <Tabs
+        value={section}
+        onChange={(v) => {
+          const t = PLAT_TABS.find((x) => x.value === v);
+          if (t) navigate(t.to);
+        }}
+        items={PLAT_TABS.map((t) => ({ value: t.value, label: t.label }))}
+      />
+
+      {error && <Alert tone="danger">{error}</Alert>}
+
+      {loading || !data ? (
+        <Skeleton className="h-80 w-full" />
+      ) : (
+        <>
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            {[
+              ['Tenants', `${data.aggregates.activeTenants} / ${data.aggregates.tenantCount}`, 'Active organizations'],
+              ['Monthly run rate', formatUsd(data.aggregates.totalMrrUsd), 'Across visible subscriptions'],
+              ['Open support cases', String(data.aggregates.openSupportCases), `${data.aggregates.unresolvedSecurityEvents} unresolved security`],
+              ['Queued requests', String((data.aggregates.openContactRequests ?? 0) + (data.aggregates.openComplianceRequests ?? 0)), `${data.aggregates.openContactRequests ?? 0} contact · ${data.aggregates.openComplianceRequests ?? 0} compliance`],
+            ].map(([label, val, sub]) => (
+              <Surface key={label} padding="sm" className="space-y-1">
+                <p className="text-xs text-ink-muted">{label}</p>
+                <p className="font-mono text-2xl font-semibold tabular-nums text-ink">{val}</p>
+                <p className="text-[11px] text-ink-muted">{sub}</p>
+              </Surface>
+            ))}
+          </div>
+
+          {section === 'tenants' ? (
+            <Surface padding="none" className="overflow-x-auto">
+              <table className="w-full min-w-[660px] text-left text-sm">
+                <thead className="border-b border-line bg-surface-muted/60 text-xs text-ink-muted">
+                  <tr>
+                    <th className="px-5 py-3 font-medium">Tenant</th>
+                    <th className="px-5 py-3 font-medium">Plan</th>
+                    <th className="px-5 py-3 font-medium">Region</th>
+                    <th className="px-5 py-3 font-medium">Type</th>
+                    <th className="px-5 py-3 font-medium">Created</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-line">
+                  {data.tenants.map((t) => (
+                    <tr key={t.id}>
+                      <td className="px-5 py-3.5">
+                        <p className="font-medium text-ink">{t.name}</p>
+                        <p className="text-xs text-ink-muted">{t.domain || t.id}</p>
+                      </td>
+                      <td className="px-5 py-3.5 text-xs text-ink-secondary">{t.planTier}</td>
+                      <td className="px-5 py-3.5 font-mono text-xs text-ink-muted">{t.region}</td>
+                      <td className="px-5 py-3.5 text-xs text-ink-muted">{t.isDemo ? 'Synthetic demo' : 'Live'}</td>
+                      <td className="px-5 py-3.5 text-xs text-ink-muted">{formatDate(t.createdAt)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </Surface>
+          ) : section === 'requests' ? (
+            <div className="space-y-6">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-3">
+                  <SegmentedControl
+                    value={queueType}
+                    onChange={(v) => setQueueType(v as 'all' | 'contact' | 'compliance')}
+                    items={[
+                      { value: 'all', label: `All (${filteredContacts.length + filteredCompliance.length})` },
+                      { value: 'contact', label: `Contact & Demo (${filteredContacts.length})` },
+                      { value: 'compliance', label: `Compliance & DSAR (${filteredCompliance.length})` },
+                    ]}
+                  />
+                  <SegmentedControl
+                    value={statusFilter}
+                    onChange={(v) => setStatusFilter(v as 'all' | 'open' | 'closed')}
+                    items={[
+                      { value: 'all', label: 'All statuses' },
+                      { value: 'open', label: 'Open' },
+                      { value: 'closed', label: 'Closed' },
+                    ]}
+                  />
+                </div>
+                <Input
+                  aria-label="Search request queue"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="Filter by name, org, or email…"
+                  className="w-full sm:w-64"
+                />
+              </div>
+
+              {(queueType === 'all' || queueType === 'contact') && (
+                <Surface className="space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <h2 className="text-sm font-semibold text-ink">Inbound contact & demo requests ({filteredContacts.length})</h2>
+                    <span className="text-xs text-ink-muted">Public site intake queue</span>
+                  </div>
+                  {filteredContacts.length === 0 ? (
+                    <p className="py-4 text-xs text-ink-muted">No contact or demo requests match the current filter.</p>
+                  ) : (
+                    <div className="divide-y divide-line">
+                      {filteredContacts.map((r) => {
+                        const key = `c:${r.id}`;
+                        const tone = r.status === 'scheduled' ? 'ok' : r.status === 'closed' || r.status === 'archived' ? 'neutral' : 'warn';
+                        return (
+                          <div key={r.id} className="space-y-2.5 py-4">
+                            <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                              <div className="min-w-0 flex-1 space-y-1">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <StatusLine tone={tone} label={r.requestType.toUpperCase()} />
+                                  <p className="text-sm font-medium text-ink">
+                                    {r.fullName}
+                                    {r.organizationName ? ` · ${r.organizationName}` : ''}
+                                  </p>
+                                </div>
+                                <MetaLine
+                                  items={[
+                                    r.email,
+                                    r.roleTitle || null,
+                                    r.audience || null,
+                                    formatDateTime(r.createdAt),
+                                    r.isDemo && 'Demo',
+                                  ]}
+                                />
+                              </div>
+                              <div className="w-full shrink-0 sm:w-40">
+                                <Select
+                                  aria-label={`Status for inquiry from ${r.fullName}`}
+                                  value={r.status}
+                                  onChange={(e) => void updateContactRequest(r.id, { status: e.target.value })}
+                                  className="h-8 text-xs"
+                                >
+                                  <option value="received">Received</option>
+                                  <option value="qualified">Qualified</option>
+                                  <option value="scheduled">Scheduled</option>
+                                  <option value="closed">Closed</option>
+                                  <option value="archived">Archived</option>
+                                </Select>
+                              </div>
+                            </div>
+                            <p className="text-xs leading-relaxed text-ink-secondary">{r.message}</p>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <Input
+                                aria-label={`Review note for ${r.fullName}`}
+                                value={noteDrafts[key] ?? ''}
+                                onChange={(e) => setNoteDrafts((prev) => ({ ...prev, [key]: e.target.value }))}
+                                placeholder="Add internal triage note…"
+                                className="h-8 min-w-[220px] flex-1 text-xs"
+                              />
+                              <Button
+                                size="sm"
+                                variant="secondary"
+                                loading={savingNoteId === key}
+                                onClick={() => void updateContactRequest(r.id, { reviewNote: noteDrafts[key] ?? '' })}
+                              >
+                                Save note
+                              </Button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </Surface>
+              )}
+
+              {(queueType === 'all' || queueType === 'compliance') && (
+                <Surface className="space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <h2 className="text-sm font-semibold text-ink">Cross-tenant compliance & DSAR requests ({filteredCompliance.length})</h2>
+                    <span className="text-xs text-ink-muted">DPA, security pack & privacy rights</span>
+                  </div>
+                  {filteredCompliance.length === 0 ? (
+                    <p className="py-4 text-xs text-ink-muted">No compliance requests match the current filter.</p>
+                  ) : (
+                    <div className="divide-y divide-line">
+                      {filteredCompliance.map((r) => {
+                        const key = `m:${r.id}`;
+                        const tone = r.status === 'fulfilled' ? 'ok' : r.status === 'rejected' ? 'danger' : 'warn';
+                        return (
+                          <div key={r.id} className="space-y-2.5 py-4">
+                            <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                              <div className="min-w-0 flex-1 space-y-1">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <StatusLine tone={tone} label={r.requestType.replace(/_/g, ' ').toUpperCase()} />
+                                  <p className="text-sm font-medium text-ink">
+                                    {r.requesterName} · {r.organizationName || r.companyName || 'Public inquiry'}
+                                  </p>
+                                </div>
+                                <MetaLine
+                                  items={[
+                                    r.requesterEmail,
+                                    r.organizationId ? 'Tenant workspace' : 'Public Trust Center',
+                                    formatDateTime(r.createdAt),
+                                    r.isDemo && 'Demo',
+                                  ]}
+                                />
+                              </div>
+                              <div className="w-full shrink-0 sm:w-40">
+                                <Select
+                                  aria-label={`Status for compliance request from ${r.requesterName}`}
+                                  value={r.status}
+                                  onChange={(e) => void updateComplianceRequest(r.id, { status: e.target.value })}
+                                  className="h-8 text-xs"
+                                >
+                                  <option value="received">Received</option>
+                                  <option value="in_review">In review</option>
+                                  <option value="fulfilled">Fulfilled</option>
+                                  <option value="rejected">Rejected</option>
+                                </Select>
+                              </div>
+                            </div>
+                            {r.notes && <p className="text-xs leading-relaxed text-ink-secondary">{r.notes}</p>}
+                            <div className="flex flex-wrap items-center gap-2">
+                              <Input
+                                aria-label={`Review note for compliance request from ${r.requesterName}`}
+                                value={noteDrafts[key] ?? ''}
+                                onChange={(e) => setNoteDrafts((prev) => ({ ...prev, [key]: e.target.value }))}
+                                placeholder="Add fulfillment or review note…"
+                                className="h-8 min-w-[220px] flex-1 text-xs"
+                              />
+                              <Button
+                                size="sm"
+                                variant="secondary"
+                                loading={savingNoteId === key}
+                                onClick={() => void updateComplianceRequest(r.id, { reviewNote: noteDrafts[key] ?? '' })}
+                              >
+                                Save note
+                              </Button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </Surface>
+              )}
+            </div>
+          ) : section === 'health' ? (
+            <div className="space-y-6">
+              <Surface className="space-y-2">
+                <h2 className="text-sm font-semibold text-ink">Live health probe (/api/health)</h2>
+                <MetaLine
+                  mono
+                  items={[
+                    `status: ${health?.status || 'unknown'}`,
+                    `database: ${health?.database || 'unknown'}`,
+                    `uptime: ${formatUptime(data.aggregates.uptimeSeconds)}`,
+                    `aiConfigured: ${String(data.aggregates.aiConfigured)}`,
+                  ]}
+                />
+              </Surface>
+
+              <Surface className="space-y-3">
+                <h2 className="text-sm font-semibold text-ink">Support cases</h2>
+                {data.supportCases.length === 0 ? (
+                  <p className="text-xs text-ink-muted">No support cases recorded.</p>
+                ) : (
+                  <div className="divide-y divide-line">
+                    {data.supportCases.map((c) => (
+                      <div key={c.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
+                        <div className="space-y-0.5">
+                          <p className="text-sm font-medium text-ink">{c.subject}</p>
+                          <MetaLine items={[c.category, c.priority, formatDateTime(c.createdAt)]} />
+                        </div>
+                        <Select
+                          aria-label={`Status for ${c.subject}`}
+                          value={c.status}
+                          onChange={(e) => updateCase(c.id, e.target.value)}
+                          className="h-8 w-36 text-xs"
+                        >
+                          <option value="open">Open</option>
+                          <option value="in_progress">In progress</option>
+                          <option value="resolved">Resolved</option>
+                        </Select>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </Surface>
+
+              <Surface className="flex flex-wrap items-center justify-between gap-3">
+                <div className="space-y-0.5">
+                  <h2 className="text-sm font-semibold text-ink">Inbound contact & compliance queue</h2>
+                  <p className="text-xs text-ink-muted">
+                    {data.aggregates.openContactRequests ?? 0} open contact/demo inquiries and {data.aggregates.openComplianceRequests ?? 0} open compliance/DSAR requests await review.
+                  </p>
+                </div>
+                <Button size="sm" variant="secondary" onClick={() => navigate('/platform/requests')}>
+                  Open Request Queue →
+                </Button>
+              </Surface>
+            </div>
+          ) : (
+            <div className="space-y-6">
+              <Surface className="space-y-3">
+                <h2 className="text-sm font-semibold text-ink">Feature flags</h2>
+                <div className="divide-y divide-line">
+                  {data.featureFlags.map((f) => (
+                    <div key={f.id} className="flex items-center justify-between gap-4 py-3">
+                      <div>
+                        <p className="text-sm font-medium text-ink">{f.label}</p>
+                        <p className="text-xs text-ink-muted">{f.description}</p>
+                      </div>
+                      <Switch checked={f.enabled} onChange={(next) => toggleFlag(f.id, next)} label={f.label} />
+                    </div>
+                  ))}
+                </div>
+              </Surface>
+
+              <Surface className="space-y-3">
+                <h2 className="text-sm font-semibold text-ink">Recent security events</h2>
+                {data.securityEvents.length === 0 ? (
+                  <p className="text-xs text-ink-muted">No security events.</p>
+                ) : (
+                  <div className="divide-y divide-line text-xs">
+                    {data.securityEvents.map((se) => (
+                      <div key={se.id} className="flex items-start justify-between gap-3 py-3">
+                        <div className="space-y-0.5">
+                          <StatusLine tone="warn" label={`${se.severity} · ${se.eventType}`} />
+                          <p className="text-ink-secondary">{se.summary}</p>
+                        </div>
+                        <span className="font-mono text-[10px] text-ink-muted">{formatDateTime(se.createdAt)}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </Surface>
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
+}

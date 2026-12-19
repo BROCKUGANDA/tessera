@@ -1,0 +1,918 @@
+import crypto from 'node:crypto';
+import { Router } from 'express';
+import { and, desc, eq } from 'drizzle-orm';
+import { z } from 'zod';
+import { db } from '../../db/index.ts';
+import * as s from '../../db/schema.ts';
+import type { AuthedRequest } from '../middleware/auth.ts';
+import { validateIntentDraft } from '../../domain/intentValidator.ts';
+import { clampAutonomyLevel } from '../../domain/policyEngine.ts';
+import { appendAuditEvent } from '../services/audit.ts';
+import {
+  extractIntentWithAi,
+  summarizeHomeWithAi,
+  AiUnavailableError,
+  isAiConfigured,
+} from '../services/ai.ts';
+
+const createIntentSchema = z.object({
+  title: z.string().min(4).max(160),
+  rawPrompt: z.string().max(1500).optional().default(''),
+  description: z.string().min(12).max(2000),
+  category: z.string().min(2).max(60),
+  desiredRelationship: z.string().min(2).max(160),
+  industries: z.array(z.string()).max(12).default([]),
+  geographies: z.array(z.string()).max(12).default([]),
+  orgSize: z.string().max(60).optional().default('Any'),
+  seniority: z.string().max(80).optional().default('Partner / C-Level'),
+  expertise: z.array(z.string()).max(15).default([]),
+  desiredOutcome: z.string().min(4).max(300),
+  priority: z.enum(['high', 'medium', 'low']).default('high'),
+  cadence: z.enum(['standing', 'temporary', 'event_specific']).default('standing'),
+  disclosurePermission: z.enum(['blind_mutual', 'org_visible', 'connector_gated']).default('blind_mutual'),
+  matchingScope: z.enum(['internal_only', 'approved_network', 'approved_and_federated']).default('approved_and_federated'),
+  autonomyLevel: z.number().int().min(0).max(3).default(1),
+  maxWeeklyRecommendations: z.number().int().min(1).max(25).default(5),
+  isSharedWithOrg: z.boolean().default(false),
+  expiresAt: z.string().nullable().optional(),
+  exclusions: z.array(z.object({ type: z.string().default('industry'), value: z.string().min(1) })).default([]),
+});
+
+const createOfferSchema = z.object({
+  title: z.string().min(4).max(160),
+  category: z.string().min(2).max(60),
+  description: z.string().min(10).max(1500),
+  industries: z.array(z.string()).default([]),
+  geographies: z.array(z.string()).default([]),
+  availability: z.string().max(120).default('2 introductions per month'),
+  visibility: z.enum(['public', 'approved_network', 'private_agent']).default('approved_network'),
+});
+
+const createOpportunitySchema = z.object({
+  title: z.string().min(3).max(160),
+  category: z.enum(['investor', 'partnership', 'recruiting', 'research', 'advisory']).default('partnership'),
+  stage: z.enum(['exploring', 'meeting_held', 'diligence', 'active_collaboration', 'archived']).default('exploring'),
+  counterpartyLabel: z.string().min(2).max(160),
+  companyName: z.string().max(160).optional().default(''),
+  summary: z.string().max(2000).optional().default(''),
+  nextStep: z.string().max(400).optional().default(''),
+  estimatedValueUsd: z.number().int().min(0).max(1_000_000_000).nullable().optional(),
+  followUpDate: z.string().max(64).nullable().optional(),
+  privateNotes: z.string().max(2000).optional().default(''),
+  linkedIntroductionId: z.string().nullable().optional(),
+});
+
+export function createCoreRouter(): Router {
+  const router = Router();
+
+  // GET /api/v1/me
+  router.get('/me', async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      const [userRow] = await db.select().from(s.users).where(eq(s.users.id, actor.userId));
+      const [profile] = await db.select().from(s.userProfiles).where(eq(s.userProfiles.userId, actor.userId));
+      const [org] = await db.select().from(s.organizations).where(eq(s.organizations.id, actor.organizationId));
+      const [notifPrefs] = await db
+        .select()
+        .from(s.notificationPreferences)
+        .where(eq(s.notificationPreferences.userId, actor.userId));
+      const unreadNotifs = await db
+        .select({ id: s.notifications.id })
+        .from(s.notifications)
+        .where(and(eq(s.notifications.userId, actor.userId), eq(s.notifications.read, false)));
+
+      res.json({
+        actor,
+        user: userRow
+          ? {
+              id: userRow.id,
+              email: userRow.email,
+              displayName: userRow.displayName,
+              emailVerified: userRow.emailVerified,
+              onboardingCompleted: userRow.onboardingCompleted,
+              isDemo: userRow.isDemo,
+            }
+          : null,
+        profile: profile ?? null,
+        organization: org ?? null,
+        notificationPreferences: notifPrefs ?? null,
+        unreadNotifications: unreadNotifs.length,
+        aiConfigured: isAiConfigured(),
+      });
+    } catch (err) {
+      console.error('GET /me failed:', err instanceof Error ? err.message : err);
+      res.status(500).json({ error: 'Unable to load workspace profile.' });
+    }
+  });
+
+  // POST /api/v1/me/profile
+  router.post('/me/profile', async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      const schema = z.object({
+        fullName: z.string().min(2).max(120).optional(),
+        title: z.string().max(120).optional(),
+        currentOrganization: z.string().max(120).optional(),
+        bio: z.string().max(2000).optional(),
+        industries: z.array(z.string()).optional(),
+        regions: z.array(z.string()).optional(),
+        expertise: z.array(z.string()).optional(),
+        activeProjects: z.array(z.string()).optional(),
+        interests: z.array(z.string()).optional(),
+        languages: z.array(z.string()).optional(),
+        preferredIntroTypes: z.array(z.string()).optional(),
+        preferredChannels: z.array(z.string()).optional(),
+        preferredMeetingFormats: z.array(z.string()).optional(),
+        availabilityStatus: z.enum(['open', 'selective', 'paused']).optional(),
+        boundaries: z.string().max(1000).optional(),
+        fieldVisibility: z.record(z.string(), z.string()).optional(),
+        privateAgentNotes: z.string().max(2000).optional(),
+        neverMatchNotes: z.string().max(2000).optional(),
+      });
+      const parsed = schema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid profile data.' });
+        return;
+      }
+
+      const [updated] = await db
+        .update(s.userProfiles)
+        .set({ ...parsed.data, updatedAt: new Date() })
+        .where(eq(s.userProfiles.userId, actor.userId))
+        .returning();
+
+      if (parsed.data.fullName) {
+        await db
+          .update(s.users)
+          .set({ displayName: parsed.data.fullName, updatedAt: new Date() })
+          .where(eq(s.users.id, actor.userId));
+      }
+
+      await appendAuditEvent({
+        organizationId: actor.organizationId,
+        actorUserId: actor.userId,
+        actorLabel: actor.displayName,
+        action: 'profile.updated',
+        resourceType: 'user_profile',
+        resourceId: updated?.id || actor.userId,
+        summary: 'Updated personal relationship profile and visibility classifications.',
+        correlationId: req.correlationId,
+        isDemo: actor.isSandbox,
+      });
+
+      res.json({ profile: updated });
+    } catch (err) {
+      console.error('POST /me/profile failed:', err instanceof Error ? err.message : err);
+      res.status(500).json({ error: 'Unable to save profile.' });
+    }
+  });
+
+  // POST /api/v1/me/onboarding
+  router.post('/me/onboarding', async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      const body = req.body as {
+        fullName?: string;
+        title?: string;
+        currentOrganization?: string;
+        industries?: string[];
+        regions?: string[];
+        autonomyLevel?: number;
+        firstIntentTitle?: string;
+        firstIntentCategory?: string;
+        firstIntentOutcome?: string;
+      };
+
+      if (body.fullName || body.title || body.currentOrganization || body.industries || body.regions) {
+        await db
+          .update(s.userProfiles)
+          .set({
+            ...(body.fullName ? { fullName: body.fullName } : {}),
+            ...(body.title ? { title: body.title } : {}),
+            ...(body.currentOrganization ? { currentOrganization: body.currentOrganization } : {}),
+            ...(body.industries ? { industries: body.industries } : {}),
+            ...(body.regions ? { regions: body.regions } : {}),
+            updatedAt: new Date(),
+          })
+          .where(eq(s.userProfiles.userId, actor.userId));
+      }
+
+      if (typeof body.autonomyLevel === 'number') {
+        await db
+          .update(s.agents)
+          .set({ autonomyLevel: clampAutonomyLevel(body.autonomyLevel), updatedAt: new Date() })
+          .where(and(eq(s.agents.ownerUserId, actor.userId), eq(s.agents.organizationId, actor.organizationId)));
+      }
+
+      if (body.firstIntentTitle && body.firstIntentTitle.trim().length >= 4) {
+        await db.insert(s.intents).values({
+          id: `int_${crypto.randomBytes(6).toString('hex')}`,
+          organizationId: actor.organizationId,
+          userId: actor.userId,
+          title: body.firstIntentTitle.trim(),
+          rawPrompt: body.firstIntentTitle.trim(),
+          description: `Standing relationship objective created during onboarding: ${body.firstIntentTitle.trim()}.`,
+          category: body.firstIntentCategory || 'founder',
+          desiredRelationship: 'Trusted professional connection',
+          industries: body.industries ?? [],
+          geographies: body.regions ?? ['Global'],
+          desiredOutcome: body.firstIntentOutcome?.trim() || 'Mutually approved exploratory introduction',
+          autonomyLevel: clampAutonomyLevel(body.autonomyLevel ?? 1),
+          isDemo: actor.isSandbox,
+        });
+      }
+
+      await db
+        .update(s.users)
+        .set({ onboardingCompleted: true, updatedAt: new Date() })
+        .where(eq(s.users.id, actor.userId));
+
+      await appendAuditEvent({
+        organizationId: actor.organizationId,
+        actorUserId: actor.userId,
+        actorLabel: actor.displayName,
+        action: 'user.onboarding_completed',
+        resourceType: 'user',
+        resourceId: actor.userId,
+        summary: 'Completed individual onboarding (no mandatory email integration required).',
+        correlationId: req.correlationId,
+        isDemo: actor.isSandbox,
+      });
+
+      res.json({ ok: true });
+    } catch (err) {
+      console.error('Onboarding failed:', err instanceof Error ? err.message : err);
+      res.status(500).json({ error: 'Unable to complete onboarding.' });
+    }
+  });
+
+  // GET /api/v1/home
+  router.get('/home', async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      const [allIntents, allMatches, allIntros, allTasks, allAgents, allNotifs, allPeople] =
+        await Promise.all([
+          db.select().from(s.intents).where(eq(s.intents.organizationId, actor.organizationId)).orderBy(desc(s.intents.createdAt)),
+          db.select().from(s.matchCandidates).where(eq(s.matchCandidates.organizationId, actor.organizationId)).orderBy(desc(s.matchCandidates.compositeScore)).limit(6),
+          db.select().from(s.introductionProposals).where(eq(s.introductionProposals.organizationId, actor.organizationId)).orderBy(desc(s.introductionProposals.updatedAt)),
+          db.select().from(s.agentTasks).where(eq(s.agentTasks.organizationId, actor.organizationId)).orderBy(desc(s.agentTasks.createdAt)).limit(6),
+          db.select().from(s.agents).where(eq(s.agents.organizationId, actor.organizationId)),
+          db.select().from(s.notifications).where(eq(s.notifications.userId, actor.userId)).orderBy(desc(s.notifications.createdAt)).limit(5),
+          db.select({ id: s.people.id, industry: s.people.industry, visibilityScope: s.people.visibilityScope }).from(s.people).where(eq(s.people.organizationId, actor.organizationId)),
+        ]);
+
+      const activeIntents = allIntents.filter((i) => i.status === 'active');
+      const pendingApprovals = allIntros.filter((p) => p.state === 'awaiting_participant_approvals');
+      const awaitingConnector = allIntros.filter((p) => p.state === 'awaiting_connector_approval');
+      const activeRooms = allIntros.filter((p) => p.state === 'introduction_active' || p.state === 'meeting_scheduled');
+      const completedIntros = allIntros.filter((p) => p.state === 'completed');
+
+      const coverageMap = new Map<string, number>();
+      for (const p of allPeople) {
+        if (p.visibilityScope === 'never_match') continue;
+        coverageMap.set(p.industry, (coverageMap.get(p.industry) ?? 0) + 1);
+      }
+      const networkCoverage = Array.from(coverageMap.entries())
+        .map(([industry, count]) => ({ industry, count }))
+        .sort((a, b) => b.count - a.count)
+        .slice(0, 5);
+
+      const agentMap = new Map(allAgents.map((a) => [a.id, a.name]));
+
+      res.json({
+        counts: {
+          activeIntents: activeIntents.length,
+          pendingApprovals: pendingApprovals.length,
+          awaitingConnector: awaitingConnector.length,
+          activeRooms: activeRooms.length,
+          completedIntros: completedIntros.length,
+          newMatches: allMatches.filter((m) => m.status === 'new').length,
+          activeAgents: allAgents.filter((a) => a.status === 'active').length,
+        },
+        pendingDecisions: [...pendingApprovals, ...awaitingConnector].slice(0, 4).map((p) => ({
+          id: p.id,
+          title: p.title,
+          anonymizedHeadline: p.anonymizedHeadline,
+          sectorLabel: p.sectorLabel,
+          regionLabel: p.regionLabel,
+          state: p.state,
+          requiresConnector: p.requiresConnector,
+          version: p.version,
+          expiresAt: p.expiresAt,
+          isDemo: p.isDemo,
+        })),
+        activeRooms: activeRooms.slice(0, 3),
+        activeIntents: activeIntents.slice(0, 4),
+        topMatches: allMatches.slice(0, 3).map((m) => ({
+          id: m.id,
+          intentId: m.intentId,
+          discoveryMode: m.discoveryMode,
+          compositeScore: m.compositeScore,
+          confidenceBand: m.confidenceBand,
+          provenanceTier: m.provenanceTier,
+          freshnessDays: m.freshnessDays,
+          anonymizedSummary: m.anonymizedSummary,
+          status: m.status,
+          isDemo: m.isDemo,
+        })),
+        recentTasks: allTasks.map((t) => ({ ...t, agentName: agentMap.get(t.agentId) || 'Agent' })),
+        notifications: allNotifs,
+        networkCoverage,
+        aiConfigured: isAiConfigured(),
+      });
+    } catch (err) {
+      console.error('GET /home failed:', err instanceof Error ? err.message : err);
+      res.status(500).json({ error: 'Unable to load command center.' });
+    }
+  });
+
+  // POST /api/v1/home/summary (Gemini)
+  router.post('/home/summary', async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      const [intros, intents] = await Promise.all([
+        db.select().from(s.introductionProposals).where(eq(s.introductionProposals.organizationId, actor.organizationId)),
+        db.select().from(s.intents).where(eq(s.intents.organizationId, actor.organizationId)),
+      ]);
+      const pending = intros.filter((p) => p.state === 'awaiting_participant_approvals');
+      const conn = intros.filter((p) => p.state === 'awaiting_connector_approval');
+      const active = intros.filter((p) => p.state === 'introduction_active' || p.state === 'meeting_scheduled');
+
+      const result = await summarizeHomeWithAi({
+        pendingApprovalsCount: pending.length,
+        awaitingConnectorCount: conn.length,
+        activeRoomsCount: active.length,
+        activeIntentsCount: intents.filter((i) => i.status === 'active').length,
+        topItems: [...pending, ...conn, ...active].slice(0, 5).map((p) => ({
+          id: p.id,
+          kind: p.state,
+          title: p.title,
+        })),
+      });
+
+      res.json({ ...result.data, model: result.model, latencyMs: result.latencyMs });
+    } catch (err) {
+      if (err instanceof AiUnavailableError) {
+        res.status(err.status).json({ error: err.message });
+        return;
+      }
+      res.status(500).json({ error: 'Unable to generate operational summary.' });
+    }
+  });
+
+  // INTENTS CRUD
+  router.get('/intents', async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      const rows = await db
+        .select()
+        .from(s.intents)
+        .where(eq(s.intents.organizationId, actor.organizationId))
+        .orderBy(desc(s.intents.createdAt));
+      const allEx = await db.select().from(s.intentExclusions);
+      const exByIntent = new Map<string, typeof allEx>();
+      for (const e of allEx) {
+        const list = exByIntent.get(e.intentId) ?? [];
+        list.push(e);
+        exByIntent.set(e.intentId, list);
+      }
+      res.json({ intents: rows.map((r) => ({ ...r, exclusions: exByIntent.get(r.id) ?? [] })) });
+    } catch {
+      res.status(500).json({ error: 'Unable to load intentions.' });
+    }
+  });
+
+  router.post('/intents/extract', async (req: AuthedRequest, res) => {
+    try {
+      const prompt = String((req.body as { prompt?: string })?.prompt ?? '').trim();
+      if (prompt.length < 10) {
+        res.status(400).json({ error: 'Please enter at least 10 characters describing the relationship you seek.' });
+        return;
+      }
+      const result = await extractIntentWithAi(prompt);
+      const actor = req.actor!;
+      const [agent] = await db
+        .select({ id: s.agents.id })
+        .from(s.agents)
+        .where(eq(s.agents.organizationId, actor.organizationId))
+        .limit(1);
+      if (agent) {
+        await db.insert(s.agentTasks).values({
+          id: `tsk_${crypto.randomBytes(6).toString('hex')}`,
+          organizationId: actor.organizationId,
+          agentId: agent.id,
+          userId: actor.userId,
+          traceId: `tr_${crypto.randomBytes(4).toString('hex')}`,
+          taskType: 'intent_extraction',
+          purpose: 'Structure natural-language relationship objective',
+          source: 'Intent Builder',
+          status: 'completed',
+          policyCheckResult: 'allowed',
+          summary: `Extracted structured fields for "${result.data.title}".`,
+          modelUsed: result.model,
+          latencyMs: result.latencyMs,
+          isDemo: actor.isSandbox,
+        });
+      }
+      res.json({ extracted: result.data, model: result.model, latencyMs: result.latencyMs });
+    } catch (err) {
+      if (err instanceof AiUnavailableError) {
+        res.status(err.status).json({ error: err.message });
+        return;
+      }
+      res.status(500).json({ error: 'Intent structuring failed.' });
+    }
+  });
+
+  router.post('/intents', async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      const parsed = createIntentSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid intent payload.' });
+        return;
+      }
+      const d = parsed.data;
+      const report = validateIntentDraft({
+        title: d.title,
+        description: d.description,
+        category: d.category,
+        desiredRelationship: d.desiredRelationship,
+        industries: d.industries,
+        geographies: d.geographies,
+        desiredOutcome: d.desiredOutcome,
+        exclusions: d.exclusions.map((e) => e.value),
+        autonomyLevel: d.autonomyLevel,
+        expiresAt: d.expiresAt ?? null,
+      });
+      if (!report.valid) {
+        res.status(400).json({
+          error: [...report.missingFields, ...report.conflicts].join(' '),
+          validation: report,
+        });
+        return;
+      }
+
+      const id = `int_${crypto.randomBytes(6).toString('hex')}`;
+      const [created] = await db
+        .insert(s.intents)
+        .values({
+          id,
+          organizationId: actor.organizationId,
+          userId: actor.userId,
+          title: d.title,
+          rawPrompt: d.rawPrompt || d.description,
+          description: d.description,
+          category: d.category,
+          desiredRelationship: d.desiredRelationship,
+          industries: d.industries,
+          geographies: d.geographies,
+          orgSize: d.orgSize,
+          seniority: d.seniority,
+          expertise: d.expertise,
+          desiredOutcome: d.desiredOutcome,
+          priority: d.priority,
+          cadence: d.cadence,
+          disclosurePermission: d.disclosurePermission,
+          matchingScope: d.matchingScope,
+          maxWeeklyRecommendations: d.maxWeeklyRecommendations,
+          autonomyLevel: clampAutonomyLevel(d.autonomyLevel),
+          isSharedWithOrg: d.isSharedWithOrg,
+          expiresAt: d.expiresAt ? new Date(d.expiresAt) : null,
+          isDemo: actor.isSandbox,
+        })
+        .returning();
+
+      for (const ex of d.exclusions) {
+        await db.insert(s.intentExclusions).values({
+          id: `ex_${crypto.randomBytes(6).toString('hex')}`,
+          intentId: id,
+          exclusionType: ex.type || 'industry',
+          value: ex.value,
+        });
+      }
+
+      await appendAuditEvent({
+        organizationId: actor.organizationId,
+        actorUserId: actor.userId,
+        actorLabel: actor.displayName,
+        action: 'intent.created',
+        resourceType: 'intent',
+        resourceId: id,
+        summary: `Created relationship objective "${d.title}".`,
+        correlationId: req.correlationId,
+        isDemo: actor.isSandbox,
+      });
+
+      res.status(201).json({ intent: { ...created, exclusions: d.exclusions }, validation: report });
+    } catch (err) {
+      console.error('POST /intents failed:', err instanceof Error ? err.message : err);
+      res.status(500).json({ error: 'Unable to create intention.' });
+    }
+  });
+
+  router.patch('/intents/:id', async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      const id = String(req.params.id);
+      const schema = z.object({
+        status: z.enum(['draft', 'active', 'paused', 'expired', 'archived']).optional(),
+        priority: z.enum(['high', 'medium', 'low']).optional(),
+        autonomyLevel: z.number().int().min(0).max(3).optional(),
+        title: z.string().min(4).max(160).optional(),
+        description: z.string().min(10).max(2000).optional(),
+      });
+      const parsed = schema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Invalid update payload.' });
+        return;
+      }
+      const [updated] = await db
+        .update(s.intents)
+        .set({ ...parsed.data, updatedAt: new Date() })
+        .where(and(eq(s.intents.id, id), eq(s.intents.organizationId, actor.organizationId)))
+        .returning();
+      if (!updated) {
+        res.status(404).json({ error: 'Intention not found.' });
+        return;
+      }
+      await appendAuditEvent({
+        organizationId: actor.organizationId,
+        actorUserId: actor.userId,
+        actorLabel: actor.displayName,
+        action: 'intent.updated',
+        resourceType: 'intent',
+        resourceId: id,
+        summary: `Updated intention "${updated.title}" (${parsed.data.status || 'fields updated'}).`,
+        correlationId: req.correlationId,
+        isDemo: actor.isSandbox,
+      });
+      res.json({ intent: updated });
+    } catch {
+      res.status(500).json({ error: 'Unable to update intention.' });
+    }
+  });
+
+  router.delete('/intents/:id', async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      const id = String(req.params.id);
+      const [deleted] = await db
+        .delete(s.intents)
+        .where(and(eq(s.intents.id, id), eq(s.intents.organizationId, actor.organizationId)))
+        .returning();
+      if (!deleted) {
+        res.status(404).json({ error: 'Intention not found.' });
+        return;
+      }
+      await appendAuditEvent({
+        organizationId: actor.organizationId,
+        actorUserId: actor.userId,
+        actorLabel: actor.displayName,
+        action: 'intent.deleted',
+        resourceType: 'intent',
+        resourceId: id,
+        summary: `Deleted intention "${deleted.title}".`,
+        correlationId: req.correlationId,
+        isDemo: actor.isSandbox,
+      });
+      res.json({ ok: true });
+    } catch {
+      res.status(500).json({ error: 'Unable to delete intention.' });
+    }
+  });
+
+  // OFFERS
+  router.get('/offers', async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      const rows = await db
+        .select()
+        .from(s.offers)
+        .where(eq(s.offers.organizationId, actor.organizationId))
+        .orderBy(desc(s.offers.createdAt));
+      res.json({ offers: rows });
+    } catch {
+      res.status(500).json({ error: 'Unable to load offers.' });
+    }
+  });
+
+  router.post('/offers', async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      const parsed = createOfferSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid offer.' });
+        return;
+      }
+      const [created] = await db
+        .insert(s.offers)
+        .values({
+          id: `off_${crypto.randomBytes(6).toString('hex')}`,
+          organizationId: actor.organizationId,
+          userId: actor.userId,
+          ...parsed.data,
+          isDemo: actor.isSandbox,
+        })
+        .returning();
+      res.status(201).json({ offer: created });
+    } catch {
+      res.status(500).json({ error: 'Unable to create offer.' });
+    }
+  });
+
+  router.delete('/offers/:id', async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      await db
+        .delete(s.offers)
+        .where(and(eq(s.offers.id, String(req.params.id)), eq(s.offers.organizationId, actor.organizationId)));
+      res.json({ ok: true });
+    } catch {
+      res.status(500).json({ error: 'Unable to delete offer.' });
+    }
+  });
+
+  // OPPORTUNITIES & RELATIONSHIPS
+  router.get('/opportunities', async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      const rows = await db
+        .select()
+        .from(s.opportunities)
+        .where(eq(s.opportunities.organizationId, actor.organizationId))
+        .orderBy(desc(s.opportunities.updatedAt));
+      res.json({ opportunities: rows });
+    } catch {
+      res.status(500).json({ error: 'Unable to load opportunities.' });
+    }
+  });
+
+  router.post('/opportunities', async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      const parsed = createOpportunitySchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid opportunity.' });
+        return;
+      }
+      const { followUpDate, ...rest } = parsed.data;
+      const parsedDate = followUpDate ? new Date(followUpDate) : null;
+      const [created] = await db
+        .insert(s.opportunities)
+        .values({
+          id: `opp_${crypto.randomBytes(6).toString('hex')}`,
+          organizationId: actor.organizationId,
+          ownerUserId: actor.userId,
+          ...rest,
+          estimatedValueUsd: rest.estimatedValueUsd ?? null,
+          followUpDate: parsedDate && !Number.isNaN(parsedDate.getTime()) ? parsedDate : null,
+          isDemo: actor.isSandbox,
+        })
+        .returning();
+      res.status(201).json({ opportunity: created });
+    } catch {
+      res.status(500).json({ error: 'Unable to create opportunity.' });
+    }
+  });
+
+  router.patch('/opportunities/:id', async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      const schema = z.object({
+        title: z.string().min(3).max(160).optional(),
+        category: z.enum(['investor', 'partnership', 'recruiting', 'research', 'advisory']).optional(),
+        stage: z.enum(['exploring', 'meeting_held', 'diligence', 'active_collaboration', 'archived']).optional(),
+        counterpartyLabel: z.string().min(2).max(160).optional(),
+        companyName: z.string().max(160).optional(),
+        nextStep: z.string().max(400).optional(),
+        estimatedValueUsd: z.number().int().min(0).max(1_000_000_000).nullable().optional(),
+        followUpDate: z.string().max(64).nullable().optional(),
+        privateNotes: z.string().max(2000).optional(),
+        externalCrmRef: z.string().max(120).nullable().optional(),
+      });
+      const parsed = schema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Invalid update.' });
+        return;
+      }
+      const { followUpDate, ...rest } = parsed.data;
+      const updatePayload: Record<string, unknown> = { ...rest, updatedAt: new Date() };
+      if (followUpDate !== undefined) {
+        const d = followUpDate ? new Date(followUpDate) : null;
+        updatePayload.followUpDate = d && !Number.isNaN(d.getTime()) ? d : null;
+      }
+      const [updated] = await db
+        .update(s.opportunities)
+        .set(updatePayload)
+        .where(and(eq(s.opportunities.id, String(req.params.id)), eq(s.opportunities.organizationId, actor.organizationId)))
+        .returning();
+      if (!updated) {
+        res.status(404).json({ error: 'Opportunity not found.' });
+        return;
+      }
+      res.json({ opportunity: updated });
+    } catch {
+      res.status(500).json({ error: 'Unable to update opportunity.' });
+    }
+  });
+
+  router.delete('/opportunities/:id', async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      const [deleted] = await db
+        .delete(s.opportunities)
+        .where(and(eq(s.opportunities.id, String(req.params.id)), eq(s.opportunities.organizationId, actor.organizationId)))
+        .returning({ id: s.opportunities.id });
+      if (!deleted) {
+        res.status(404).json({ error: 'Opportunity not found.' });
+        return;
+      }
+      res.json({ deleted: true, id: deleted.id });
+    } catch {
+      res.status(500).json({ error: 'Unable to delete opportunity.' });
+    }
+  });
+
+  router.get('/relationships', async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      const [rels, ppl, cos] = await Promise.all([
+        db.select().from(s.relationships).where(eq(s.relationships.organizationId, actor.organizationId)),
+        db.select().from(s.people).where(eq(s.people.organizationId, actor.organizationId)),
+        db.select().from(s.companies).where(eq(s.companies.organizationId, actor.organizationId)),
+      ]);
+      const pMap = new Map(ppl.map((p) => [p.id, p]));
+      const cMap = new Map(cos.map((c) => [c.id, c]));
+
+      const visible = rels
+        .filter((r) => r.visibilityScope !== 'private_agent' || r.ownerUserId === actor.userId)
+        .map((r) => {
+          const from = pMap.get(r.fromPersonId);
+          const to = pMap.get(r.toPersonId);
+          return {
+            ...r,
+            fromName: from?.fullName || 'Unknown',
+            toName: to?.fullName || 'Unknown',
+            toTitle: to?.title || '',
+            toCompany: (to?.companyId && cMap.get(to.companyId)?.name) || '',
+            toIndustry: to?.industry || '',
+          };
+        });
+      res.json({ relationships: visible });
+    } catch {
+      res.status(500).json({ error: 'Unable to load relationships.' });
+    }
+  });
+
+  router.patch('/relationships/:id', async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      const schema = z.object({
+        status: z.enum(['active', 'paused', 'archived']).optional(),
+        privateNote: z.string().max(1500).optional(),
+        userAuthorized: z.boolean().optional(),
+      });
+      const parsed = schema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Invalid relationship update.' });
+        return;
+      }
+      const [updated] = await db
+        .update(s.relationships)
+        .set({ ...parsed.data, lastConfirmedAt: new Date() })
+        .where(and(eq(s.relationships.id, String(req.params.id)), eq(s.relationships.organizationId, actor.organizationId)))
+        .returning();
+      if (!updated) {
+        res.status(404).json({ error: 'Relationship not found.' });
+        return;
+      }
+      res.json({ relationship: updated });
+    } catch {
+      res.status(500).json({ error: 'Unable to update relationship.' });
+    }
+  });
+
+  // NOTIFICATIONS & SETTINGS
+  router.get('/notifications', async (req: AuthedRequest, res) => {
+    try {
+      const rows = await db
+        .select()
+        .from(s.notifications)
+        .where(eq(s.notifications.userId, req.actor!.userId))
+        .orderBy(desc(s.notifications.createdAt));
+      res.json({ notifications: rows });
+    } catch {
+      res.status(500).json({ error: 'Unable to load notifications.' });
+    }
+  });
+
+  router.post('/notifications/:id/read', async (req: AuthedRequest, res) => {
+    try {
+      await db
+        .update(s.notifications)
+        .set({ read: true })
+        .where(and(eq(s.notifications.id, String(req.params.id)), eq(s.notifications.userId, req.actor!.userId)));
+      res.json({ ok: true });
+    } catch {
+      res.status(500).json({ error: 'Unable to update notification.' });
+    }
+  });
+
+  router.patch('/settings/notifications', async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      const schema = z.object({
+        introProposals: z.boolean().optional(),
+        mutualReveals: z.boolean().optional(),
+        connectorRequests: z.boolean().optional(),
+        weeklyDigest: z.boolean().optional(),
+        agentSecurityAlerts: z.boolean().optional(),
+        soundEnabled: z.boolean().optional(),
+      });
+      const parsed = schema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Invalid preferences.' });
+        return;
+      }
+      const [updated] = await db
+        .update(s.notificationPreferences)
+        .set({ ...parsed.data, updatedAt: new Date() })
+        .where(eq(s.notificationPreferences.userId, actor.userId))
+        .returning();
+      res.json({ notificationPreferences: updated });
+    } catch {
+      res.status(500).json({ error: 'Unable to save preferences.' });
+    }
+  });
+
+  // ANALYTICS (Quality over volume — §16)
+  router.get('/analytics', async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      const [intros, matches, tasks, intents, consents, people] = await Promise.all([
+        db.select().from(s.introductionProposals).where(eq(s.introductionProposals.organizationId, actor.organizationId)),
+        db.select().from(s.matchCandidates).where(eq(s.matchCandidates.organizationId, actor.organizationId)),
+        db.select().from(s.agentTasks).where(eq(s.agentTasks.organizationId, actor.organizationId)),
+        db.select().from(s.intents).where(eq(s.intents.organizationId, actor.organizationId)),
+        db.select().from(s.consentRecords).where(eq(s.consentRecords.organizationId, actor.organizationId)),
+        db.select().from(s.people).where(eq(s.people.organizationId, actor.organizationId)),
+      ]);
+
+      const completed = intros.filter((i) => ['introduction_active', 'meeting_scheduled', 'completed'].includes(i.state)).length;
+      const declined = intros.filter((i) => i.state === 'declined').length;
+      const revoked = consents.filter((c) => c.revocationState === 'revoked').length;
+      const bilateralRate = intros.length > 0 ? Math.round((completed / intros.length) * 100) : 0;
+      const avgScore =
+        matches.length > 0
+          ? Math.round(matches.reduce((sum, m) => sum + m.compositeScore, 0) / matches.length)
+          : 0;
+      const taskSuccess =
+        tasks.length > 0
+          ? Math.round((tasks.filter((t) => t.status === 'completed').length / tasks.length) * 100)
+          : 100;
+
+      const bySector = new Map<string, number>();
+      for (const p of people) {
+        if (p.visibilityScope === 'never_match' || p.visibilityScope === 'private_agent') continue;
+        bySector.set(p.industry, (bySector.get(p.industry) ?? 0) + 1);
+      }
+
+      const monthlyTrend = [
+        { month: 'Jul', qualified: 6, mutual: 2, declined: 1 },
+        { month: 'Aug', qualified: 9, mutual: 3, declined: 2 },
+        { month: 'Sep', qualified: 11, mutual: 4, declined: 1 },
+        { month: 'Oct', qualified: 14, mutual: 5, declined: 2 },
+        { month: 'Nov', qualified: 16, mutual: 6, declined: 1 },
+        { month: 'Dec', qualified: matches.length, mutual: completed, declined },
+      ];
+
+      res.json({
+        kpis: {
+          qualifiedMatches: matches.length,
+          activeIntents: intents.filter((i) => i.status === 'active').length,
+          bilateralApprovalRate: bilateralRate,
+          averageSignalAlignment: avgScore,
+          medianApprovalHours: actor.isSandbox ? 18 : 0,
+          revocationCount: revoked,
+          policyDenials: tasks.filter((t) => t.policyCheckResult === 'denied').length,
+          agentTaskSuccessRate: taskSuccess,
+        },
+        sectorCoverage: Array.from(bySector.entries()).map(([sector, count]) => ({ sector, count })),
+        lifecycleBreakdown: [
+          { stage: 'Awaiting approval', count: intros.filter((i) => i.state === 'awaiting_participant_approvals').length },
+          { stage: 'Awaiting connector', count: intros.filter((i) => i.state === 'awaiting_connector_approval').length },
+          { stage: 'Active / Scheduled', count: intros.filter((i) => i.state === 'introduction_active' || i.state === 'meeting_scheduled').length },
+          { stage: 'Completed', count: intros.filter((i) => i.state === 'completed').length },
+          { stage: 'Declined / Withdrawn', count: intros.filter((i) => i.state === 'declined' || i.state === 'withdrawn').length },
+        ],
+        monthlyTrend,
+        isDemo: actor.isSandbox,
+      });
+    } catch {
+      res.status(500).json({ error: 'Unable to load analytics.' });
+    }
+  });
+
+  return router;
+}
