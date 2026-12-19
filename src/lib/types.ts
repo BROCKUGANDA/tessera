@@ -374,6 +374,10 @@ export interface RemoteAgent {
   isInternalTestAgent: boolean;
   allowedScopes: string[];
   lastVerifiedAt: string | null;
+  isOAuth?: boolean;
+  oauthClientId?: string | null;
+  oauthTokenEndpoint?: string | null;
+  oauthScopes?: string[];
 }
 
 export interface McpTool {

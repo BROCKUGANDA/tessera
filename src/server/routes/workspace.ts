@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { Router } from 'express';
-import { and, desc, eq } from 'drizzle-orm';
+import { and, desc, eq, inArray } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../../db/index.ts';
 import * as s from '../../db/schema.ts';
@@ -476,10 +476,16 @@ export function createWorkspaceRouter(): Router {
   router.get('/events', async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
-      const [events, rsvps] = await Promise.all([
-        db.select().from(s.salonEvents).where(eq(s.salonEvents.organizationId, actor.organizationId)).orderBy(desc(s.salonEvents.startsAt)),
-        db.select().from(s.salonEventRsvps),
-      ]);
+      const events = await db
+        .select()
+        .from(s.salonEvents)
+        .where(eq(s.salonEvents.organizationId, actor.organizationId))
+        .orderBy(desc(s.salonEvents.startsAt));
+      const eventIds = events.map((e) => e.id);
+      const rsvps =
+        eventIds.length > 0
+          ? await db.select().from(s.salonEventRsvps).where(inArray(s.salonEventRsvps.eventId, eventIds))
+          : [];
       const myRsvpMap = new Map(rsvps.filter((r) => r.userId === actor.userId).map((r) => [r.eventId, r]));
       const attendingCounts = new Map<string, number>();
       for (const r of rsvps) {

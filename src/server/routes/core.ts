@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { Router } from 'express';
-import { and, desc, eq } from 'drizzle-orm';
+import { and, desc, eq, inArray } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../../db/index.ts';
 import * as s from '../../db/schema.ts';
@@ -369,7 +369,11 @@ export function createCoreRouter(): Router {
         .from(s.intents)
         .where(eq(s.intents.organizationId, actor.organizationId))
         .orderBy(desc(s.intents.createdAt));
-      const allEx = await db.select().from(s.intentExclusions);
+      const intentIds = rows.map((r) => r.id);
+      const allEx =
+        intentIds.length > 0
+          ? await db.select().from(s.intentExclusions).where(inArray(s.intentExclusions.intentId, intentIds))
+          : [];
       const exByIntent = new Map<string, typeof allEx>();
       for (const e of allEx) {
         const list = exByIntent.get(e.intentId) ?? [];

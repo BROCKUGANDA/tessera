@@ -36,6 +36,7 @@ export function DiscoverPage() {
   const [mode, setMode] = useState('intent');
   const [q, setQ] = useState('');
   const [industry, setIndustry] = useState('');
+  const [region, setRegion] = useState('');
   const [results, setResults] = useState<DiscoverItem[]>([]);
   const [runs, setRuns] = useState<DiscoveryRun[]>([]);
   const [intents, setIntents] = useState<IntentRecord[]>([]);
@@ -52,7 +53,7 @@ export function DiscoverPage() {
         setIntents(active);
         if (active[0]) setSelectedIntentId(active[0].id);
       })
-      .catch(() => undefined);
+      .catch((e) => console.error('[Tessera] intent load failed:', e));
   }, []);
 
   const load = useCallback(async () => {
@@ -62,6 +63,7 @@ export function DiscoverPage() {
       const qs = new URLSearchParams({ mode });
       if (q.trim()) qs.set('q', q.trim());
       if (industry.trim()) qs.set('industry', industry.trim());
+      if (region.trim()) qs.set('region', region.trim());
       const res = await apiJson<{ results: DiscoverItem[]; recentRuns: DiscoveryRun[] }>(
         `/api/v1/discover?${qs.toString()}`,
       );
@@ -72,7 +74,7 @@ export function DiscoverPage() {
     } finally {
       setLoading(false);
     }
-  }, [mode, q, industry]);
+  }, [mode, q, industry, region]);
 
   useEffect(() => {
     const t = window.setTimeout(() => void load(), 180);
@@ -168,6 +170,12 @@ export function DiscoverPage() {
           onChange={(e) => setIndustry(e.target.value)}
           placeholder="Filter by industry (e.g., Climate Tech)…"
           aria-label="Filter by industry"
+        />
+        <Input
+          value={region}
+          onChange={(e) => setRegion(e.target.value)}
+          placeholder="Filter by region (e.g., Nordics)…"
+          aria-label="Filter by region"
         />
       </div>
 

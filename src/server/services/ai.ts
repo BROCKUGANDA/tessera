@@ -129,9 +129,19 @@ export async function explainMatchWithAi(payload: {
   anonymizedDescriptor: string;
   signals: Array<{ label: string; score: number; provenance: string; rationale: string }>;
 }) {
+  const sanitizedPayload = {
+    intentTitle: sanitizeUntrustedText(payload.intentTitle, 300),
+    anonymizedDescriptor: sanitizeUntrustedText(payload.anonymizedDescriptor, 300),
+    signals: payload.signals.map((s) => ({
+      label: sanitizeUntrustedText(s.label, 120),
+      score: s.score,
+      provenance: sanitizeUntrustedText(s.provenance, 120),
+      rationale: sanitizeUntrustedText(s.rationale, 400),
+    })),
+  };
   return runStructuredJson<{ explanation: string; caveats: string[] }>(
     'You are the Tessera Match Evaluation Analyst. Write a calm, precise 2-3 sentence explanation of why this anonymized candidate may be relevant, grounded strictly in the provided signals. Never invent facts, never claim inferred compatibility is verified fact, and never guess identities.',
-    payload,
+    sanitizedPayload,
     {
       type: 'object',
       properties: {
@@ -150,9 +160,16 @@ export async function draftIntroBriefWithAi(payload: {
   overlapReasons: string[];
   participantLabels: string[];
 }) {
+  const sanitizedPayload = {
+    headline: sanitizeUntrustedText(payload.headline, 300),
+    sector: sanitizeUntrustedText(payload.sector, 120),
+    region: sanitizeUntrustedText(payload.region, 120),
+    overlapReasons: payload.overlapReasons.map((r) => sanitizeUntrustedText(r, 300)),
+    participantLabels: payload.participantLabels.map((l) => sanitizeUntrustedText(l, 120)),
+  };
   return runStructuredJson<{ brief: string; suggestedTopics: string[] }>(
     'You are the Tessera Introduction Room Concierge. Write a refined, discreet 3-sentence introduction brief and 3 concrete conversation topics for a mutually approved professional introduction. Use only the provided facts.',
-    payload,
+    sanitizedPayload,
     {
       type: 'object',
       properties: {
@@ -171,6 +188,14 @@ export async function summarizeHomeWithAi(payload: {
   activeIntentsCount: number;
   topItems: Array<{ id: string; kind: string; title: string }>;
 }) {
+  const sanitizedPayload = {
+    ...payload,
+    topItems: payload.topItems.map((t) => ({
+      id: t.id,
+      kind: t.kind,
+      title: sanitizeUntrustedText(t.title, 200),
+    })),
+  };
   return runStructuredJson<{
     summary: string;
     prioritizedActions: Array<{ sourceId: string; recommendation: string; actionType: string }>;

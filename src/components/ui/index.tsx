@@ -1,6 +1,8 @@
 import {
   Component,
+  cloneElement,
   createContext,
+  isValidElement,
   useCallback,
   useContext,
   useEffect,
@@ -115,13 +117,17 @@ export function Field({
   className?: string;
 }) {
   const id = useId();
+  const control =
+    isValidElement(children) && (children.type === 'input' || children.type === 'select' || children.type === 'textarea' || typeof children.type !== 'string')
+      ? cloneElement(children as React.ReactElement<{ id?: string }>, { id })
+      : children;
   return (
     <div className={clsx('space-y-1.5', className)}>
       <label htmlFor={id} className="block text-xs font-medium tracking-[0.01em] text-ink-secondary">
         {label}
         {required && <span className="ml-0.5 text-tone-danger">*</span>}
       </label>
-      <div>{children}</div>
+      <div>{control}</div>
       {error ? (
         <p className="text-xs text-tone-danger">{error}</p>
       ) : hint ? (
@@ -712,8 +718,12 @@ export class ErrorBoundary extends Component<
     return { hasError: true, message: error.message || 'An unexpected interface error occurred.' };
   }
 
-  componentDidCatch(_error: Error, _info: ErrorInfo) {
-    // Error captured by boundary
+  componentDidCatch(error: Error, info: ErrorInfo) {
+    // Surface render failures in production instead of swallowing them silently.
+    console.error('[Tessera UI] Render error:', error);
+    if (import.meta.env.DEV) {
+      console.debug('[Tessera UI] Render error info:', info.componentStack);
+    }
   }
 
   render() {

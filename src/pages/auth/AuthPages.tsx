@@ -83,6 +83,9 @@ export function AuthPage({ variant }: { variant: AuthVariant }) {
       else if (value.startsWith('org_')) query.set('organization', value);
       else if (value) query.set('organization', value);
       else query.set('provider', 'GoogleOAuth');
+      // Carry the return path as the OAuth state so the callback restores it
+      // (server allowlists the value before echoing it into the redirect).
+      query.set('state', nextPath);
       const data = await apiJson<{ url: string }>(`/api/v1/auth/workos/authorize?${query.toString()}`);
       window.location.assign(data.url);
     } catch (err) {
@@ -123,7 +126,7 @@ export function AuthPage({ variant }: { variant: AuthVariant }) {
       .then((d: { valid?: boolean; label?: string; code?: string } | null) => {
         if (d?.valid) setReferralBanner(`Referred via ${d.label} (${d.code})`);
       })
-      .catch(() => undefined);
+      .catch((e) => console.error('[Tessera] referral check failed:', e));
   }, [refCode]);
 
   useEffect(() => {

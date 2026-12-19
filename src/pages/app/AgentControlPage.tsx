@@ -151,7 +151,7 @@ export function AgentControlPage() {
     }
   };
 
-  const runA2A = async (opts?: { reuseNonce?: string; forbidden?: boolean }) => {
+  const runA2A = async (opts?: { forbidden?: boolean }) => {
     if (!selectedRemoteId) return;
     setA2aLoading(true);
     try {
@@ -161,13 +161,12 @@ export function AgentControlPage() {
           remoteAgentId: selectedRemoteId,
           sector: a2aSector,
           region: a2aRegion,
-          reuseNonce: opts?.reuseNonce,
           requestedScope: opts?.forbidden ? ['private_memory', 'contact_database'] : undefined,
         }),
       });
       const body = (await res.json().catch(() => ({}))) as { nonce?: string; latencyMs?: number };
       setA2aResult({ status: res.status, nonce: body.nonce, latencyMs: body.latencyMs, body });
-      if (body.nonce && !opts?.reuseNonce) setLastNonce(body.nonce);
+      if (body.nonce) setLastNonce(body.nonce);
       if (res.ok) pushToast('Signed A2A discovery completed with anonymized response.');
       else if (res.status === 409) pushToast('Replay nonce rejected (HTTP 409) as expected.', 'info');
       else if (res.status === 403) pushToast('Forbidden scope or untrusted peer denied (HTTP 403).', 'info');
@@ -417,7 +416,7 @@ export function AgentControlPage() {
                 variant="secondary"
                 loading={a2aLoading}
                 disabled={!lastNonce}
-                onClick={() => runA2A({ reuseNonce: lastNonce || undefined })}
+                onClick={() => runA2A()}
               >
                 <RefreshCw className="h-3.5 w-3.5" />
                 <span>Test nonce replay (expect 409)</span>

@@ -3,6 +3,7 @@ import type { Request, Response, NextFunction } from 'express';
 import { eq, and } from 'drizzle-orm';
 import { adminAuth } from '../../lib/firebase-admin.ts';
 import { db } from '../../db/index.ts';
+import { scopeRequestTenant, bypassScope } from '../../db/index.ts';
 import * as s from '../../db/schema.ts';
 import {
   DEMO_ORG_ID,
@@ -13,6 +14,7 @@ import {
 import type { RoleKey } from '../../domain/policyEngine.ts';
 import { hashSecretToken } from '../../domain/securityGuards.ts';
 import { verifySessionJwt } from '../services/workos.ts';
+import { recordSecurityEvent } from '../services/audit.ts';
 
 // Ephemeral in-memory HMAC secret for isolated sandbox preview tokens (never written to disk or .env.example).
 const SANDBOX_SIGNING_KEY =
@@ -30,7 +32,6 @@ export interface AuthActor {
   platformRole: 'user' | 'platform_admin';
   isSandbox: boolean;
   sandboxPersona?: RoleKey;
-  apiKeyScopes?: string[];
 }
 
 export interface AuthedRequest extends Request {
@@ -100,10 +101,15 @@ export async function requireAuth(
   if (typeof apiKeyHeader === 'string' && apiKeyHeader.trim().length > 12) {
     try {
       const hash = hashSecretToken(apiKeyHeader.trim());
-      const [keyRow] = await db
-        .select()
-        .from(s.apiKeys)
-        .where(and(eq(s.apiKeys.keyHash, hash), eq(s.apiKeys.revoked, false)));
+      // The key row's organization is unknown until the hash lookup returns, so the
+      // lookup runs bypass-scoped; its org scopes every following query.
+      const keyRows = await bypassScope(() =>
+        db
+          .select()
+          .from(s.apiKeys)
+          .where(and(eq(s.apiKeys.keyHash, hash), eq(s.apiKeys.revoked, false))),
+      );
+      const [keyRow] = keyRows;
       if (!keyRow || (keyRow.expiresAt && keyRow.expiresAt.getTime() < Date.now())) {
         res.status(401).json({ error: 'Invalid, expired, or revoked API key.' });
         return;
@@ -112,6 +118,7 @@ export async function requireAuth(
         res.status(403).json({ error: 'Workspace API keys are restricted to read-only GET requests.' });
         return;
       }
+      await scopeRequestTenant(keyRow.organizationId);
       await db.update(s.apiKeys).set({ lastUsedAt: new Date() }).where(eq(s.apiKeys.id, keyRow.id));
       req.actor = {
         userId: keyRow.userId || DEMO_USER_ID,
@@ -122,7 +129,6 @@ export async function requireAuth(
         role: 'member',
         platformRole: 'user',
         isSandbox: keyRow.isDemo,
-        apiKeyScopes: Array.isArray(keyRow.scopes) ? keyRow.scopes : [],
       };
       next();
       return;
@@ -176,19 +182,43 @@ export async function requireAuth(
   // after a verified WorkOS SSO callback). Never accepted for sandbox tenants.
   const sessionClaims = verifySessionJwt(token);
   if (sessionClaims) {
+    // Pre-scope the claimed org before any membership lookup: the session's org is
+    // only re-validated against live membership below (revoked/demoted still 401s),
+    // but the lookup itself must not fail closed under a least-privilege runtime.
+    await scopeRequestTenant(sessionClaims.org);
     const [userRow] = await db.select().from(s.users).where(eq(s.users.id, sessionClaims.sub));
     if (!userRow) {
       res.status(401).json({ error: 'SSO session references an unknown user.' });
       return;
     }
-    const isAdmin = userRow.platformRole === 'platform_admin' || userRow.email.toLowerCase() === INITIAL_ADMIN_EMAIL;
+    // Re-validate the session's org/role against live membership instead of
+    // trusting the JWT claims: revoked or demoted memberships take effect
+    // immediately and stale tokens cannot cross tenants.
+    const emailMatchesAdmin = userRow.email.toLowerCase() === INITIAL_ADMIN_EMAIL;
+    const isAdmin =
+      userRow.platformRole === 'platform_admin' ||
+      (emailMatchesAdmin && Boolean(userRow.emailVerified));
+    const [membershipSso] = await db
+      .select()
+      .from(s.organizationMembers)
+      .where(
+        and(
+          eq(s.organizationMembers.organizationId, sessionClaims.org),
+          eq(s.organizationMembers.userId, userRow.id),
+        ),
+      );
+    if (!membershipSso && !isAdmin) {
+      res.status(401).json({ error: 'SSO session is no longer valid for this organization.' });
+      return;
+    }
+    const roleKey = (membershipSso?.roleKey as RoleKey) || 'member';
     req.actor = {
       userId: userRow.id,
       uid: `sso_${userRow.uid}`,
       email: userRow.email,
       displayName: userRow.displayName,
       organizationId: sessionClaims.org,
-      role: isAdmin ? 'platform_admin' : ((sessionClaims.role as RoleKey) || 'member'),
+      role: isAdmin ? 'platform_admin' : roleKey,
       platformRole: isAdmin ? 'platform_admin' : 'user',
       isSandbox: false,
     };
@@ -201,7 +231,10 @@ export async function requireAuth(
     const decoded = await adminAuth.verifyIdToken(token);
     const email = (decoded.email ?? '').toLowerCase();
     const displayName = decoded.name || (email ? email.split('@')[0] : 'Member');
-    const isInitialAdmin = email === INITIAL_ADMIN_EMAIL;
+    const emailVerified = Boolean(decoded.email_verified);
+    // Platform-admin grant by email requires a verified address unless the
+    // user row already carries platform_admin (existing admins keep access).
+    const isInitialAdmin = email === INITIAL_ADMIN_EMAIL && emailVerified;
 
     const existing = await db.select().from(s.users).where(eq(s.users.uid, decoded.uid));
     let userRow = existing[0];
@@ -233,6 +266,10 @@ export async function requireAuth(
       userRow = inserted[0];
     }
 
+    // Pre-scope the resolved workspace org before provisioning / membership lookups:
+    // RLS-covered rows fail closed with the tenant GUC unset under a least-privilege
+    // runtime, and provisioning inserts the new workspace's own org rows.
+    await scopeRequestTenant(userRow.activeOrganizationId ?? `org_${userRow.id}`);
     let orgId = userRow.activeOrganizationId;
     if (!orgId) {
       orgId = await provisionRealUserWorkspace(userRow.id, userRow.email, userRow.displayName);
@@ -251,7 +288,12 @@ export async function requireAuth(
           eq(s.organizationMembers.userId, userRow.id),
         ),
       );
-    const roleKey = (membership[0]?.roleKey as RoleKey) || 'org_admin';
+    const platformAdminRow = userRow.platformRole === 'platform_admin';
+    if (!membership[0] && !platformAdminRow) {
+      res.status(401).json({ error: 'Your account is no longer a member of this workspace.' });
+      return;
+    }
+    const roleKey = (membership[0]?.roleKey as RoleKey) || (platformAdminRow ? 'platform_admin' : 'member');
     const platformRole =
       userRow.platformRole === 'platform_admin' || isInitialAdmin ? 'platform_admin' : 'user';
 
@@ -268,6 +310,14 @@ export async function requireAuth(
     next();
   } catch (err) {
     console.error('Firebase token verification failed:', err instanceof Error ? err.message : err);
+    await bypassScope(() =>
+      recordSecurityEvent({
+        severity: 'low',
+        eventType: 'auth.token_verification_failed',
+        summary: 'Firebase ID token verification failed for a sign-in attempt.',
+        isDemo: false,
+      }).catch(() => undefined),
+    );
     res.status(401).json({ error: 'Invalid or expired authentication token.' });
   }
 }

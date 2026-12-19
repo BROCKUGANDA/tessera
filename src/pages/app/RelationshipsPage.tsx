@@ -181,7 +181,12 @@ export function RelationshipsPage({ mode }: { mode: 'relationships' | 'opportuni
   };
 
   const handleDeleteTouchpoint = async (noteId: string) => {
-    await apiJson(`/api/v1/relationships/notes/${noteId}`, { method: 'DELETE' }).catch(() => undefined);
+    try {
+      await apiJson(`/api/v1/relationships/notes/${noteId}`, { method: 'DELETE' });
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Unable to delete touchpoint.', 'danger');
+      return;
+    }
     setTouchpoints((prev) => prev.filter((n) => n.id !== noteId));
   };
 

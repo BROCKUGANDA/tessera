@@ -207,7 +207,12 @@ export function OrgWorkspacePage() {
   };
 
   const revokeInvite = async (id: string) => {
-    await apiJson(`/api/v1/org/invitations/${id}`, { method: 'DELETE' }).catch(() => undefined);
+    try {
+      await apiJson(`/api/v1/org/invitations/${id}`, { method: 'DELETE' });
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Unable to revoke invitation.', 'danger');
+      return;
+    }
     pushToast('Invitation revoked.', 'info');
     await load();
   };
@@ -265,7 +270,12 @@ export function OrgWorkspacePage() {
   };
 
   const deleteSuppression = async (id: string) => {
-    await apiJson(`/api/v1/org/suppressions/${id}`, { method: 'DELETE' }).catch(() => undefined);
+    try {
+      await apiJson(`/api/v1/org/suppressions/${id}`, { method: 'DELETE' });
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Unable to delete suppression rule.', 'danger');
+      return;
+    }
     setSuppressions((prev) => prev.filter((r) => r.id !== id));
     pushToast('Suppression rule removed.', 'info');
   };

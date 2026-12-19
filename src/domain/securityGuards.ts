@@ -1,27 +1,111 @@
 import crypto from 'node:crypto';
 
-const PRIVATE_IPV4_PATTERNS = [
-  /^127\./,
-  /^10\./,
-  /^0\./,
-  /^169\.254\./,
-  /^172\.(1[6-9]|2\d|3[0-1])\./,
-  /^192\.168\./,
-  /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./,
-];
+import net from 'node:net';
+import dns from 'node:dns';
 
 const BLOCKED_HOSTNAMES = new Set([
   'localhost',
   'localhost.localdomain',
   'metadata.google.internal',
   'metadata',
+  'instance-data',
   'ip6-localhost',
   'ip6-loopback',
 ]);
 
+function buildIpBlockList(): net.BlockList {
+  const bl = new net.BlockList();
+  const v4: Array<[string, number]> = [
+    ['0.0.0.0', 8],
+    ['10.0.0.0', 8],
+    ['100.64.0.0', 10],
+    ['127.0.0.0', 8],
+    ['169.254.0.0', 16],
+    ['172.16.0.0', 12],
+    ['192.0.0.0', 24],
+    ['192.0.2.0', 24],
+    ['192.168.0.0', 16],
+    ['198.18.0.0', 15],
+    ['198.51.100.0', 24],
+    ['203.0.113.0', 24],
+    ['224.0.0.0', 4],
+    ['240.0.0.0', 4],
+    ['255.255.255.255', 32],
+  ];
+  const v6: Array<[string, number]> = [
+    ['::', 128],
+    ['::1', 128],
+    ['64:ff9b::', 96],
+    ['100::', 64],
+    ['2001:db8::', 32],
+    ['fc00::', 7],
+    ['fe80::', 10],
+    ['ff00::', 8],
+  ];
+  for (const [ip, bits] of v4) bl.addSubnet(ip, bits, 'ipv4');
+  for (const [ip, bits] of v6) bl.addSubnet(ip, bits, 'ipv6');
+  return bl;
+}
+
+const IP_BLOCK_LIST = buildIpBlockList();
+
+function stripIpv6Brackets(host: string): string {
+  return host.replace(/^\[(.*)\]$/, '$1');
+}
+
+/** True when the IP literal (v4 or v6, brackets stripped, IPv4-mapped unwrapped) is blocked. */
+export function ipIsBlocked(ip: string): boolean {
+  let candidate = ip.trim().toLowerCase();
+  candidate = stripIpv6Brackets(candidate);
+  const family = net.isIP(candidate);
+  if (family === 4) {
+    try {
+      return IP_BLOCK_LIST.check(candidate, 'ipv4');
+    } catch {
+      return false;
+    }
+  }
+  if (family === 6) {
+    // Unwrap IPv4-mapped addresses written in dotted or hex-hextet form
+    // (WHATWG URL normalises e.g. [::ffff:127.0.0.1] to [::ffff:7f00:1]).
+    const mappedDotted = candidate.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
+    if (mappedDotted) return ipIsBlocked(mappedDotted[1]);
+    const hexMatch = candidate.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+    if (hexMatch) {
+      const h1 = parseInt(hexMatch[1], 16);
+      const h2 = parseInt(hexMatch[2], 16);
+      const dotted = `${(h1 >> 8) & 255}.${h1 & 255}.${(h2 >> 8) & 255}.${h2 & 255}`;
+      return ipIsBlocked(dotted);
+    }
+    const nat64 = candidate.match(/^64:ff9b::(\d+\.\d+\.\d+\.\d+)$/);
+    if (nat64) return ipIsBlocked(nat64[1]);
+    try {
+      return IP_BLOCK_LIST.check(candidate, 'ipv6');
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+function hostnameStringIsBlocked(host: string): { blocked: boolean; reason?: string } {
+  if (BLOCKED_HOSTNAMES.has(host) || host.endsWith('.local') || host.endsWith('.internal')) {
+    return { blocked: true, reason: 'Loopback and internal hostnames are blocked.' };
+  }
+  if (net.isIP(host) !== 0 && ipIsBlocked(host)) {
+    return { blocked: true, reason: 'Private, loopback, link-local, or reserved IP addresses are blocked.' };
+  }
+  return { blocked: false };
+}
+
+export interface OutboundUrlOptions {
+  allowInternalTestPath?: boolean;
+  allowDnsFailure?: boolean;
+}
+
 export function validateExternalUrl(
   rawUrl: string,
-  options: { allowInternalTestPath?: boolean } = {},
+  options: OutboundUrlOptions = {},
 ): { ok: boolean; reason?: string; parsed?: URL } {
   let parsed: URL;
   try {
@@ -38,20 +122,51 @@ export function validateExternalUrl(
     return { ok: false, reason: 'Only HTTPS endpoints are permitted for external agent communication.' };
   }
 
-  const host = parsed.hostname.toLowerCase();
-  if (BLOCKED_HOSTNAMES.has(host) || host.endsWith('.local') || host.endsWith('.internal')) {
-    return { ok: false, reason: 'Loopback and internal hostnames are blocked.' };
-  }
-
-  if (host === '::1' || host.startsWith('fc') || host.startsWith('fd') || host.startsWith('fe80')) {
-    return { ok: false, reason: 'Private or link-local IPv6 addresses are blocked.' };
-  }
-
-  if (PRIVATE_IPV4_PATTERNS.some((re) => re.test(host))) {
-    return { ok: false, reason: 'Private, loopback, or link-local IPv4 addresses are blocked.' };
+  const host = stripIpv6Brackets(parsed.hostname.toLowerCase());
+  const stringCheck = hostnameStringIsBlocked(host);
+  if (stringCheck.blocked) {
+    return { ok: false, reason: stringCheck.reason };
   }
 
   return { ok: true, parsed };
+}
+
+/**
+ * Full outbound safety check used immediately before a network call:
+ * hostname string rules plus DNS resolution of every A/AAAA record against
+ * the private/loopback/link-local blocklist. Fail closed when resolution fails.
+ */
+export async function assertSafeOutboundUrl(
+  rawUrl: string,
+  options: OutboundUrlOptions = {},
+): Promise<{ ok: boolean; reason?: string }> {
+  if (
+    options.allowInternalTestPath &&
+    rawUrl.startsWith('http://127.0.0.1:3000/api/a2a/remote-test-agent')
+  ) {
+    return { ok: true };
+  }
+  const check = validateExternalUrl(rawUrl, options);
+  if (!check.ok) return { ok: false, reason: check.reason };
+  const host = stripIpv6Brackets(check.parsed!.hostname.toLowerCase());
+  if (net.isIP(host) !== 0) {
+    return ipIsBlocked(host) ? { ok: false, reason: 'Private, loopback, link-local, or reserved IP addresses are blocked.' } : { ok: true };
+  }
+  try {
+    const records = await dns.promises.lookup(host, { all: true });
+    for (const rec of records) {
+      if (ipIsBlocked(rec.address)) {
+        return { ok: false, reason: `Destination resolves to a blocked address (${rec.address}).` };
+      }
+    }
+    return { ok: true };
+  } catch {
+    // Resolution failure: fail closed by default so an attacker-controlled
+    // name can never retry past the guard; callers may opt into letting the
+    // fetch attempt fail naturally.
+    if (options.allowDnsFailure) return { ok: true };
+    return { ok: false, reason: 'Destination could not be resolved safely.' };
+  }
 }
 
 export function signPayload(secret: string, timestamp: string, nonce: string, body: string): string {

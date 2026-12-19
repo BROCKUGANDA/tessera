@@ -1,8 +1,8 @@
 import crypto from 'node:crypto';
 import { Router, type Request, type Response } from 'express';
-import { and, desc, eq } from 'drizzle-orm';
+import { and, desc, eq, inArray } from 'drizzle-orm';
 import { z } from 'zod';
-import { db } from '../../db/index.ts';
+import { db, scopeRequestTenant, bypassScope } from '../../db/index.ts';
 import * as s from '../../db/schema.ts';
 import { seedComplianceControlsForOrg } from '../../db/seedExpansion.ts';
 import {
@@ -16,7 +16,9 @@ import {
   generatePrefixedToken,
   hashSecretToken,
   validateExternalUrl,
+  assertSafeOutboundUrl,
 } from '../../domain/securityGuards.ts';
+import { encryptWebhookSecret, decryptWebhookSecret } from '../services/webhookSecrets.ts';
 import { requireRole, type AuthedRequest } from '../middleware/auth.ts';
 import { appendAuditEvent } from '../services/audit.ts';
 
@@ -93,7 +95,8 @@ export function createScimRouter(): Router {
     } catch {
       return { ok: false, reason: 'Malformed JWT segments.' };
     }
-    if (payload.exp && payload.exp * 1000 < Date.now()) return { ok: false, reason: 'Token expired.' };
+    if (typeof payload.exp !== 'number' || payload.exp <= 0) return { ok: false, reason: 'Token missing expiry.' };
+    if (payload.exp * 1000 < Date.now()) return { ok: false, reason: 'Token expired.' };
     const signingInput = Buffer.from(`${parts[0]}.${parts[1]}`);
     const signature = Buffer.from(parts[2], 'base64url');
     const alg = header.alg || '';
@@ -137,6 +140,7 @@ export function createScimRouter(): Router {
         res.status(500).json({ schemas: ['urn:ietf:params:scim:api:messages:2.0:Error'], detail: 'SCIM_JWT_TENANT_ID not configured.', status: '500' });
         return null;
       }
+      await scopeRequestTenant(tenantId);
       const [tok] = await db.select().from(s.scimTokens).where(and(eq(s.scimTokens.organizationId, tenantId), eq(s.scimTokens.revoked, false))).limit(1);
       if (!tok) {
         res.status(401).json({ schemas: ['urn:ietf:params:scim:api:messages:2.0:Error'], detail: 'No active SCIM provisioning token for the configured tenant.', status: '401' });
@@ -147,14 +151,20 @@ export function createScimRouter(): Router {
     }
 
     const hash = hashSecretToken(raw);
-    const [tok] = await db
-      .select()
-      .from(s.scimTokens)
-      .where(and(eq(s.scimTokens.tokenHash, hash), eq(s.scimTokens.revoked, false)));
+    // The token row's organization is unknown until the hash lookup returns, so the
+    // lookup runs bypass-scoped; its org scopes every following query.
+    const tokRows = await bypassScope(() =>
+      db
+        .select()
+        .from(s.scimTokens)
+        .where(and(eq(s.scimTokens.tokenHash, hash), eq(s.scimTokens.revoked, false))),
+    );
+    const [tok] = tokRows;
     if (!tok) {
       res.status(401).json({ schemas: ['urn:ietf:params:scim:api:messages:2.0:Error'], detail: 'Invalid or revoked SCIM token.', status: '401' });
       return null;
     }
+    await scopeRequestTenant(tok.organizationId);
     await db.update(s.scimTokens).set({ lastUsedAt: new Date() }).where(eq(s.scimTokens.id, tok.id));
     return tok;
   }
@@ -167,9 +177,14 @@ export function createScimRouter(): Router {
         .select()
         .from(s.organizationMembers)
         .where(eq(s.organizationMembers.organizationId, tok.organizationId));
-      const allUsers = await db
-        .select({ id: s.users.id, email: s.users.email, displayName: s.users.displayName, status: s.users.status })
-        .from(s.users);
+      const memberUserIds = members.map((m) => m.userId);
+      const allUsers =
+        memberUserIds.length > 0
+          ? await db
+              .select({ id: s.users.id, email: s.users.email, displayName: s.users.displayName, status: s.users.status })
+              .from(s.users)
+              .where(inArray(s.users.id, memberUserIds))
+          : [];
       const uMap = new Map(allUsers.map((u) => [u.id, u]));
       const resources = members.map((m) => {
         const u = uMap.get(m.userId);
@@ -401,6 +416,42 @@ export function createEnterpriseRouter(): Router {
       res.json({ invitation: updated });
     } catch {
       res.status(500).json({ error: 'Unable to revoke invitation.' });
+    }
+  });
+
+  router.get('/org/members', requireRole('org_admin', 'platform_admin'), async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      const memberRows = await db
+        .select()
+        .from(s.organizationMembers)
+        .where(eq(s.organizationMembers.organizationId, actor.organizationId));
+      const memberUserIds = memberRows.map((m) => m.userId);
+      const teamRows = await db.select().from(s.teams).where(eq(s.teams.organizationId, actor.organizationId));
+      const tMap = new Map(teamRows.map((t) => [t.id, t.name]));
+      const userRows =
+        memberUserIds.length > 0
+          ? await db
+              .select({ id: s.users.id, email: s.users.email, displayName: s.users.displayName })
+              .from(s.users)
+              .where(inArray(s.users.id, memberUserIds))
+          : [];
+      const uMap = new Map(userRows.map((u) => [u.id, u]));
+      res.json({
+        members: memberRows.map((m) => ({
+          id: m.id,
+          userId: m.userId,
+          roleKey: m.roleKey,
+          status: m.status,
+          teamId: m.teamId ?? null,
+          teamName: (m.teamId && tMap.get(m.teamId)) || 'Unassigned',
+          email: uMap.get(m.userId)?.email || 'invited@example.com',
+          displayName: uMap.get(m.userId)?.displayName || 'Invited member',
+          department: m.department,
+        })),
+      });
+    } catch {
+      res.status(500).json({ error: 'Unable to load members.' });
     }
   });
 
@@ -1046,7 +1097,7 @@ export function createEnterpriseRouter(): Router {
           url: parsed.data.url,
           description: parsed.data.description,
           events: parsed.data.events,
-          signingSecret: sec.raw,
+          signingSecret: encryptWebhookSecret(sec.raw),
           secretPrefix: sec.prefix,
           active: true,
           isDemo: actor.isSandbox,
@@ -1096,7 +1147,7 @@ export function createEnterpriseRouter(): Router {
       const sec = generatePrefixedToken('whsec_');
       const [updated] = await db
         .update(s.webhookEndpoints)
-        .set({ signingSecret: sec.raw, secretPrefix: sec.prefix })
+        .set({ signingSecret: encryptWebhookSecret(sec.raw), secretPrefix: sec.prefix })
         .where(and(eq(s.webhookEndpoints.id, String(req.params.id)), eq(s.webhookEndpoints.organizationId, req.actor!.organizationId)))
         .returning({ id: s.webhookEndpoints.id, secretPrefix: s.webhookEndpoints.secretPrefix });
       if (!updated) {
@@ -1126,7 +1177,8 @@ export function createEnterpriseRouter(): Router {
         organizationId: actor.organizationId,
         data: { message: 'Signed test ping from Tessera.' },
       });
-      const sig = crypto.createHmac('sha256', ep.signingSecret).update(payload).digest('hex');
+      const secret = decryptWebhookSecret(ep.signingSecret);
+      const sig = crypto.createHmac('sha256', secret).update(payload).digest('hex');
 
       if (actor.isSandbox) {
         const [delivery] = await db
@@ -1153,6 +1205,11 @@ export function createEnterpriseRouter(): Router {
         res.status(400).json({ error: check.reason });
         return;
       }
+      const safeCheck = await assertSafeOutboundUrl(ep.url, { allowDnsFailure: true });
+      if (!safeCheck.ok) {
+        res.status(400).json({ error: safeCheck.reason });
+        return;
+      }
       const started = Date.now();
       let statusCode = 0;
       let success = false;
@@ -1162,6 +1219,7 @@ export function createEnterpriseRouter(): Router {
       try {
         const resp = await fetch(ep.url, {
           method: 'POST',
+          redirect: 'manual',
           headers: {
             'Content-Type': 'application/json',
             'X-Tessera-Signature': `sha256=${sig}`,

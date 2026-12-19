@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { db } from '../../db/index.ts';
 import * as s from '../../db/schema.ts';
 import { BILLING_PLANS, type PlanKey } from '../../domain/billingAndTools.ts';
@@ -304,10 +304,19 @@ export async function activateSubscriptionFromTransaction(
     .returning();
 
   if (tx.promoCode && !tx.isDemo) {
-    await db
+    // Atomic cap guard: only increment while redemptions remain under the cap,
+    // so concurrent settlements cannot over-redeem past maxRedemptions.
+    const [capped] = await db
       .update(s.promoCodes)
       .set({ redemptionCount: sql`${s.promoCodes.redemptionCount} + 1` })
-      .where(eq(s.promoCodes.code, tx.promoCode.toUpperCase()));
+      .where(
+        and(
+          eq(s.promoCodes.code, tx.promoCode.toUpperCase()),
+          sql`${s.promoCodes.maxRedemptions} <= 0 OR ${s.promoCodes.redemptionCount} < ${s.promoCodes.maxRedemptions}`,
+        ),
+      )
+      .returning({ id: s.promoCodes.id });
+    void capped;
   }
 
   await appendAuditEvent({

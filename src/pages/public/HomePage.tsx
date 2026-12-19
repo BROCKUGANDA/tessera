@@ -119,7 +119,7 @@ export function HomePage() {
               By AI Azimara · Mutual-Consent Relationship Intelligence
             </p>
             <h1 className="font-display text-4xl font-normal leading-[1.07] tracking-[-0.02em] text-salon-ivory sm:text-6xl lg:text-[64px]">
-              The quiet architecture of mutual introductions.
+              The most valuable relationship is often the one you have not discovered yet.
             </h1>
             <p className="max-w-xl text-base leading-relaxed text-salon-blush sm:text-lg">
               Tessera lets supervised personal agents evaluate private alignment first—bringing two

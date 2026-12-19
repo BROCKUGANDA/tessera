@@ -9,7 +9,7 @@ Tessera runs as a single, cleanly partitioned TypeScript modular monolith design
 - **Persistence Layer (`src/db/`)**: Cloud SQL for PostgreSQL accessed lazily via Drizzle ORM and `pg.Pool` Object Method (`SQL_HOST`, `SQL_USER`, `SQL_PASSWORD`, `SQL_DB_NAME`). No startup probes or reconnect loops.
 
 ## 2. Multi-Tenancy & Isolation
-- Every tenant-owned table includes an explicit `organization_id` (or `user_id` for personal private data) foreign key and index.
+- Every tenant-root table includes an explicit `organization_id` (or `user_id` for personal private data) foreign key and index; child tables reach their tenant through the parent FK chain (org-resolvable server-side, never trusted from client input), and every query filters by the server-resolved tenant.
 - Tenant context is always resolved **server-side** from the verified bearer token and `organization_members` / `sessions` lookup—never trusted from client headers or body alone.
 - Sandbox preview sessions are hard-pinned to `organization_id = 'org_demo_meridian'` (`is_demo = true`) and cannot query or mutate non-demo tenants.
 

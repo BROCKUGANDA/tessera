@@ -914,7 +914,12 @@ export function TasksPage() {
   };
 
   const deleteView = async (id: string) => {
-    await apiJson(`/api/v1/saved-views/${id}`, { method: 'DELETE' }).catch(() => undefined);
+    try {
+      await apiJson(`/api/v1/saved-views/${id}`, { method: 'DELETE' });
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Unable to delete view.', 'danger');
+      return;
+    }
     setViews((prev) => prev.filter((v) => v.id !== id));
   };
 
@@ -1424,7 +1429,12 @@ export function ReferralsPage() {
   };
 
   const handleDeleteEndorsement = async (id: string) => {
-    await apiJson(`/api/v1/endorsements/${id}`, { method: 'DELETE' }).catch(() => undefined);
+    try {
+      await apiJson(`/api/v1/endorsements/${id}`, { method: 'DELETE' });
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Unable to delete endorsement.', 'danger');
+      return;
+    }
     setEndorsements((prev) => prev.filter((e) => e.id !== id));
     pushToast('Endorsement removed.', 'info');
   };

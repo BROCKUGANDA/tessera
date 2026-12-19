@@ -1,10 +1,11 @@
 import crypto from 'node:crypto';
 import { Router } from 'express';
-import { and, desc, eq } from 'drizzle-orm';
+import { and, count, desc, eq, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
-import { db } from '../../db/index.ts';
+import { db, pool } from '../../db/index.ts';
 import * as s from '../../db/schema.ts';
 import { requireRole, type AuthedRequest } from '../middleware/auth.ts';
+import { requestCounters } from '../middleware/metrics.ts';
 import { appendAuditEvent, verifyOrgAuditChain } from '../services/audit.ts';
 import { isAiConfigured } from '../services/ai.ts';
 import {
@@ -24,11 +25,20 @@ export function createAdminRouter(): Router {
     try {
       const actor = req.actor!;
       const [org] = await db.select().from(s.organizations).where(eq(s.organizations.id, actor.organizationId));
-      const [teamRows, memberRows, userRows, subRows, usageRows, invoiceRows, caseRows, secRows] =
+      const memberRows = await db
+        .select()
+        .from(s.organizationMembers)
+        .where(eq(s.organizationMembers.organizationId, actor.organizationId));
+      const memberUserIds = memberRows.map((m) => m.userId);
+      const [teamRows, userRows, subRows, usageRows, invoiceRows, caseRows, secRows] =
         await Promise.all([
           db.select().from(s.teams).where(eq(s.teams.organizationId, actor.organizationId)),
-          db.select().from(s.organizationMembers).where(eq(s.organizationMembers.organizationId, actor.organizationId)),
-          db.select({ id: s.users.id, email: s.users.email, displayName: s.users.displayName }).from(s.users),
+          memberUserIds.length > 0
+            ? db
+                .select({ id: s.users.id, email: s.users.email, displayName: s.users.displayName })
+                .from(s.users)
+                .where(inArray(s.users.id, memberUserIds))
+            : Promise.resolve([]),
           db.select().from(s.subscriptions).where(eq(s.subscriptions.organizationId, actor.organizationId)),
           db.select().from(s.usageRecords).where(eq(s.usageRecords.organizationId, actor.organizationId)),
           db.select().from(s.invoices).where(eq(s.invoices.organizationId, actor.organizationId)).orderBy(desc(s.invoices.issuedAt)),
@@ -454,6 +464,103 @@ export function createAdminRouter(): Router {
       res.json({ flag: updated });
     } catch {
       res.status(500).json({ error: 'Unable to toggle feature flag.' });
+    }
+  });
+
+  // ============================================================================
+  // OPERATIONAL METRICS (/platform/metrics) — Prometheus text exposition
+  // Aggregates and counters only: no tenant rows, emails, summaries, or secrets.
+  // ============================================================================
+  router.get('/platform/metrics', requireRole('platform_admin'), async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      const sandbox = Boolean(actor.isSandbox);
+      const esc = (v: string): string =>
+        v.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '\\n');
+      const lines: string[] = [];
+      const family = (name: string, type: string, help: string, samples: string[]): void => {
+        lines.push(`# HELP ${name} ${esc(help)}`);
+        lines.push(`# TYPE ${name} ${type}`);
+        for (const sample of samples) lines.push(sample);
+      };
+
+      family('tessera_process_uptime_seconds', 'gauge', 'Process uptime in seconds.', [
+        `tessera_process_uptime_seconds ${Math.floor(process.uptime())}`,
+      ]);
+
+      const counters = requestCounters();
+      family(
+        'tessera_http_requests_total',
+        'counter',
+        'Total HTTP requests served since process start, by route pattern and method.',
+        counters.map(
+          (c) =>
+            `tessera_http_requests_total{route="${esc(c.route)}",method="${esc(c.method)}"} ${c.count}`,
+        ),
+      );
+
+      const total = pool.totalCount;
+      const idle = pool.idleCount;
+      const waiting = pool.waitingCount;
+      const active = Math.max(0, total - idle);
+      family('tessera_db_pool_clients', 'gauge', 'PostgreSQL connection pool client counts by state.', [
+        `tessera_db_pool_clients{state="total"} ${total}`,
+        `tessera_db_pool_clients{state="active"} ${active}`,
+        `tessera_db_pool_clients{state="idle"} ${idle}`,
+        `tessera_db_pool_clients{state="waiting"} ${waiting}`,
+      ]);
+
+      const AGENT_TASK_STATUSES = ['queued', 'running', 'completed', 'failed', 'cancelled', 'denied'];
+      try {
+        const taskRows = await db
+          .select({ status: s.agentTasks.status, count: count() })
+          .from(s.agentTasks)
+          .where(sandbox ? eq(s.agentTasks.isDemo, true) : sql`TRUE`)
+          .groupBy(s.agentTasks.status);
+        const byStatus = new Map(taskRows.map((r) => [r.status, Number(r.count)]));
+        family(
+          'tessera_agent_tasks_current',
+          'gauge',
+          'Current agent task count by status (platform-wide read-only aggregate).',
+          AGENT_TASK_STATUSES.map(
+            (st) => `tessera_agent_tasks_current{status="${st}"} ${byStatus.get(st) ?? 0}`,
+          ),
+        );
+      } catch (err) {
+        console.error('platform metrics agent tasks query failed:', err instanceof Error ? err.message : err);
+      }
+
+      const SEVERITIES = ['low', 'medium', 'high', 'critical'];
+      try {
+        const secRows = await db
+          .select({ severity: s.securityEvents.severity, count: count() })
+          .from(s.securityEvents)
+          .where(
+            and(
+              sql`${s.securityEvents.createdAt} >= now() - interval '1 hour'`,
+              sandbox ? eq(s.securityEvents.isDemo, true) : sql`TRUE`,
+            ),
+          )
+          .groupBy(s.securityEvents.severity);
+        const bySeverity = new Map(secRows.map((r) => [r.severity, Number(r.count)]));
+        family(
+          'tessera_security_events_last_hour',
+          'gauge',
+          'Security events created in the last hour, by severity.',
+          SEVERITIES.map(
+            (sev) => `tessera_security_events_last_hour{severity="${sev}"} ${bySeverity.get(sev) ?? 0}`,
+          ),
+        );
+      } catch (err) {
+        console.error('platform metrics security events query failed:', err instanceof Error ? err.message : err);
+      }
+
+      res.set('Content-Type', 'text/plain; version=0.0.4; charset=utf-8');
+      res.set('Cache-Control', 'no-store');
+      res.status(200).send(`${lines.join('\n')}\n`);
+    } catch (err) {
+      console.error('platform metrics failed:', err instanceof Error ? err.message : err);
+      res.status(500).json({ error: 'Unable to render platform metrics.' });
     }
   });
 

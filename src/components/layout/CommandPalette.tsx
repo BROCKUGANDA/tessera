@@ -257,6 +257,7 @@ export function CommandPalette({
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder="Jump to a room, search intentions, people, templates…"
+                aria-label="Workspace command palette search"
                 className="w-full bg-transparent text-sm text-ink placeholder:text-ink-muted focus:outline-none"
               />
               <kbd className="rounded-[3px] border border-line bg-surface-muted px-1.5 py-0.5 font-mono text-[10px] text-ink-muted">
@@ -323,7 +324,7 @@ export function CommandPalette({
                     <button
                       key={item.id}
                       type="button"
-                      onClick={() => jump('/app/network')}
+                      onClick={() => jump(item.id ? `/app/network/${encodeURIComponent(item.id)}` : '/app/network')}
                       className="flex w-full items-center justify-between gap-3 rounded-[4px] px-2.5 py-2 text-left text-xs hover:bg-surface-muted cursor-pointer"
                     >
                       <span className="truncate text-ink">
@@ -349,7 +350,7 @@ export function CommandPalette({
                     <button
                       key={item.id}
                       type="button"
-                      onClick={() => jump('/app/opportunities')}
+                      onClick={() => jump(item.id ? `/app/opportunities/${encodeURIComponent(item.id)}` : '/app/opportunities')}
                       className="flex w-full items-center justify-between gap-3 rounded-[4px] px-2.5 py-2 text-left text-xs hover:bg-surface-muted cursor-pointer"
                     >
                       <span className="truncate text-ink">{item.title}</span>

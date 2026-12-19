@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import { Router, type Request, type Response } from 'express';
 import { and, desc, eq } from 'drizzle-orm';
 import { z } from 'zod';
-import { db } from '../../db/index.ts';
+import { db, bypassScope } from '../../db/index.ts';
 import * as s from '../../db/schema.ts';
 import { ensurePromoCodes } from '../../db/seedExpansion.ts';
 import {
@@ -92,19 +92,22 @@ export function createPaystackWebhookHandler() {
     const reference = String(parsed.data?.['reference'] || '');
 
     if (!valid) {
-      await db.insert(s.webhookEvents).values({
-        id: `wev_${crypto.randomBytes(6).toString('hex')}`,
-        organizationId: null,
-        providerKey: 'paystack',
-        eventType,
-        signatureVerified: false,
-        status: 'rejected',
-        payloadSummary: `Rejected invalid signature for event ${eventType}.`,
-      }).catch(() => {});
+      await bypassScope(() =>
+        db.insert(s.webhookEvents).values({
+          id: `wev_${crypto.randomBytes(6).toString('hex')}`,
+          organizationId: null,
+          providerKey: 'paystack',
+          eventType,
+          signatureVerified: false,
+          status: 'rejected',
+          payloadSummary: `Rejected invalid signature for event ${eventType}.`,
+        }).catch(() => {}),
+      );
       res.status(401).json({ error: 'Invalid webhook signature.' });
       return;
     }
 
+    await bypassScope(async () => {
     try {
       let orgId: string | null = null;
       if (reference) {
@@ -118,7 +121,18 @@ export function createPaystackWebhookHandler() {
             const paidAmount = Number(parsed.data?.['amount'] || 0);
             const auth = (parsed.data?.['authorization'] || {}) as Record<string, string>;
             const customer = (parsed.data?.['customer'] || {}) as Record<string, string>;
-            if (paidAmount >= tx.amountMinor) {
+            const eventCurrency = String(parsed.data?.['currency'] || tx.currency || '');
+            if (eventCurrency !== tx.currency) {
+              await db.insert(s.webhookEvents).values({
+                id: `wev_${crypto.randomBytes(6).toString('hex')}`,
+                organizationId: tx.organizationId,
+                providerKey: 'paystack',
+                eventType,
+                signatureVerified: true,
+                status: 'rejected',
+                payloadSummary: `Rejected charge.success with currency mismatch (${eventCurrency} vs ${tx.currency}).`,
+              }).catch(() => {});
+            } else if (paidAmount >= tx.amountMinor) {
               await activateSubscriptionFromTransaction(tx.id, {
                 actorLabel: 'Paystack Webhook',
                 channel: String(parsed.data?.['channel'] || tx.channel),
@@ -158,6 +172,7 @@ export function createPaystackWebhookHandler() {
       console.error('Paystack webhook processing error:', err instanceof Error ? err.message : err);
       res.status(500).json({ error: 'Webhook processing error.' });
     }
+    });
   };
 }
 

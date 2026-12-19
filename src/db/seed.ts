@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { db } from './index.ts';
 import * as s from './schema.ts';
 import { computeAuditEventHash } from '../domain/securityGuards.ts';
@@ -69,6 +69,7 @@ export async function seedDemoWorkspace(forceReset = false): Promise<void> {
 
   if (existing.length > 0 && !forceReset) {
     await ensureExpansionDemoSeed(DEMO_ORG_ID, DEMO_USER_ID);
+    await markDemoTenantRows();
     return;
   }
 
@@ -81,6 +82,7 @@ export async function seedDemoWorkspace(forceReset = false): Promise<void> {
     await db.delete(s.users).where(eq(s.users.id, DEMO_USER_ID));
     await db.delete(s.users).where(eq(s.users.id, DEMO_COLLEAGUE_ID));
     await db.delete(s.users).where(eq(s.users.id, DEMO_HELIOS_USER_ID));
+    await deleteDemoUserRows();
   }
 
   // 1. Organizations (primary demo tenant + secondary isolated tenant)
@@ -446,6 +448,14 @@ export async function seedDemoWorkspace(forceReset = false): Promise<void> {
       evidenceType: r.discoveryMethod,
       summary: `Established via ${r.source} (${r.verificationStatus.replace('_', ' ')}).`,
       sourceSystem: r.source,
+      source: r.source,
+      sourceRecordId: (r as { sourceRecordId?: string }).sourceRecordId ?? '',
+      discoveryMethod: r.discoveryMethod,
+      verificationStatus: r.verificationStatus,
+      userAuthorized: true,
+      visibilityScope: r.visibilityScope ?? 'approved_network',
+      confidence: r.confidence ?? 0.5,
+      lastConfirmedAt: daysAgo(5),
       observedAt: daysAgo(5),
     }).onConflictDoNothing();
   }
@@ -991,6 +1001,39 @@ export async function seedDemoWorkspace(forceReset = false): Promise<void> {
   ]).onConflictDoNothing();
 
   await ensureExpansionDemoSeed(DEMO_ORG_ID, DEMO_USER_ID);
+  await markDemoTenantRows();
+}
+
+async function deleteDemoUserRows(): Promise<void> {
+  try {
+    const cols = await db.execute(
+      sql`SELECT table_name FROM information_schema.columns WHERE table_schema = 'public' AND column_name = 'user_id' AND column_name <> 'organization_id' AND table_name IN (SELECT table_name FROM information_schema.columns WHERE column_name = 'is_demo')`,
+    );
+    const tables = (cols.rows ?? []) as Array<{ table_name: string }>;
+    for (const row of tables) {
+      await db.execute(
+        sql.raw(`DELETE FROM ${row.table_name} WHERE user_id IN ('${DEMO_USER_ID}', '${DEMO_COLLEAGUE_ID}', '${DEMO_HELIOS_USER_ID}')`),
+      ).catch(() => undefined);
+    }
+  } catch {
+    // best-effort
+  }
+}
+
+async function markDemoTenantRows(): Promise<void> {
+  try {
+    const cols = await db.execute(
+      sql`SELECT table_name FROM information_schema.columns WHERE table_schema = 'public' AND column_name = 'organization_id' AND table_name IN (SELECT table_name FROM information_schema.columns WHERE column_name = 'is_demo')`,
+    );
+    const tables = (cols.rows ?? []) as Array<{ table_name: string }>;
+    for (const row of tables) {
+      await db.execute(
+        sql.raw(`UPDATE ${row.table_name} SET is_demo = true WHERE organization_id IN ('${DEMO_ORG_ID}', '${DEMO_ORG_SECONDARY_ID}') AND is_demo = false`),
+      ).catch(() => undefined);
+    }
+  } catch {
+    // Marking demo rows is best-effort; seeding itself must not fail on it.
+  }
 }
 
 export async function provisionRealUserWorkspace(

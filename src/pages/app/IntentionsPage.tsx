@@ -527,7 +527,15 @@ export function IntentionsPage() {
           )}
 
           <div className="flex justify-end gap-2 border-t border-line pt-4">
-            <Button variant="ghost" onClick={() => setBuilderOpen(false)}>Cancel</Button>
+            <Button
+              variant="ghost"
+              onClick={() => {
+                setBuilderOpen(false);
+                if (pathname.endsWith('/new')) navigate('/app/intentions', { replace: true });
+              }}
+            >
+              Cancel
+            </Button>
             <Button type="submit" variant="primary" loading={savingIntent} disabled={!validation.valid}>
               Save standing intention
             </Button>

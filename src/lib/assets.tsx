@@ -1,9 +1,13 @@
 import { useState } from 'react';
 import clsx from 'clsx';
 
-import { ASSETS } from './assets';
-
-export { ASSETS };
+export const ASSETS = {
+  heroSalon: '/src/assets/images/hero_private_salon_1797639366803.jpg',
+  twoDoors: '/src/assets/images/editorial_two_doors_1797639367329.jpg',
+  brassToken: '/src/assets/images/editorial_brass_token_1797639368373.jpg',
+  atriumLight: '/src/assets/images/editorial_atrium_light_1797639369133.jpg',
+  referenceEssay: '/assets/aistudio/162978_c31f80ab.jpg',
+} as const;
 
 interface EditorialImageProps {
   src: string;

@@ -436,6 +436,8 @@ export function createDiscoveryRouter(): Router {
       const actor = req.actor!;
       const mode = String(req.query.mode || 'individual'); // individual | organizational | team | opportunity | intro_path | development
       const q = String(req.query.q || '').trim().toLowerCase();
+      const depthRaw = Number(req.query.depth);
+      const depth = Number.isFinite(depthRaw) ? Math.min(6, Math.max(1, Math.floor(depthRaw))) : 3;
 
       const [ppl, cos, rels] = await Promise.all([
         db.select().from(s.people).where(eq(s.people.organizationId, actor.organizationId)),
@@ -483,9 +485,9 @@ export function createDiscoveryRouter(): Router {
       const nodes = visiblePeople
         .filter((p) => {
           if (mode === 'team') return p.companyId === selfNode?.companyId;
-          if (mode === 'individual') return (dist.get(p.id) ?? 9) <= 2;
+          if (mode === 'individual') return (dist.get(p.id) ?? 9) <= Math.min(2, depth);
           if (mode === 'opportunity') return p.isFederated || p.nodeKind !== 'person' || p.id === selfId;
-          if (mode === 'intro_path') return (dist.get(p.id) ?? 9) <= 3;
+          if (mode === 'intro_path') return (dist.get(p.id) ?? 9) <= Math.min(3, depth);
           return true;
         })
         .filter((p) => {

@@ -1,11 +1,11 @@
 import 'dotenv/config';
 import crypto from 'node:crypto';
 import path from 'node:path';
-import express from 'express';
+import express, { type NextFunction, type Response } from 'express';
 import { eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { createServer as createViteServer } from 'vite';
-import { db } from './src/db/index.ts';
+import { db, bypassScope } from './src/db/index.ts';
 import * as s from './src/db/schema.ts';
 import { seedDemoWorkspace } from './src/db/seed.ts';
 import { hashSecretToken } from './src/domain/securityGuards.ts';
@@ -16,7 +16,9 @@ import {
   mintSandboxToken,
   type AuthedRequest,
 } from './src/server/middleware/auth.ts';
+import { tenantScope, applyTenant } from './src/db/tenant.ts';
 import { securityHeaders, rateLimit } from './src/server/middleware/rateLimit.ts';
+import { requestMetrics } from './src/server/middleware/metrics.ts';
 import { createCoreRouter } from './src/server/routes/core.ts';
 import { createDiscoveryRouter } from './src/server/routes/discovery.ts';
 import { createIntroductionsRouter } from './src/server/routes/introductions.ts';
@@ -27,18 +29,45 @@ import { createEnterpriseRouter, createScimRouter } from './src/server/routes/en
 import { createWorkspaceRouter } from './src/server/routes/workspace.ts';
 import { createExtensionsRouter } from './src/server/routes/extensions.ts';
 import { createCollaborationRouter } from './src/server/routes/collaboration.ts';
+import { createMfaRouter } from './src/server/routes/mfa.ts';
+import { createPasskeysRouter } from './src/server/routes/passkeys.ts';
+import { mfaEncryptionConfigured } from './src/server/services/mfaSecrets.ts';
 import { createWorkosSsoRouter } from './src/server/routes/workosSso.ts';
 import { createRemoteTestAgentRouter } from './src/server/services/a2aGateway.ts';
 import { buildOpenApiSpec } from './src/server/services/openapi.ts';
 import { isAiConfigured } from './src/server/services/ai.ts';
 import { getPaystackMode, isPaystackConfigured } from './src/server/services/paystack.ts';
+import { webhookEncryptionConfigured } from './src/server/services/webhookSecrets.ts';
+import { startRetryConsumer } from './src/server/services/agentTaskRetry.ts';
 import type { RoleKey } from './src/domain/policyEngine.ts';
 
 const PORT = Number(process.env['PORT'] || 3000);
+
+// requireAuth + per-request tenant GUC: after auth resolves the actor, re-apply the
+// actor's organization as app.tenant_id (platform_admin actors get the explicit
+// platform_admin role) before any route handler runs.
+const requireAuthScoped = (req: AuthedRequest, res: Response, next: NextFunction): void => {
+  if ((req as { actor?: unknown }).actor) {
+    // Auth already ran for this request (earlier mount); do not re-run it (double
+    // sandbox bootstrap / tenant re-scoping across stacked /api/v1 mounts).
+    next();
+    return;
+  }
+  requireAuth(req, res, () => {
+    applyTenant(req, res, next);
+  });
+};
 const IS_PROD = process.env['NODE_ENV'] === 'production';
 
 async function start() {
+  if (!webhookEncryptionConfigured()) {
+    console.warn('WEBHOOK_SECRET_ENCRYPTION_KEY is not set: webhook signing secrets are stored raw at rest.');
+  }
+  if (!mfaEncryptionConfigured()) {
+    console.warn('MFA_SECRET_ENCRYPTION_KEY is not set: TOTP enroll/verify fail closed (503 configured:false).');
+  }
   const app = express();
+  app.disable('x-powered-by');
   app.set('trust proxy', 1);
   // CORS: only the configured origins may call the API cross-origin.
   const allowedOrigins = (process.env['CORS_ORIGIN'] || 'http://localhost:3000')
@@ -63,6 +92,10 @@ async function start() {
   });
   app.use(securityHeaders);
   app.use(correlationMiddleware);
+  // Ephemeral in-memory HTTP request counter by route pattern (Prometheus counter source).
+  app.use(requestMetrics());
+  // Per-request tenant-scoped DB client wrapper (checked-out pg.Client per request).
+  app.use(tenantScope());
   // Paystack webhook requires exact raw JSON bytes for HMAC-SHA512 verification
   app.post(
     '/api/webhooks/paystack',
@@ -88,14 +121,16 @@ async function start() {
         }
         const event = JSON.parse(raw) as { event?: string; data?: { id?: string } };
         const id = `wh_${crypto.randomBytes(8).toString('hex')}`;
-        await db.insert(s.webhookEvents).values({
-          id,
-          providerKey: 'workos',
-          eventType: event.event || 'unknown',
-          payloadSummary: raw.slice(0, 2000),
-          signatureVerified: true,
-          status: 'received',
-        });
+        await bypassScope(() =>
+          db.insert(s.webhookEvents).values({
+            id,
+            providerKey: 'workos',
+            eventType: event.event || 'unknown',
+            payloadSummary: raw.slice(0, 2000),
+            signatureVerified: true,
+            status: 'received',
+          }),
+        );
         res.json({ ok: true, id });
       } catch (err) {
         console.error('WorkOS webhook failed:', err instanceof Error ? err.message : err);
@@ -235,7 +270,9 @@ async function start() {
         return;
       }
       const id = `creq_${crypto.randomBytes(6).toString('hex')}`;
-      await db.insert(s.complianceRequests).values({ id, organizationId: null, ...parsed.data, status: 'received', isDemo: false });
+      await bypassScope(() =>
+        db.insert(s.complianceRequests).values({ id, organizationId: null, ...parsed.data, status: 'received', isDemo: false }),
+      );
       res.status(201).json({ ok: true, id, message: 'Request logged. The AI Azimara security team will respond via email.' });
     } catch {
       res.status(500).json({ error: 'Unable to submit compliance request.' });
@@ -278,7 +315,7 @@ async function start() {
     }
   });
 
-  app.post('/api/sandbox/role', requireAuth, async (req: AuthedRequest, res) => {
+  app.post('/api/sandbox/role', requireAuthScoped, async (req: AuthedRequest, res) => {
     if (!req.actor?.isSandbox) {
       res.status(403).json({ error: 'Persona switching is available only inside the demonstration sandbox.' });
       return;
@@ -289,7 +326,7 @@ async function start() {
     res.json({ token: mintSandboxToken(persona), persona });
   });
 
-  app.post('/api/sandbox/reset', requireAuth, async (req: AuthedRequest, res) => {
+  app.post('/api/sandbox/reset', requireAuthScoped, async (req: AuthedRequest, res) => {
     if (!req.actor?.isSandbox) {
       res.status(403).json({ error: 'Reset is restricted to the demonstration sandbox.' });
       return;
@@ -311,22 +348,25 @@ async function start() {
 
   // Public SSO endpoints (WorkOS) must be registered before requireAuth.
   app.use('/api/v1', createWorkosSsoRouter());
+  // Passkey registration is authenticated inside the router; passkey sign-in is public pre-auth.
+  app.use('/api/v1', createPasskeysRouter());
 
   // Protected versioned API
   const apiLimiter = rateLimit({ capacity: 240, refillPerSecond: 8 });
   // Defense-in-depth: block non-admin users from admin/platform route prefixes
-  app.use('/api/v1/org', requireAuth, requireRole('org_admin', 'platform_admin'));
-  app.use('/api/v1/platform', requireAuth, requireRole('platform_admin'));
-  app.use('/api/v1', apiLimiter, requireAuth, createCoreRouter());
-  app.use('/api/v1', apiLimiter, requireAuth, createDiscoveryRouter());
-  app.use('/api/v1', apiLimiter, requireAuth, createIntroductionsRouter());
-  app.use('/api/v1', apiLimiter, requireAuth, createAgentsRouter());
-  app.use('/api/v1', apiLimiter, requireAuth, createAdminRouter());
-  app.use('/api/v1', apiLimiter, requireAuth, createBillingRouter());
-  app.use('/api/v1', apiLimiter, requireAuth, createEnterpriseRouter());
-  app.use('/api/v1', apiLimiter, requireAuth, createWorkspaceRouter());
-  app.use('/api/v1', apiLimiter, requireAuth, createExtensionsRouter());
-  app.use('/api/v1', apiLimiter, requireAuth, createCollaborationRouter());
+  app.use('/api/v1/org', requireAuthScoped, requireRole('org_admin', 'platform_admin'));
+  app.use('/api/v1/platform', requireAuthScoped, requireRole('platform_admin'));
+  app.use('/api/v1', apiLimiter, requireAuthScoped, createCoreRouter());
+  app.use('/api/v1', apiLimiter, requireAuthScoped, createDiscoveryRouter());
+  app.use('/api/v1', apiLimiter, requireAuthScoped, createIntroductionsRouter());
+  app.use('/api/v1', apiLimiter, requireAuthScoped, createAgentsRouter());
+  app.use('/api/v1', apiLimiter, requireAuthScoped, createAdminRouter());
+  app.use('/api/v1', apiLimiter, requireAuthScoped, createBillingRouter());
+  app.use('/api/v1', apiLimiter, requireAuthScoped, createEnterpriseRouter());
+  app.use('/api/v1', apiLimiter, requireAuthScoped, createWorkspaceRouter());
+  app.use('/api/v1', apiLimiter, requireAuthScoped, createExtensionsRouter());
+  app.use('/api/v1', apiLimiter, requireAuthScoped, createCollaborationRouter());
+  app.use('/api/v1', apiLimiter, requireAuthScoped, createMfaRouter());
 
   // JSON 404 for unknown API paths
   app.use('/api', (_req, res) => {
@@ -347,6 +387,9 @@ async function start() {
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }
+
+  // Bounded retry + dead-letter consumer over agent_task_retries (opt out via env).
+  startRetryConsumer();
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`Tessera server listening on http://0.0.0.0:${PORT}`);

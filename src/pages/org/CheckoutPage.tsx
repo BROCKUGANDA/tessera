@@ -279,7 +279,7 @@ export function CheckoutPage() {
             taxId,
             preferredCurrency: currency,
           }),
-        }).catch(() => undefined);
+        }).catch((e) => console.error('[Tessera] org profile save failed:', e));
       }
 
       const res = await apiJson<{

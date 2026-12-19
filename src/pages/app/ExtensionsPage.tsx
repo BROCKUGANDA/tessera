@@ -11,15 +11,37 @@ export function ExtensionsPage() {
   const [activity, setActivity] = useState<any[]>([]);
 
   useEffect(() => {
-    apiJson<{ capabilities: string[] }>('/api/v1/extensions/capabilities').then((d) => setCaps(d.capabilities)).catch(() => {});
-    apiJson<any>('/api/v1/extensions/health-score').then(setHealth).catch(() => {});
-    apiJson<{ activity: any[] }>('/api/v1/extensions/activity').then((d) => setActivity(d.activity)).catch(() => {});
+    const load = async () => {
+      try {
+        const caps = await apiJson<{ capabilities: string[] }>('/api/v1/extensions/capabilities');
+        setCaps(caps.capabilities);
+      } catch (e) {
+        console.error('[Tessera] capabilities load failed:', e);
+      }
+      try {
+        const healthScore = await apiJson<any>('/api/v1/extensions/health-score');
+        setHealth(healthScore);
+      } catch (e) {
+        console.error('[Tessera] health score load failed:', e);
+      }
+      try {
+        const activity = await apiJson<{ activity: any[] }>('/api/v1/extensions/activity');
+        setActivity(activity.activity);
+      } catch (e) {
+        console.error('[Tessera] activity load failed:', e);
+      }
+    };
+    load();
   }, []);
 
   const runSearch = async () => {
     if (!search.trim()) return;
-    const d = await apiJson<{ results: any[] }>(`/api/v1/extensions/search?q=${encodeURIComponent(search)}`);
-    setResults(d.results);
+    try {
+      const d = await apiJson<{ results: any[] }>(`/api/v1/extensions/search?q=${encodeURIComponent(search)}`);
+      setResults(d.results);
+    } catch (e) {
+      console.error('[Tessera] extension search failed:', e);
+    }
   };
 
   return (

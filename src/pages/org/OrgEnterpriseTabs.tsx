@@ -461,7 +461,12 @@ export function DevelopersTab() {
   };
 
   const revokeKey = async (id: string) => {
-    await apiJson(`/api/v1/org/api-keys/${id}`, { method: 'DELETE' }).catch(() => undefined);
+    try {
+      await apiJson(`/api/v1/org/api-keys/${id}`, { method: 'DELETE' });
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Unable to revoke API key.', 'danger');
+      return;
+    }
     pushToast('API key revoked.', 'info');
     await load();
   };
@@ -520,7 +525,12 @@ export function DevelopersTab() {
   };
 
   const deleteWebhook = async (id: string) => {
-    await apiJson(`/api/v1/org/webhooks/${id}`, { method: 'DELETE' }).catch(() => undefined);
+    try {
+      await apiJson(`/api/v1/org/webhooks/${id}`, { method: 'DELETE' });
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Unable to delete webhook.', 'danger');
+      return;
+    }
     pushToast('Webhook endpoint deleted.', 'info');
     await load();
   };
@@ -879,7 +889,12 @@ export function SecuritySsoTab({
   };
 
   const revokeScim = async (id: string) => {
-    await apiJson(`/api/v1/org/scim/tokens/${id}`, { method: 'DELETE' }).catch(() => undefined);
+    try {
+      await apiJson(`/api/v1/org/scim/tokens/${id}`, { method: 'DELETE' });
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Unable to revoke SCIM token.', 'danger');
+      return;
+    }
     pushToast('SCIM token revoked.', 'info');
     await load();
   };

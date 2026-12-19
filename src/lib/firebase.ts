@@ -23,9 +23,9 @@ export const signInWithEmail = (email: string, password: string) =>
 export const signUpWithEmail = async (displayName: string, email: string, password: string) => {
   const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
   if (displayName.trim()) {
-    await updateProfile(cred.user, { displayName: displayName.trim() }).catch(() => undefined);
+    await updateProfile(cred.user, { displayName: displayName.trim() }).catch((e) => console.error('[Tessera] profile update failed:', e));
   }
-  await sendEmailVerification(cred.user).catch(() => undefined);
+  await sendEmailVerification(cred.user).catch((e) => console.error('[Tessera] verification email failed:', e));
   return cred;
 };
 export const requestPasswordReset = (email: string) => sendPasswordResetEmail(auth, email.trim());

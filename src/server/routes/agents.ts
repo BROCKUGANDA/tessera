@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { Router } from 'express';
-import { and, desc, eq } from 'drizzle-orm';
+import { and, desc, eq, inArray, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../../db/index.ts';
 import * as s from '../../db/schema.ts';
@@ -8,6 +8,7 @@ import type { AuthedRequest } from '../middleware/auth.ts';
 import { clampAutonomyLevel, evaluatePolicy } from '../../domain/policyEngine.ts';
 import { validateExternalUrl } from '../../domain/securityGuards.ts';
 import { appendAuditEvent } from '../services/audit.ts';
+import { encryptOauthClientSecret } from '../services/a2aOauth.ts';
 import { dispatchA2ADiscovery } from '../services/a2aGateway.ts';
 import { MCP_TOOL_CATALOG, executeMcpTool } from '../services/mcpLayer.ts';
 
@@ -18,9 +19,19 @@ export function createAgentsRouter(): Router {
   router.get('/agents', async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
+      const orgAgentIdRows = await db
+        .select({ id: s.agents.id })
+        .from(s.agents)
+        .where(eq(s.agents.organizationId, actor.organizationId));
+      const orgAgentIds = orgAgentIdRows.map((r) => r.id);
       const [agentRows, authRows, taskRows, memRows] = await Promise.all([
         db.select().from(s.agents).where(eq(s.agents.organizationId, actor.organizationId)),
-        db.select().from(s.agentAuthorizations),
+        orgAgentIds.length > 0
+          ? db
+              .select()
+              .from(s.agentAuthorizations)
+              .where(inArray(s.agentAuthorizations.agentId, orgAgentIds))
+          : [],
         db.select().from(s.agentTasks).where(eq(s.agentTasks.organizationId, actor.organizationId)).orderBy(desc(s.agentTasks.createdAt)).limit(30),
         // Private memories strictly belong to their owner!
         db.select().from(s.agentMemories).where(and(eq(s.agentMemories.organizationId, actor.organizationId), eq(s.agentMemories.userId, actor.userId))).orderBy(desc(s.agentMemories.createdAt)),
@@ -137,6 +148,30 @@ export function createAgentsRouter(): Router {
     }
   });
 
+  router.get('/agents/memories/:id', async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      const id = String(req.params.id);
+      const [row] = await db
+        .select()
+        .from(s.agentMemories)
+        .where(
+          and(
+            eq(s.agentMemories.id, id),
+            eq(s.agentMemories.userId, actor.userId),
+            eq(s.agentMemories.organizationId, actor.organizationId),
+          ),
+        );
+      if (!row) {
+        res.status(404).json({ error: 'Memory item not found.' });
+        return;
+      }
+      res.json({ memory: row });
+    } catch {
+      res.status(500).json({ error: 'Unable to load memory item.' });
+    }
+  });
+
   router.delete('/agents/memories/:id', async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
@@ -179,7 +214,13 @@ export function createAgentsRouter(): Router {
         .select()
         .from(s.remoteAgents)
         .where(eq(s.remoteAgents.organizationId, req.actor!.organizationId));
-      res.json({ remoteAgents: rows });
+      // The stored OAuth client secret envelope never leaves the server.
+      const remoteAgents = rows.map((row) => {
+        const { oauthClientSecret: _omitted, ...publicFields } = row;
+        void _omitted;
+        return publicFields;
+      });
+      res.json({ remoteAgents });
     } catch {
       res.status(500).json({ error: 'Unable to load remote agents.' });
     }
@@ -193,6 +234,12 @@ export function createAgentsRouter(): Router {
         operatorOrg: z.string().min(2).max(120),
         endpointUrl: z.string().url(),
         agentCardUrl: z.string().url(),
+        // Optional A2A OAuth 2.0/OIDC workload identity client config (directive 5.10).
+        isOAuth: z.boolean().optional(),
+        oauthClientId: z.string().min(1).max(256).optional(),
+        oauthClientSecret: z.string().min(1).max(1024).optional(),
+        oauthTokenEndpoint: z.string().url().optional(),
+        oauthScopes: z.array(z.string().max(120)).max(12).optional(),
       });
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) {
@@ -204,6 +251,20 @@ export function createAgentsRouter(): Router {
         res.status(400).json({ error: check.reason });
         return;
       }
+      if (parsed.data.oauthTokenEndpoint) {
+        const tokenCheck = validateExternalUrl(parsed.data.oauthTokenEndpoint);
+        if (!tokenCheck.ok) {
+          res.status(400).json({ error: `OAuth token endpoint rejected: ${tokenCheck.reason}` });
+          return;
+        }
+      }
+      if (parsed.data.isOAuth && (!parsed.data.oauthClientId || !parsed.data.oauthClientSecret || !parsed.data.oauthTokenEndpoint)) {
+        res.status(400).json({ error: 'isOAuth requires oauthClientId, oauthClientSecret, and oauthTokenEndpoint.' });
+        return;
+      }
+      const storedSecret = parsed.data.oauthClientSecret
+        ? encryptOauthClientSecret(parsed.data.oauthClientSecret)
+        : undefined;
       const [created] = await db
         .insert(s.remoteAgents)
         .values({
@@ -216,10 +277,17 @@ export function createAgentsRouter(): Router {
           trustStatus: 'pending_review', // Never auto-trust from Agent Card!
           isInternalTestAgent: false,
           allowedScopes: ['sector_only'],
+          isOAuth: parsed.data.isOAuth ?? false,
+          oauthClientId: parsed.data.oauthClientId,
+          oauthClientSecret: storedSecret,
+          oauthTokenEndpoint: parsed.data.oauthTokenEndpoint,
+          oauthScopes: parsed.data.oauthScopes ?? [],
           isDemo: actor.isSandbox,
         })
         .returning();
-      res.status(201).json({ remoteAgent: created });
+      const { oauthClientSecret: _omitted, ...response } = created;
+      void _omitted;
+      res.status(201).json({ remoteAgent: response });
     } catch {
       res.status(500).json({ error: 'Unable to register remote agent.' });
     }
@@ -233,7 +301,6 @@ export function createAgentsRouter(): Router {
         sector: z.string().min(2).max(100),
         region: z.string().min(2).max(100),
         purpose: z.string().min(3).max(180).default('Scoped blind relationship overlap discovery'),
-        reuseNonce: z.string().optional(),
         requestedScope: z.array(z.string()).optional(),
       });
       const parsed = schema.safeParse(req.body);
@@ -270,13 +337,49 @@ export function createAgentsRouter(): Router {
         region: parsed.data.region,
         purpose: parsed.data.purpose,
         requestedScope: parsed.data.requestedScope,
-        reuseNonce: parsed.data.reuseNonce,
         correlationId: req.correlationId,
         isDemo: actor.isSandbox,
       });
       res.status(result.status).json(result);
     } catch {
       res.status(500).json({ error: 'A2A discovery failed.' });
+    }
+  });
+
+  router.post('/agents/tasks/:id/cancel', async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      const id = String(req.params.id);
+      const [updated] = await db
+        .update(s.agentTasks)
+        .set({ status: 'cancelled' })
+        .where(
+          and(
+            eq(s.agentTasks.id, id),
+            eq(s.agentTasks.organizationId, actor.organizationId),
+            or(eq(s.agentTasks.userId, actor.userId), sql`${s.agentTasks.userId} IS NULL`),
+          ),
+        )
+        .returning({ id: s.agentTasks.id });
+      if (!updated) {
+        res.status(404).json({ error: 'Agent task not found or already terminal.' });
+        return;
+      }
+      await appendAuditEvent({
+        organizationId: actor.organizationId,
+        actorUserId: actor.userId,
+        actorLabel: actor.displayName,
+        action: 'agent.task_cancelled',
+        resourceType: 'agent_task',
+        resourceId: id,
+        outcome: 'allowed',
+        summary: 'Cancelled agent task by explicit user request.',
+        correlationId: req.correlationId,
+        isDemo: actor.isSandbox,
+      });
+      res.json({ ok: true, taskId: id });
+    } catch {
+      res.status(500).json({ error: 'Unable to cancel agent task.' });
     }
   });
 
@@ -335,10 +438,23 @@ export function createAgentsRouter(): Router {
   router.get('/integrations', async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
-      const [rows, scopes, runs] = await Promise.all([
-        db.select().from(s.connectedIntegrations).where(eq(s.connectedIntegrations.organizationId, actor.organizationId)),
-        db.select().from(s.integrationScopes),
-        db.select().from(s.syncRuns).orderBy(desc(s.syncRuns.startedAt)).limit(30),
+      const rows = await db
+        .select()
+        .from(s.connectedIntegrations)
+        .where(eq(s.connectedIntegrations.organizationId, actor.organizationId));
+      const orgIntegrationIds = rows.map((ig) => ig.id);
+      const [scopes, runs] = await Promise.all([
+        orgIntegrationIds.length > 0
+          ? db.select().from(s.integrationScopes).where(inArray(s.integrationScopes.integrationId, orgIntegrationIds))
+          : Promise.resolve([]),
+        orgIntegrationIds.length > 0
+          ? db
+              .select()
+              .from(s.syncRuns)
+              .where(inArray(s.syncRuns.integrationId, orgIntegrationIds))
+              .orderBy(desc(s.syncRuns.startedAt))
+              .limit(30)
+          : Promise.resolve([]),
       ]);
       const scopeMap = new Map<string, typeof scopes>();
       for (const sc of scopes) {

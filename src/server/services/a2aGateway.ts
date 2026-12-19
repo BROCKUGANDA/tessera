@@ -1,16 +1,22 @@
 import crypto from 'node:crypto';
 import { Router } from 'express';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../../db/index.ts';
 import * as s from '../../db/schema.ts';
 import {
   validateExternalUrl,
+  assertSafeOutboundUrl,
   signPayload,
   verifySignedPayload,
 } from '../../domain/securityGuards.ts';
 import { sanitizeUntrustedText } from '../../domain/matchEngine.ts';
 import { appendAuditEvent, recordSecurityEvent } from './audit.ts';
+import {
+  resolveOauthBearer,
+  oauthCacheInvalidate,
+  type OauthClientConfig,
+} from './a2aOauth.ts';
 
 // Shared ephemeral signing secret for the independently mounted local A2A test agent.
 const A2A_INTERNAL_SECRET =
@@ -71,6 +77,11 @@ export function createRemoteTestAgentRouter(): Router {
         return;
       }
       await db.insert(s.a2aNonces).values({ nonce, remoteAgentId: 'helios-research-discovery-agent' });
+      // Prune nonces older than the 5-minute replay window so the table cannot grow unbounded.
+      await db
+        .delete(s.a2aNonces)
+        .where(sql`${s.a2aNonces.seenAt} < now() - interval '5 minutes'`)
+        .catch(() => {});
     } catch (err) {
       console.error('A2A nonce check failed:', err instanceof Error ? err.message : err);
       res.status(500).json({ error: 'Nonce verification failed.' });
@@ -148,7 +159,6 @@ export async function dispatchA2ADiscovery(params: {
   region: string;
   purpose: string;
   requestedScope?: string[];
-  reuseNonce?: string;
   correlationId?: string;
   isDemo?: boolean;
 }) {
@@ -189,18 +199,39 @@ export async function dispatchA2ADiscovery(params: {
     });
     return { ok: false, status: 400, error: urlCheck.reason };
   }
+  const safeCheck = await assertSafeOutboundUrl(remote.endpointUrl, {
+    allowInternalTestPath: remote.isInternalTestAgent,
+  });
+  if (!safeCheck.ok) {
+    await recordSecurityEvent({
+      organizationId: params.organizationId,
+      severity: 'high',
+      eventType: 'a2a_ssrf_blocked',
+      summary: `Blocked A2A endpoint ${remote.endpointUrl}: ${safeCheck.reason}`,
+      isDemo: params.isDemo,
+    });
+    return { ok: false, status: 400, error: safeCheck.reason };
+  }
 
-  if (!remote.isInternalTestAgent) {
+  const useOauth = Boolean(remote.isOAuth);
+  if (!remote.isInternalTestAgent && !useOauth) {
     return {
       ok: false,
       status: 501,
       error: `External peer "${remote.name}" requires customer-configured OAuth/mTLS credentials before live dispatch.`,
     };
   }
+  const oauthConfig: OauthClientConfig = {
+    clientId: remote.oauthClientId,
+    clientSecretStored: remote.oauthClientSecret,
+    tokenEndpoint: remote.oauthTokenEndpoint,
+    scopes: remote.oauthScopes ?? [],
+  };
 
   const taskId = `a2a_${crypto.randomBytes(6).toString('hex')}`;
-  const timestamp = String(Date.now());
-  const nonce = params.reuseNonce || `n_${crypto.randomBytes(10).toString('hex')}`;
+  let timestamp = String(Date.now());
+  // Single-use nonce always generated server-side; callers cannot pin or replay one.
+  let nonce = `n_${crypto.randomBytes(10).toString('hex')}`;
   const payload = {
     taskId,
     purpose: sanitizeUntrustedText(params.purpose, 180),
@@ -209,24 +240,82 @@ export async function dispatchA2ADiscovery(params: {
     requestedScope: params.requestedScope ?? ['sector_only', 'region_only', 'availability_band'],
   };
   const body = JSON.stringify(payload);
-  const signature = signPayload(A2A_INTERNAL_SECRET, timestamp, nonce, body);
 
   const started = Date.now();
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 5000);
+  // OAuth peers get one 401-driven token refresh + retry before failing; the HMAC
+  // path keeps its single signed attempt exactly as before.
+  const maxAttempts = useOauth ? 2 : 1;
+  let attempt = 0;
+  let bearerError: { status: number; error: string } | null = null;
+  let outcome: { ok: boolean; status: number; data: any } | null = null;
   try {
-    const res = await fetch(remote.endpointUrl, {
-      method: 'POST',
-      headers: {
+    while (attempt < maxAttempts) {
+      const headers: Record<string, string> = {
         'Content-Type': 'application/json',
         'X-A2A-Timestamp': timestamp,
         'X-A2A-Nonce': nonce,
-        'X-A2A-Signature': signature,
-      },
-      body,
-      signal: controller.signal,
-    });
-    const data = await res.json().catch(() => ({}));
+      };
+      if (useOauth) {
+        const resolved = await resolveOauthBearer({
+          organizationId: params.organizationId,
+          userId: params.userId,
+          actorLabel: params.actorLabel,
+          remoteAgentId: remote.id,
+          remoteName: remote.name,
+          isInternalTestAgent: remote.isInternalTestAgent,
+          config: oauthConfig,
+          scope: (remote.oauthScopes ?? []).filter(Boolean).join(' ') || null,
+          correlationId: params.correlationId,
+          isDemo: params.isDemo,
+          forceRefresh: attempt > 0,
+        });
+        if (!resolved.ok || !resolved.accessToken) {
+          bearerError = { status: resolved.status ?? 502, error: resolved.error ?? 'OAuth bearer unavailable.' };
+          break;
+        }
+        headers['X-A2A-OAuth'] = `Bearer ${resolved.accessToken}`;
+      } else {
+        headers['X-A2A-Signature'] = signPayload(A2A_INTERNAL_SECRET, timestamp, nonce, body);
+      }
+      const res = await fetch(remote.endpointUrl, {
+        method: 'POST',
+        redirect: 'manual',
+        headers,
+        body,
+        signal: controller.signal,
+      });
+      if (res.status >= 300 && res.status < 400) {
+        throw new Error('A2A endpoint redirect is not permitted.');
+      }
+      const data = await res.json().catch(() => ({}));
+      if (useOauth && res.status === 401 && attempt === 0) {
+        // Stale or rejected bearer: drop the cached token, re-exchange once, retry.
+        oauthCacheInvalidate(params.organizationId, remote.id);
+        attempt += 1;
+        // Fresh single-use nonce/timestamp for the retry so the peer cannot see a replay.
+        timestamp = String(Date.now());
+        nonce = `n_${crypto.randomBytes(10).toString('hex')}`;
+        continue;
+      }
+      outcome = { ok: res.ok, status: res.status, data };
+      break;
+    }
+    if (bearerError) {
+      return {
+        ok: false,
+        status: bearerError.status,
+        error: bearerError.error,
+        nonce,
+        latencyMs: Date.now() - started,
+      };
+    }
+    if (!outcome) {
+      return { ok: false, status: 504, error: 'A2A request failed.', nonce, latencyMs: Date.now() - started };
+    }
+    const res = outcome;
+    const data = res.data;
     const latencyMs = Date.now() - started;
 
     await appendAuditEvent({

@@ -285,7 +285,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setSandboxToken(null);
     setSsoSessionToken(null);
     if (auth.currentUser) {
-      await logOut().catch(() => undefined);
+      await logOut().catch((e) => console.error('[Tessera] sign-out failed:', e));
     }
     if (mountedRef.current) {
       setMe(null);

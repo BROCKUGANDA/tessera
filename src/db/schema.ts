@@ -47,6 +47,9 @@ export const users = pgTable(
     displayName: text('display_name').notNull(),
     emailVerified: boolean('email_verified').notNull().default(false),
     platformRole: text('platform_role').notNull().default('user'), // user | platform_admin
+    mfaEnabled: boolean('mfa_enabled').notNull().default(false),
+    mfaSecret: text('mfa_secret'), // AES-256-GCM envelope of the TOTP seed once MFA is enabled
+    mfaPendingSecret: text('mfa_pending_secret'), // AES-256-GCM envelope of the seed awaiting /verify
     status: text('status').notNull().default('active'), // active | deactivated | pending_deletion
     onboardingCompleted: boolean('onboarding_completed').notNull().default(false),
     activeOrganizationId: text('active_organization_id').references(() => organizations.id, {
@@ -95,6 +98,7 @@ export const userProfiles = pgTable(
     privateAgentNotes: text('private_agent_notes').notNull().default(''),
     neverMatchNotes: text('never_match_notes').notNull().default(''),
     updatedAt: timestamp('updated_at').notNull().defaultNow(),
+  isDemo: boolean('is_demo').notNull().default(false),
   },
   (t) => [index('idx_user_profiles_user').on(t.userId)],
 );
@@ -104,8 +108,8 @@ export const roles = pgTable('roles', {
   key: text('key').notNull().unique(), // member | relationship_manager | org_admin | external_participant | platform_admin
   label: text('label').notNull(),
   description: text('description').notNull(),
+  isDemo: boolean('is_demo').notNull().default(false),
 });
-
 export const permissions = pgTable('permissions', {
   id: text('id').primaryKey(),
   roleId: text('role_id')
@@ -113,8 +117,8 @@ export const permissions = pgTable('permissions', {
     .references(() => roles.id, { onDelete: 'cascade' }),
   action: text('action').notNull(),
   resource: text('resource').notNull(),
+  isDemo: boolean('is_demo').notNull().default(false),
 });
-
 export const teams = pgTable(
   'teams',
   {
@@ -143,11 +147,12 @@ export const organizationMembers = pgTable(
       .notNull()
       .references(() => users.id, { onDelete: 'cascade' }),
     teamId: text('team_id').references(() => teams.id, { onDelete: 'set null' }),
-    roleKey: text('role_key').notNull().default('member'),
+    roleKey: text('role_key').notNull().default('member').references(() => roles.key, { onDelete: 'restrict' }),
     department: text('department').notNull().default('Investments'),
     sharePersonalNetworkForOrg: boolean('share_personal_network_for_org').notNull().default(false),
     status: text('status').notNull().default('active'), // active | invited | suspended
     joinedAt: timestamp('joined_at').notNull().defaultNow(),
+  isDemo: boolean('is_demo').notNull().default(false),
   },
   (t) => [
     uniqueIndex('uq_org_member').on(t.organizationId, t.userId),
@@ -171,8 +176,37 @@ export const sessions = pgTable(
     lastSeenAt: timestamp('last_seen_at').notNull().defaultNow(),
     expiresAt: timestamp('expires_at').notNull(),
     createdAt: timestamp('created_at').notNull().defaultNow(),
+  isDemo: boolean('is_demo').notNull().default(false),
   },
   (t) => [index('idx_sessions_user').on(t.userId)],
+);
+
+export const webauthnCredentials = pgTable(
+  'webauthn_credentials',
+  {
+    id: text('id').primaryKey(),
+    organizationId: text('organization_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    credentialId: text('credential_id').notNull().unique(), // base64url credential ID
+    publicKey: text('public_key').notNull(), // base64url COSE public key
+    counter: integer('counter').notNull().default(0),
+    transports: jsonb('transports').$type<string[]>().notNull().default([]),
+    deviceType: text('device_type').notNull().default('singleDevice'), // singleDevice | multiDevice
+    backedUp: boolean('backed_up').notNull().default(false),
+    aaguid: text('aaguid').notNull().default(''),
+    deviceLabel: text('device_label').notNull().default('Passkey'),
+    lastUsedAt: timestamp('last_used_at'),
+    createdAt: timestamp('created_at').notNull().defaultNow(),
+    isDemo: boolean('is_demo').notNull().default(false),
+  },
+  (t) => [
+    index('idx_webauthn_credentials_user').on(t.userId),
+    index('idx_webauthn_credentials_org').on(t.organizationId),
+  ],
 );
 
 // ============================================================================
@@ -216,8 +250,8 @@ export const agentVersions = pgTable('agent_versions', {
   modelId: text('model_id').notNull(),
   notes: text('notes').notNull().default(''),
   createdAt: timestamp('created_at').notNull().defaultNow(),
+  isDemo: boolean('is_demo').notNull().default(false),
 });
-
 export const agentCapabilities = pgTable('agent_capabilities', {
   id: text('id').primaryKey(),
   agentId: text('agent_id')
@@ -226,8 +260,8 @@ export const agentCapabilities = pgTable('agent_capabilities', {
   capabilityKey: text('capability_key').notNull(),
   description: text('description').notNull(),
   enabled: boolean('enabled').notNull().default(true),
+  isDemo: boolean('is_demo').notNull().default(false),
 });
-
 export const agentAuthorizations = pgTable(
   'agent_authorizations',
   {
@@ -241,6 +275,7 @@ export const agentAuthorizations = pgTable(
     allowed: boolean('allowed').notNull().default(false),
     requiresHumanApproval: boolean('requires_human_approval').notNull().default(true),
     updatedAt: timestamp('updated_at').notNull().defaultNow(),
+  isDemo: boolean('is_demo').notNull().default(false),
   },
   (t) => [index('idx_agent_auth_agent').on(t.agentId)],
 );
@@ -287,7 +322,10 @@ export const agentToolCalls = pgTable('agent_tool_calls', {
   inputSummary: text('input_summary').notNull().default(''),
   outputSummary: text('output_summary').notNull().default(''),
   createdAt: timestamp('created_at').notNull().defaultNow(),
-});
+  isDemo: boolean('is_demo').notNull().default(false),
+  },
+  (t) => [index('idx_agentToolCalls_taskId').on(t.taskId), index('idx_agentToolCalls_agentId').on(t.agentId)],
+);
 
 export const agentMemories = pgTable(
   'agent_memories',
@@ -310,7 +348,7 @@ export const agentMemories = pgTable(
     isDemo: boolean('is_demo').notNull().default(false),
     createdAt: timestamp('created_at').notNull().defaultNow(),
   },
-  (t) => [index('idx_agent_memories_user').on(t.userId)],
+  (t) => [index('idx_agent_memories_user').on(t.userId), index('idx_agent_memories_organizationId').on(t.organizationId)],
 );
 
 export const remoteAgents = pgTable(
@@ -328,6 +366,14 @@ export const remoteAgents = pgTable(
     isInternalTestAgent: boolean('is_internal_test_agent').notNull().default(false),
     capabilities: jsonb('capabilities').$type<string[]>().notNull().default([]),
     allowedScopes: jsonb('allowed_scopes').$type<string[]>().notNull().default([]),
+    // Optional A2A OAuth 2.0/OIDC workload identity client config (directive 5.10).
+    // isOAuth=true switches outbound dispatch to the X-A2A-OAuth Bearer path; the
+    // HMAC signing path is unchanged while it stays false.
+    isOAuth: boolean('is_oauth').notNull().default(false),
+    oauthClientId: text('oauth_client_id'),
+    oauthClientSecret: text('oauth_client_secret'), // AES-256-GCM envelope via encryptWebhookSecret; raw when WEBHOOK_SECRET_ENCRYPTION_KEY unset
+    oauthTokenEndpoint: text('oauth_token_endpoint'),
+    oauthScopes: jsonb('oauth_scopes').$type<string[]>().notNull().default([]),
     lastVerifiedAt: timestamp('last_verified_at'),
     isDemo: boolean('is_demo').notNull().default(false),
     createdAt: timestamp('created_at').notNull().defaultNow(),
@@ -339,6 +385,7 @@ export const a2aNonces = pgTable('a2a_nonces', {
   nonce: text('nonce').primaryKey(),
   remoteAgentId: text('remote_agent_id').notNull(),
   seenAt: timestamp('seen_at').notNull().defaultNow(),
+  isDemo: boolean('is_demo').notNull().default(false),
 });
 
 // ============================================================================
@@ -394,8 +441,8 @@ export const intentConstraints = pgTable('intent_constraints', {
   operator: text('operator').notNull(),
   value: text('value').notNull(),
   required: boolean('required').notNull().default(true),
+  isDemo: boolean('is_demo').notNull().default(false),
 });
-
 export const intentExclusions = pgTable('intent_exclusions', {
   id: text('id').primaryKey(),
   intentId: text('intent_id')
@@ -404,8 +451,8 @@ export const intentExclusions = pgTable('intent_exclusions', {
   exclusionType: text('exclusion_type').notNull(), // industry | geography | company | person | category
   value: text('value').notNull(),
   reason: text('reason').notNull().default(''),
+  isDemo: boolean('is_demo').notNull().default(false),
 });
-
 export const offers = pgTable(
   'offers',
   {
@@ -427,15 +474,15 @@ export const offers = pgTable(
     isDemo: boolean('is_demo').notNull().default(false),
     createdAt: timestamp('created_at').notNull().defaultNow(),
   },
-  (t) => [index('idx_offers_user').on(t.userId)],
+  (t) => [index('idx_offers_user').on(t.userId), index('idx_offers_organizationId').on(t.organizationId)],
 );
 
 export const skills = pgTable('skills', {
   id: text('id').primaryKey(),
   name: text('name').notNull().unique(),
   domain: text('domain').notNull(),
+  isDemo: boolean('is_demo').notNull().default(false),
 });
-
 export const expertiseRecords = pgTable('expertise_records', {
   id: text('id').primaryKey(),
   userId: text('user_id')
@@ -446,8 +493,8 @@ export const expertiseRecords = pgTable('expertise_records', {
     .references(() => skills.id, { onDelete: 'cascade' }),
   years: integer('years').notNull().default(3),
   verificationStatus: text('verification_status').notNull().default('user_declared'),
+  isDemo: boolean('is_demo').notNull().default(false),
 });
-
 export const opportunities = pgTable(
   'opportunities',
   {
@@ -463,7 +510,7 @@ export const opportunities = pgTable(
     stage: text('stage').notNull().default('exploring'), // exploring | meeting_held | diligence | active_collaboration | archived
     counterpartyLabel: text('counterparty_label').notNull(),
     companyName: text('company_name').notNull().default(''),
-    linkedIntroductionId: text('linked_introduction_id'),
+    linkedIntroductionId: text('linked_introduction_id').references(() => introductionProposals.id, { onDelete: 'set null' }),
     externalCrmRef: text('external_crm_ref'),
     summary: text('summary').notNull().default(''),
     nextStep: text('next_step').notNull().default(''),
@@ -579,12 +626,21 @@ export const relationshipEvidence = pgTable('relationship_evidence', {
   relationshipId: text('relationship_id')
     .notNull()
     .references(() => relationships.id, { onDelete: 'cascade' }),
-  evidenceType: text('evidence_type').notNull(), // calendar_metadata | user_attestation | co_authorship | shared_board | a2a_attestation
+  evidenceType: text('evidence_type').notNull(), // calendar_metadata | user_attestation | co_authorship | shared_board | a2a_attestation | directory_sync | metadata_overlap | ecosystem_link | crm_metadata | inferred | licensed_third_party | user_declared
   summary: text('summary').notNull(),
   sourceSystem: text('source_system').notNull(),
+  source: text('source').notNull().default(''),
+  sourceRecordId: text('source_record_id').notNull().default(''),
+  discoveryMethod: text('discovery_method').notNull().default('user_declared'),
+  verificationStatus: text('verification_status').notNull().default('user_declared'),
+  userAuthorized: boolean('user_authorized').notNull().default(true),
+  visibilityScope: text('visibility_scope').notNull().default('approved_network'),
+  confidence: doublePrecision('confidence').notNull().default(0.5),
+  retentionDays: integer('retention_days'),
+  lastConfirmedAt: timestamp('last_confirmed_at'),
   observedAt: timestamp('observed_at').notNull().defaultNow(),
+  isDemo: boolean('is_demo').notNull().default(false),
 });
-
 export const relationshipPaths = pgTable('relationship_paths', {
   id: text('id').primaryKey(),
   organizationId: text('organization_id')
@@ -600,6 +656,7 @@ export const relationshipPaths = pgTable('relationship_paths', {
   hopCount: integer('hop_count').notNull(),
   requiresConnectorApproval: boolean('requires_connector_approval').notNull().default(true),
   computedAt: timestamp('computed_at').notNull().defaultNow(),
+  isDemo: boolean('is_demo').notNull().default(false),
 });
 
 // ============================================================================
@@ -688,8 +745,8 @@ export const matchExplanations = pgTable('match_explanations', {
   evidenceSource: text('evidence_source').notNull(),
   isInferred: boolean('is_inferred').notNull().default(true),
   createdAt: timestamp('created_at').notNull().defaultNow(),
+  isDemo: boolean('is_demo').notNull().default(false),
 });
-
 export const matchFeedback = pgTable('match_feedback', {
   id: text('id').primaryKey(),
   matchId: text('match_id')
@@ -701,6 +758,7 @@ export const matchFeedback = pgTable('match_feedback', {
   verdict: text('verdict').notNull(), // relevant | not_relevant | false_positive | duplicate | exclude_entity
   note: text('note').notNull().default(''),
   createdAt: timestamp('created_at').notNull().defaultNow(),
+  isDemo: boolean('is_demo').notNull().default(false),
 });
 
 // ============================================================================
@@ -770,6 +828,7 @@ export const introductionParticipants = pgTable(
     feedbackRating: integer('feedback_rating'),
     feedbackNote: text('feedback_note'),
     respondedAt: timestamp('responded_at'),
+  isDemo: boolean('is_demo').notNull().default(false),
   },
   (t) => [
     uniqueIndex('uq_intro_participant_role').on(t.proposalId, t.role),
@@ -789,11 +848,11 @@ export const introductionApprovals = pgTable('introduction_approvals', {
   decision: text('decision').notNull(), // approved | declined | withdrawn
   authorizedCategories: jsonb('authorized_categories').$type<string[]>().notNull().default([]),
   note: text('note').notNull().default(''),
-  actorUserId: text('actor_user_id'),
+  actorUserId: text('actor_user_id').references(() => users.id, { onDelete: 'set null' }),
   isSimulatedCounterparty: boolean('is_simulated_counterparty').notNull().default(false),
   createdAt: timestamp('created_at').notNull().defaultNow(),
+  isDemo: boolean('is_demo').notNull().default(false),
 });
-
 export const introductionRooms = pgTable('introduction_rooms', {
   id: text('id').primaryKey(),
   proposalId: text('proposal_id')
@@ -808,8 +867,8 @@ export const introductionRooms = pgTable('introduction_rooms', {
   schedulingOptions: jsonb('scheduling_options').$type<string[]>().notNull().default([]),
   status: text('status').notNull().default('open'), // open | handed_off | closed
   createdAt: timestamp('created_at').notNull().defaultNow(),
+  isDemo: boolean('is_demo').notNull().default(false),
 });
-
 export const introductionMessages = pgTable('introduction_messages', {
   id: text('id').primaryKey(),
   roomId: text('room_id')
@@ -819,7 +878,10 @@ export const introductionMessages = pgTable('introduction_messages', {
   senderName: text('sender_name').notNull(),
   body: text('body').notNull(),
   createdAt: timestamp('created_at').notNull().defaultNow(),
-});
+  isDemo: boolean('is_demo').notNull().default(false),
+  },
+  (t) => [index('idx_introductionMessages_roomId').on(t.roomId)],
+);
 
 export const introductionEvents = pgTable('introduction_events', {
   id: text('id').primaryKey(),
@@ -831,8 +893,8 @@ export const introductionEvents = pgTable('introduction_events', {
   actorLabel: text('actor_label').notNull(),
   summary: text('summary').notNull(),
   createdAt: timestamp('created_at').notNull().defaultNow(),
+  isDemo: boolean('is_demo').notNull().default(false),
 });
-
 export const consentRecords = pgTable(
   'consent_records',
   {
@@ -863,6 +925,20 @@ export const consentRecords = pgTable(
   (t) => [index('idx_consent_user').on(t.userId), index('idx_consent_org').on(t.organizationId)],
 );
 
+export const agentTaskRetries = pgTable('agent_task_retries', {
+  id: text('id').primaryKey(),
+  taskId: text('task_id')
+    .notNull()
+    .references(() => agentTasks.id, { onDelete: 'cascade' }),
+  attempt: integer('attempt').notNull().default(1),
+  status: text('status').notNull().default('pending'), // pending | retrying | dead_lettered | recovered
+  lastError: text('last_error').notNull().default(''),
+  nextAttemptAt: timestamp('next_attempt_at'),
+  createdAt: timestamp('created_at').notNull().defaultNow(),
+  updatedAt: timestamp('updated_at').notNull().defaultNow(),
+  isDemo: boolean('is_demo').notNull().default(false),
+});
+
 export const consentRevocations = pgTable('consent_revocations', {
   id: text('id').primaryKey(),
   consentRecordId: text('consent_record_id')
@@ -873,7 +949,10 @@ export const consentRevocations = pgTable('consent_revocations', {
     .references(() => users.id, { onDelete: 'cascade' }),
   reason: text('reason').notNull().default('User revoked consent'),
   createdAt: timestamp('created_at').notNull().defaultNow(),
-});
+  isDemo: boolean('is_demo').notNull().default(false),
+  },
+  (t) => [index('idx_consentRevocations_consentRecordId').on(t.consentRecordId)],
+);
 
 // ============================================================================
 // 7. SAFETY & SUPPRESSION (2 core tables)
@@ -911,6 +990,7 @@ export const suppressionRules = pgTable(
     active: boolean('active').notNull().default(true),
     expiresAt: timestamp('expires_at'),
     createdAt: timestamp('created_at').notNull().defaultNow(),
+    isDemo: boolean('is_demo').notNull().default(false),
   },
   (t) => [index('idx_suppression_org').on(t.organizationId)],
 );
@@ -953,8 +1033,8 @@ export const integrationScopes = pgTable('integration_scopes', {
   description: text('description').notNull(),
   sensitivity: text('sensitivity').notNull().default('metadata'), // metadata | directory | calendar_freebusy | sensitive_content
   granted: boolean('granted').notNull().default(false),
+  isDemo: boolean('is_demo').notNull().default(false),
 });
-
 export const syncRuns = pgTable('sync_runs', {
   id: text('id').primaryKey(),
   integrationId: text('integration_id')
@@ -965,8 +1045,8 @@ export const syncRuns = pgTable('sync_runs', {
   summary: text('summary').notNull().default(''),
   startedAt: timestamp('started_at').notNull().defaultNow(),
   finishedAt: timestamp('finished_at'),
+  isDemo: boolean('is_demo').notNull().default(false),
 });
-
 export const webhookEvents = pgTable('webhook_events', {
   id: text('id').primaryKey(),
   organizationId: text('organization_id').references(() => organizations.id, {
@@ -978,7 +1058,10 @@ export const webhookEvents = pgTable('webhook_events', {
   status: text('status').notNull().default('received'), // received | processed | rejected
   payloadSummary: text('payload_summary').notNull().default(''),
   createdAt: timestamp('created_at').notNull().defaultNow(),
-});
+  isDemo: boolean('is_demo').notNull().default(false),
+  },
+  (t) => [index('idx_webhookEvents_organizationId').on(t.organizationId)],
+);
 
 // ============================================================================
 // 9. GOVERNANCE, AUDIT & SECURITY (2 core tables — SHA-256 hash chained)
@@ -991,7 +1074,7 @@ export const auditEvents = pgTable(
     organizationId: text('organization_id')
       .notNull()
       .references(() => organizations.id, { onDelete: 'cascade' }),
-    actorUserId: text('actor_user_id'),
+    actorUserId: text('actor_user_id').references(() => users.id, { onDelete: 'set null' }),
     actorLabel: text('actor_label').notNull(),
     action: text('action').notNull(),
     resourceType: text('resource_type').notNull(),
@@ -1065,8 +1148,10 @@ export const usageRecords = pgTable('usage_records', {
   quantity: integer('quantity').notNull(),
   limitValue: integer('limit_value').notNull(),
   periodLabel: text('period_label').notNull(),
-  recordedAt: timestamp('recorded_at').notNull().defaultNow(),
-});
+  recordedAt: timestamp('recorded_at').notNull().defaultNow(),  isDemo: boolean('is_demo').notNull().default(false),
+  },
+  (t) => [index('idx_usageRecords_organizationId').on(t.organizationId)],
+);
 
 export const invoices = pgTable('invoices', {
   id: text('id').primaryKey(),
@@ -1084,7 +1169,9 @@ export const invoices = pgTable('invoices', {
   periodLabel: text('period_label').notNull(),
   issuedAt: timestamp('issued_at').notNull().defaultNow(),
   isDemo: boolean('is_demo').notNull().default(false),
-});
+  },
+  (t) => [index('idx_invoices_organizationId').on(t.organizationId)],
+);
 
 export const supportCases = pgTable('support_cases', {
   id: text('id').primaryKey(),
@@ -1100,8 +1187,9 @@ export const supportCases = pgTable('support_cases', {
   resolutionNote: text('resolution_note'),
   isDemo: boolean('is_demo').notNull().default(false),
   createdAt: timestamp('created_at').notNull().defaultNow(),
-  updatedAt: timestamp('updated_at').notNull().defaultNow(),
-});
+  updatedAt: timestamp('updated_at').notNull().defaultNow(),  },
+  (t) => [index('idx_supportCases_organizationId').on(t.organizationId)],
+);
 
 export const featureFlags = pgTable('feature_flags', {
   id: text('id').primaryKey(),
@@ -1111,8 +1199,8 @@ export const featureFlags = pgTable('feature_flags', {
   enabled: boolean('enabled').notNull().default(true),
   scope: text('scope').notNull().default('global'),
   updatedAt: timestamp('updated_at').notNull().defaultNow(),
+  isDemo: boolean('is_demo').notNull().default(false),
 });
-
 export const notificationPreferences = pgTable('notification_preferences', {
   id: text('id').primaryKey(),
   userId: text('user_id')
@@ -1126,8 +1214,8 @@ export const notificationPreferences = pgTable('notification_preferences', {
   agentSecurityAlerts: boolean('agent_security_alerts').notNull().default(true),
   soundEnabled: boolean('sound_enabled').notNull().default(false),
   updatedAt: timestamp('updated_at').notNull().defaultNow(),
+  isDemo: boolean('is_demo').notNull().default(false),
 });
-
 export const notifications = pgTable(
   'notifications',
   {
@@ -1146,7 +1234,7 @@ export const notifications = pgTable(
     isDemo: boolean('is_demo').notNull().default(false),
     createdAt: timestamp('created_at').notNull().defaultNow(),
   },
-  (t) => [index('idx_notifications_user').on(t.userId)],
+  (t) => [index('idx_notifications_user').on(t.userId), index('idx_notifications_organizationId').on(t.organizationId)],
 );
 
 export const contactRequests = pgTable('contact_requests', {
@@ -1372,7 +1460,7 @@ export const webhookDeliveries = pgTable(
     isDemo: boolean('is_demo').notNull().default(false),
     createdAt: timestamp('created_at').notNull().defaultNow(),
   },
-  (t) => [index('idx_wh_deliveries_org').on(t.organizationId)],
+  (t) => [index('idx_wh_deliveries_org').on(t.organizationId), index('idx_webhookDeliveries_endpointId').on(t.endpointId)],
 );
 
 export const complianceControls = pgTable(
@@ -1406,8 +1494,9 @@ export const complianceRequests = pgTable('compliance_requests', {
   status: text('status').notNull().default('received'), // received | in_review | fulfilled | rejected
   reviewNote: text('review_note').notNull().default(''),
   isDemo: boolean('is_demo').notNull().default(false),
-  createdAt: timestamp('created_at').notNull().defaultNow(),
-});
+  createdAt: timestamp('created_at').notNull().defaultNow(),  },
+  (t) => [index('idx_complianceRequests_organizationId').on(t.organizationId)],
+);
 
 export const introTemplates = pgTable(
   'intro_templates',
@@ -1537,6 +1626,7 @@ export const salonEventRsvps = pgTable(
     status: text('status').notNull().default('attending'), // attending | interested | declined
     openToBlindMatch: boolean('open_to_blind_match').notNull().default(true),
     updatedAt: timestamp('updated_at').notNull().defaultNow(),
+  isDemo: boolean('is_demo').notNull().default(false),
   },
   (t) => [uniqueIndex('uq_event_rsvp').on(t.eventId, t.userId)],
 );
@@ -1596,6 +1686,7 @@ export const savedViews = pgTable(
     name: text('name').notNull(),
     filters: jsonb('filters').$type<Record<string, string>>().notNull().default({}),
     createdAt: timestamp('created_at').notNull().defaultNow(),
+  isDemo: boolean('is_demo').notNull().default(false),
   },
   (t) => [index('idx_saved_views_user').on(t.userId, t.module)],
 );

@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { Router } from 'express';
 import { eq } from 'drizzle-orm';
 import { db } from '../../db/index.ts';
+import { scopeRequestTenant } from '../../db/index.ts';
 import * as s from '../../db/schema.ts';
 import { provisionRealUserWorkspace } from '../../db/seed.ts';
 import {
@@ -51,6 +52,10 @@ async function establishSession(
     userRow = inserted[0];
   }
 
+  // Pre-scope the resolved workspace org before provisioning / membership lookups
+  // (RLS-covered rows fail closed with the tenant GUC unset under a least-privilege
+  // runtime). applyTenant re-applies per actor once requireAuth re-validates.
+  await scopeRequestTenant(userRow.activeOrganizationId ?? `org_${userRow.id}`);
   let orgId = userRow.activeOrganizationId;
   if (!orgId) {
     orgId = await provisionRealUserWorkspace(userRow.id, userRow.email, userRow.displayName);
@@ -168,7 +173,12 @@ export function createWorkosSsoRouter(): Router {
       const session = await establishSession(profile.email, displayName, profile.id);
 
       // Token travels in the URL fragment: never sent to servers or logs.
-      const next = state.startsWith('/') ? state : '/app/home';
+      // Server-side allowlist for the post-login path: relative, no protocol-relative.
+      const rawNext = state.startsWith('/') ? state : '/app/home';
+      const next =
+        !rawNext.startsWith('//') && /^\/[A-Za-z0-9\-._~!$&'()*+,;=:@/%]*$/.test(rawNext)
+          ? rawNext
+          : '/app/home';
       res.redirect(`${appUrl()}/auth/sso-complete#token=${encodeURIComponent(session.token)}&next=${encodeURIComponent(next)}`);
     } catch (err) {
       console.error('WorkOS SSO callback failed:', err instanceof Error ? err.message : err);

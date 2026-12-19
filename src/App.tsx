@@ -164,7 +164,7 @@ export default function App() {
             <BrowserRouter>
               <AutostartHandler />
               <Routes>
-                {/* Public editorial website (17 routes) */}
+                {/* Public editorial website (20 routes) */}
                 <Route path="/" element={<HomePage />} />
                 <Route path="/product" element={<ProductPage />} />
                 <Route path="/how-it-works" element={<HowItWorksPage />} />
@@ -186,7 +186,7 @@ export default function App() {
                 <Route path="/changelog" element={<ChangelogPage />} />
                 <Route path="/checkout" element={<CheckoutRedirect />} />
 
-                {/* Authentication & Onboarding (7 routes) */}
+                {/* Authentication & Onboarding (8 routes) */}
                 <Route path="/auth/sign-in" element={<AuthPage variant="sign-in" />} />
                 <Route path="/auth/sign-up" element={<AuthPage variant="sign-up" />} />
                 <Route path="/auth/verify" element={<AuthPage variant="verify" />} />

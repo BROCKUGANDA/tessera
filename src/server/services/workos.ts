@@ -57,6 +57,7 @@ export function verifySessionJwt(token: string): SessionClaims | null {
     if (expected.length !== provided.length || !crypto.timingSafeEqual(expected, provided)) return null;
     const claims = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as SessionClaims;
     if (claims.iss !== SESSION_ISSUER) return null;
+    if (typeof claims.exp !== 'number' || claims.exp <= 0) return null;
     if (claims.exp * 1000 < Date.now()) return null;
     return claims;
   } catch {

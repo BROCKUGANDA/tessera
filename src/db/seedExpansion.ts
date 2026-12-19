@@ -2,6 +2,7 @@ import { eq } from 'drizzle-orm';
 import { db } from './index.ts';
 import * as s from './schema.ts';
 import { generatePrefixedToken } from '../domain/securityGuards.ts';
+import { encryptWebhookSecret } from '../server/services/webhookSecrets.ts';
 
 function daysAgo(n: number): Date {
   return new Date(Date.now() - n * 86_400_000);
@@ -76,13 +77,8 @@ export async function ensureExpansionDemoSeed(demoOrgId: string, demoUserId: str
   await ensurePromoCodes();
   await seedComplianceControlsForOrg(demoOrgId, true);
 
-  const existingProfile = await db
-    .select({ id: s.billingProfiles.id })
-    .from(s.billingProfiles)
-    .where(eq(s.billingProfiles.organizationId, demoOrgId))
-    .limit(1);
-  if (existingProfile.length > 0) return;
-
+  // Idempotent re-runs: all rows below use fixed ids with onConflictDoNothing,
+  // so a partial previous run completes instead of early-returning here.
   // Billing profile & Paystack transactions
   await db.insert(s.billingProfiles).values({
     id: 'bp_demo_meridian',
@@ -246,7 +242,7 @@ export async function ensureExpansionDemoSeed(demoOrgId: string, demoUserId: str
     url: 'https://hooks.meridian.example/tessera/events',
     description: 'Internal CRM consent sync listener',
     events: ['intro.revealed', 'intro.declined', 'billing.paid', 'consent.revoked'],
-    signingSecret: wh1.raw,
+    signingSecret: encryptWebhookSecret(wh1.raw),
     secretPrefix: wh1.prefix,
     active: true,
     isDemo: true,

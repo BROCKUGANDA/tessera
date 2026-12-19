@@ -89,6 +89,7 @@ export function IntroductionRoom({
             type="button"
             role="switch"
             aria-checked={contactSharingConsented}
+            aria-label="Share contact details toggle"
             onClick={() => onToggleContactSharing?.(!contactSharingConsented)}
             className={clsx(
               'relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border transition-colors',

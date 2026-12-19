@@ -512,7 +512,7 @@ export function PricingPage() {
         eyebrow="Pricing & Editions"
         title="Straightforward commercial licensing."
         subtitle="Subscription tiers cover seat capacity, governance depth, and support. Tessera never sells introduction priority, ranking boosts, or contact lists."
-        actionTo={`/org/checkout?plan=team&cycle=${billingCycle}&currency=${currency}`}
+        actionTo={`/checkout?plan=team&cycle=${billingCycle}&currency=${currency}`}
         actionLabel="Open Paystack Checkout"
       />
       <section className="bg-salon-ivory py-20 text-[#211B1D]">
@@ -598,7 +598,7 @@ export function PricingPage() {
                       ))}
                     </ul>
                   </div>
-                  <Link to={`/org/checkout?plan=${p.key}&cycle=${billingCycle}&currency=${currency}`}>
+                  <Link to={`/checkout?plan=${p.key}&cycle=${billingCycle}&currency=${currency}`}>
                     <Button variant={isFeatured ? 'champagne' : 'primary'} size="sm" className="w-full">
                       <span>Start Checkout</span>
                       <ArrowRight className="h-3.5 w-3.5" />
