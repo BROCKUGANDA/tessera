@@ -140,15 +140,29 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, [refreshMe]);
 
+  // WorkOS User Management is the primary email/password provider.
+  // Firebase is only used when WorkOS is not configured (503).
   const signInEmail = useCallback(async (email: string, password: string): Promise<MeResponse | null> => {
     setAuthenticating(true);
     setError(null);
     try {
       setSandboxToken(null);
-      await signInWithEmail(email, password);
+      try {
+        const data = await apiJson<{ token: string }>('/api/v1/auth/workos/password/sign-in', {
+          method: 'POST',
+          body: JSON.stringify({ email, password }),
+        });
+        setSsoSessionToken(data.token);
+      } catch (err) {
+        if ((err as { status?: number })?.status === 503) {
+          await signInWithEmail(email, password);
+        } else {
+          throw err;
+        }
+      }
       return await refreshMe();
     } catch (err) {
-      if (mountedRef.current) setError(mapFirebaseAuthError(err, 'Unable to sign in with email and password.'));
+      if (mountedRef.current) setError(mapFirebaseAuthError(err, err instanceof Error ? err.message : 'Unable to sign in with email and password.'));
       return null;
     } finally {
       if (mountedRef.current) setAuthenticating(false);
@@ -160,10 +174,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setError(null);
     try {
       setSandboxToken(null);
-      await signUpWithEmail(displayName, email, password);
+      const [firstName, ...rest] = displayName.trim().split(/\s+/);
+      try {
+        const data = await apiJson<{ token: string }>('/api/v1/auth/workos/password/sign-up', {
+          method: 'POST',
+          body: JSON.stringify({ email, password, firstName, lastName: rest.join(' ') }),
+        });
+        setSsoSessionToken(data.token);
+      } catch (err) {
+        if ((err as { status?: number })?.status === 503) {
+          await signUpWithEmail(displayName, email, password);
+        } else {
+          throw err;
+        }
+      }
       return await refreshMe();
     } catch (err) {
-      if (mountedRef.current) setError(mapFirebaseAuthError(err, 'Unable to create account.'));
+      if (mountedRef.current) setError(err instanceof Error ? err.message : mapFirebaseAuthError(err, 'Unable to create account.'));
       return null;
     } finally {
       if (mountedRef.current) setAuthenticating(false);
