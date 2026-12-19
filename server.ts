@@ -39,6 +39,27 @@ const IS_PROD = process.env['NODE_ENV'] === 'production';
 async function start() {
   const app = express();
   app.set('trust proxy', 1);
+  // CORS: only the configured origins may call the API cross-origin.
+  const allowedOrigins = (process.env['CORS_ORIGIN'] || 'http://localhost:3000')
+    .split(',')
+    .map((o) => o.trim())
+    .filter(Boolean);
+  app.use((req, res, next) => {
+    const origin = req.headers.origin;
+    if (origin && allowedOrigins.includes(origin)) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Credentials', 'true');
+      res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, X-Correlation-ID');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+      res.setHeader('Access-Control-Max-Age', '600');
+    }
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
   app.use(securityHeaders);
   app.use(correlationMiddleware);
   // Paystack webhook requires exact raw JSON bytes for HMAC-SHA512 verification

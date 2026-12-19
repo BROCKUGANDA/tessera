@@ -79,6 +79,43 @@ function hasEnv(name: string): boolean {
 export function createScimRouter(): Router {
   const router = Router();
 
+  // Verifies signed JWT bearer tokens (FortiOS-style gen-token):
+  //   - HS256/384/512 with SCIM_JWT_SECRET (pre-shared key)
+  //   - RS256/384/512 with SCIM_JWT_PUBLIC_KEY (certificate public key)
+  function verifyScimJwt(raw: string): { ok: boolean; reason?: string } {
+    const parts = raw.split('.');
+    if (parts.length !== 3) return { ok: false, reason: 'Malformed JWT.' };
+    let header: { alg?: string };
+    let payload: { exp?: number; iat?: number };
+    try {
+      header = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf8'));
+      payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
+    } catch {
+      return { ok: false, reason: 'Malformed JWT segments.' };
+    }
+    if (payload.exp && payload.exp * 1000 < Date.now()) return { ok: false, reason: 'Token expired.' };
+    const signingInput = Buffer.from(`${parts[0]}.${parts[1]}`);
+    const signature = Buffer.from(parts[2], 'base64url');
+    const alg = header.alg || '';
+    try {
+      if (alg.startsWith('HS')) {
+        const secret = (process.env['SCIM_JWT_SECRET'] || '').trim();
+        if (!secret) return { ok: false, reason: 'SCIM_JWT_SECRET not configured.' };
+        const expected = crypto.createHmac(alg === 'HS384' ? 'sha384' : alg === 'HS512' ? 'sha512' : 'sha256', secret).update(signingInput).digest();
+        return crypto.timingSafeEqual(expected, signature) ? { ok: true } : { ok: false, reason: 'Invalid signature.' };
+      }
+      if (alg.startsWith('RS')) {
+        const publicKey = (process.env['SCIM_JWT_PUBLIC_KEY'] || '').replace(/\\n/g, '\n').trim();
+        if (!publicKey) return { ok: false, reason: 'SCIM_JWT_PUBLIC_KEY not configured.' };
+        const hash = alg === 'RS384' ? 'sha384' : alg === 'RS512' ? 'sha512' : 'sha256';
+        return crypto.verify(hash, signingInput, publicKey, signature) ? { ok: true } : { ok: false, reason: 'Invalid signature.' };
+      }
+      return { ok: false, reason: `Unsupported alg ${alg}.` };
+    } catch {
+      return { ok: false, reason: 'Signature verification failed.' };
+    }
+  }
+
   async function authScim(req: Request, res: Response): Promise<typeof s.scimTokens.$inferSelect | null> {
     const header = req.headers.authorization || '';
     if (!header.startsWith('Bearer ')) {
@@ -86,6 +123,29 @@ export function createScimRouter(): Router {
       return null;
     }
     const raw = header.slice(7).trim();
+
+    // Signed JWT bearer token path (FortiOS / enterprise IdP generated).
+    if (raw.split('.').length === 3 && (process.env['SCIM_JWT_SECRET'] || process.env['SCIM_JWT_PUBLIC_KEY'])) {
+      const jwt = verifyScimJwt(raw);
+      if (!jwt.ok) {
+        res.status(401).json({ schemas: ['urn:ietf:params:scim:api:messages:2.0:Error'], detail: jwt.reason || 'Invalid bearer token.', status: '401' });
+        return null;
+      }
+      // JWT bearer is trusted for the configured SCIM tenant only.
+      const tenantId = (process.env['SCIM_JWT_TENANT_ID'] || '').trim();
+      if (!tenantId) {
+        res.status(500).json({ schemas: ['urn:ietf:params:scim:api:messages:2.0:Error'], detail: 'SCIM_JWT_TENANT_ID not configured.', status: '500' });
+        return null;
+      }
+      const [tok] = await db.select().from(s.scimTokens).where(and(eq(s.scimTokens.organizationId, tenantId), eq(s.scimTokens.revoked, false))).limit(1);
+      if (!tok) {
+        res.status(401).json({ schemas: ['urn:ietf:params:scim:api:messages:2.0:Error'], detail: 'No active SCIM provisioning token for the configured tenant.', status: '401' });
+        return null;
+      }
+      await db.update(s.scimTokens).set({ lastUsedAt: new Date() }).where(eq(s.scimTokens.id, tok.id));
+      return tok;
+    }
+
     const hash = hashSecretToken(raw);
     const [tok] = await db
       .select()
