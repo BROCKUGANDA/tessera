@@ -33,7 +33,7 @@ function mapFirebaseAuthError(err: unknown, fallback: string): string {
     case 'auth/popup-blocked':
       return 'Your browser blocked the sign-in popup. Allow popups for this site and try again.';
     case 'auth/operation-not-allowed':
-      return 'Email-and-password sign-in is currently disabled in Firebase Console. Enable the Email/Password provider in Firebase Authentication, or use Google Sign-In.';
+      return 'Email-and-password sign-in is currently disabled in Firebase Console. Enable the Email/Password provider in Firebase Authentication, or use Google Sign-In or Enterprise SSO.';
     case 'auth/invalid-credential':
     case 'auth/wrong-password':
     case 'auth/user-not-found':
