@@ -159,13 +159,23 @@ export function AuthPage({ variant }: { variant: AuthVariant }) {
     }
   };
 
+  // Only the control the person actually used shows a loading spinner.
+  const [pendingAction, setPendingAction] = useState<'email' | 'google' | 'sandbox' | null>(null);
+
   const handleGoogle = async () => {
-    const loaded = await signInGoogle();
-    routeAfterAuth(loaded);
+    if (pendingAction) return;
+    setPendingAction('google');
+    try {
+      const loaded = await signInGoogle();
+      routeAfterAuth(loaded);
+    } finally {
+      setPendingAction(null);
+    }
   };
 
   const handleEmailSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    if (pendingAction) return;
     setNotice(null);
     if (variant === 'sign-up') {
       if (!acceptedTerms) {
@@ -176,12 +186,22 @@ export function AuthPage({ variant }: { variant: AuthVariant }) {
         setNotice('Please choose a stronger password (at least 8 characters with mixed character types).');
         return;
       }
-      const loaded = await signUpEmail(fullName, email, password);
-      routeAfterAuth(loaded);
+      setPendingAction('email');
+      try {
+        const loaded = await signUpEmail(fullName, email, password);
+        routeAfterAuth(loaded);
+      } finally {
+        setPendingAction(null);
+      }
       return;
     }
-    const loaded = await signInEmail(email, password);
-    routeAfterAuth(loaded);
+    setPendingAction('email');
+    try {
+      const loaded = await signInEmail(email, password);
+      routeAfterAuth(loaded);
+    } finally {
+      setPendingAction(null);
+    }
   };
 
   const handleResetSubmit = async (e: FormEvent) => {
@@ -229,8 +249,14 @@ export function AuthPage({ variant }: { variant: AuthVariant }) {
   };
 
   const handleSandbox = async () => {
-    const loaded = await startSandbox('org_admin');
-    if (loaded) navigate(nextPath);
+    if (pendingAction) return;
+    setPendingAction('sandbox');
+    try {
+      const loaded = await startSandbox('org_admin');
+      if (loaded) navigate(nextPath);
+    } finally {
+      setPendingAction(null);
+    }
   };
 
   const strengthColors = ['bg-line', 'bg-tone-danger', 'bg-tone-warn', 'bg-warm', 'bg-tone-ok'];
@@ -421,7 +447,7 @@ export function AuthPage({ variant }: { variant: AuthVariant }) {
                   </div>
                 )}
 
-                <Button type="submit" variant="primary" size="lg" className="w-full" loading={authenticating}>
+                <Button type="submit" variant="primary" size="lg" className="w-full" loading={pendingAction === 'email'}>
                   <span>{variant === 'sign-up' ? 'Create account with Email' : 'Sign in with Email'}</span>
                   <ArrowRight className="h-4 w-4" />
                 </Button>
@@ -435,10 +461,10 @@ export function AuthPage({ variant }: { variant: AuthVariant }) {
               </div>
 
               <div className="grid gap-2.5 sm:grid-cols-2">
-                <Button variant="secondary" size="md" loading={authenticating} onClick={handleGoogle}>
+                <Button variant="secondary" size="md" loading={pendingAction === 'google'} onClick={handleGoogle}>
                   Google Sign-In
                 </Button>
-                <Button variant="secondary" size="md" loading={authenticating} onClick={handleSandbox}>
+                <Button variant="secondary" size="md" loading={pendingAction === 'sandbox'} onClick={handleSandbox}>
                   Explore Sandbox
                 </Button>
               </div>
@@ -499,7 +525,7 @@ export function AuthPage({ variant }: { variant: AuthVariant }) {
                   placeholder="name@organization.com"
                 />
               </Field>
-              <Button type="submit" variant="primary" className="w-full" loading={authenticating} disabled={cooldown > 0}>
+              <Button type="submit" variant="primary" className="w-full" loading={pendingAction === 'email'} disabled={cooldown > 0}>
                 {cooldown > 0 ? `Resend available in ${cooldown}s` : 'Send password reset email'}
               </Button>
               <Link to="/auth/sign-in" className="block text-center text-xs text-[#4B303B] underline">
@@ -520,10 +546,10 @@ export function AuthPage({ variant }: { variant: AuthVariant }) {
                   : 'Click the verification link in your inbox, then refresh your status below.'}
               </p>
               <div className="flex flex-wrap gap-2">
-                <Button size="sm" variant="primary" onClick={handleReloadVerify} loading={authenticating}>
+                <Button size="sm" variant="primary" onClick={handleReloadVerify} loading={pendingAction === 'email'}>
                   I have verified
                 </Button>
-                <Button size="sm" variant="secondary" onClick={handleResendVerify} disabled={cooldown > 0 || authenticating}>
+                <Button size="sm" variant="secondary" onClick={handleResendVerify} disabled={cooldown > 0 || pendingAction !== null}>
                   {cooldown > 0 ? `Wait ${cooldown}s` : 'Resend email'}
                 </Button>
               </div>
