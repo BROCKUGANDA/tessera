@@ -12,6 +12,7 @@ import {
 } from '../../db/seed.ts';
 import type { RoleKey } from '../../domain/policyEngine.ts';
 import { hashSecretToken } from '../../domain/securityGuards.ts';
+import { verifySessionJwt } from '../services/workos.ts';
 
 // Ephemeral in-memory HMAC secret for isolated sandbox preview tokens (never written to disk or .env.example).
 const SANDBOX_SIGNING_KEY =
@@ -169,6 +170,30 @@ export async function requireAuth(
       res.status(500).json({ error: 'Failed to initialize demonstration workspace.' });
       return;
     }
+  }
+
+  // Path 3: Tessera SSO session JWT (HS256 signed with SESSION_SECRET, issued
+  // after a verified WorkOS SSO callback). Never accepted for sandbox tenants.
+  const sessionClaims = verifySessionJwt(token);
+  if (sessionClaims) {
+    const [userRow] = await db.select().from(s.users).where(eq(s.users.id, sessionClaims.sub));
+    if (!userRow) {
+      res.status(401).json({ error: 'SSO session references an unknown user.' });
+      return;
+    }
+    const isAdmin = userRow.platformRole === 'platform_admin' || userRow.email.toLowerCase() === INITIAL_ADMIN_EMAIL;
+    req.actor = {
+      userId: userRow.id,
+      uid: `sso_${userRow.uid}`,
+      email: userRow.email,
+      displayName: userRow.displayName,
+      organizationId: sessionClaims.org,
+      role: isAdmin ? 'platform_admin' : ((sessionClaims.role as RoleKey) || 'member'),
+      platformRole: isAdmin ? 'platform_admin' : 'user',
+      isSandbox: false,
+    };
+    next();
+    return;
   }
 
   // Path 2: Cryptographically verified Firebase Auth ID token

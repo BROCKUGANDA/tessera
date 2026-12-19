@@ -33,7 +33,11 @@ export const resendVerificationEmail = async () => {
   if (!auth.currentUser) throw new Error('No active signed-in user.');
   await sendEmailVerification(auth.currentUser);
 };
-export const logOut = () => signOut(auth);
+export const logOut = async () => {
+  setSsoSessionToken(null);
+  setSandboxToken(null);
+  await signOut(auth);
+};
 
 // In-memory-only sandbox bearer token (NEVER stored in localStorage/sessionStorage).
 let sandboxTokenMemory: string | null = null;
@@ -46,6 +50,32 @@ export function getSandboxToken(): string | null {
   return sandboxTokenMemory;
 }
 
+// WorkOS SSO session token (short-lived HS256 JWT issued by the server).
+// Kept in sessionStorage so a refresh in the same tab keeps the session,
+// and cleared on sign-out.
+const SSO_SESSION_KEY = 'tessera_sso_session';
+let ssoSessionMemory: string | null = null;
+
+export function setSsoSessionToken(token: string | null): void {
+  ssoSessionMemory = token;
+  try {
+    if (token) window.sessionStorage.setItem(SSO_SESSION_KEY, token);
+    else window.sessionStorage.removeItem(SSO_SESSION_KEY);
+  } catch {
+    // Storage restricted: memory-only fallback.
+  }
+}
+
+export function getSsoSessionToken(): string | null {
+  if (ssoSessionMemory) return ssoSessionMemory;
+  try {
+    ssoSessionMemory = window.sessionStorage.getItem(SSO_SESSION_KEY);
+  } catch {
+    ssoSessionMemory = null;
+  }
+  return ssoSessionMemory;
+}
+
 export async function apiFetch(input: string, init: RequestInit = {}): Promise<Response> {
   const headers = new Headers(init.headers);
   if (typeof init.body === 'string' && !headers.has('Content-Type')) {
@@ -54,11 +84,14 @@ export async function apiFetch(input: string, init: RequestInit = {}): Promise<R
 
   await auth.authStateReady();
   const user = auth.currentUser;
-  if (user && !sandboxTokenMemory) {
+  const ssoToken = getSsoSessionToken();
+  if (sandboxTokenMemory) {
+    headers.set('Authorization', `Bearer ${sandboxTokenMemory}`);
+  } else if (ssoToken) {
+    headers.set('Authorization', `Bearer ${ssoToken}`);
+  } else if (user) {
     const token = await user.getIdToken();
     headers.set('Authorization', `Bearer ${token}`);
-  } else if (sandboxTokenMemory) {
-    headers.set('Authorization', `Bearer ${sandboxTokenMemory}`);
   }
 
   return fetch(input, { ...init, headers });

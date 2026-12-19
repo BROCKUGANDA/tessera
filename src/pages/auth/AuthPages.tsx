@@ -67,6 +67,29 @@ export function AuthPage({ variant }: { variant: AuthVariant }) {
   const inviteToken = params.get('token') || '';
   const refCode = params.get('ref') || '';
   const copy = COPY[variant];
+  const [ssoOpen, setSsoOpen] = useState(false);
+  const [ssoOrg, setSsoOrg] = useState('');
+  const [ssoError, setSsoError] = useState<string | null>(null);
+  const [ssoLoading, setSsoLoading] = useState(false);
+  const ssoFailure = params.get('sso');
+
+  const handleSso = async () => {
+    setSsoLoading(true);
+    setSsoError(null);
+    try {
+      const query = new URLSearchParams();
+      const value = ssoOrg.trim();
+      if (value.startsWith('connection_')) query.set('connection', value);
+      else if (value.startsWith('org_')) query.set('organization', value);
+      else if (value) query.set('organization', value);
+      else query.set('provider', 'GoogleOAuth');
+      const data = await apiJson<{ url: string }>(`/api/v1/auth/workos/authorize?${query.toString()}`);
+      window.location.assign(data.url);
+    } catch (err) {
+      setSsoError(err instanceof Error ? err.message : 'Enterprise SSO could not be started.');
+      setSsoLoading(false);
+    }
+  };
 
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
@@ -419,6 +442,45 @@ export function AuthPage({ variant }: { variant: AuthVariant }) {
                   Explore Sandbox
                 </Button>
               </div>
+
+              <div className="space-y-2.5">
+                <Button
+                  variant="secondary"
+                  size="md"
+                  className="w-full"
+                  aria-expanded={ssoOpen}
+                  onClick={() => setSsoOpen((v) => !v)}
+                >
+                  <ShieldCheck className="h-4 w-4" />
+                  Enterprise SSO
+                </Button>
+                {ssoOpen && (
+                  <div className="space-y-2.5 rounded-[5px] border border-[#DFD2C5] bg-white p-4">
+                    <Field
+                      label="Organization or connection ID"
+                      hint="WorkOS organization (org_…) or connection (connection_…). Leave blank to continue with Google OAuth."
+                    >
+                      <Input
+                        value={ssoOrg}
+                        onChange={(e) => setSsoOrg(e.target.value)}
+                        placeholder="org_…"
+                        autoComplete="off"
+                      />
+                    </Field>
+                    {ssoError && <p className="text-xs text-[#8A2937]">{ssoError}</p>}
+                    {ssoFailure && !ssoError && (
+                      <p className="text-xs text-[#8A2937]">
+                        Single sign-on could not be completed ({ssoFailure}). Please try again.
+                      </p>
+                    )}
+                    <Button size="sm" variant="primary" loading={ssoLoading} onClick={handleSso}>
+                      Continue with SSO
+                      <ArrowRight className="h-3.5 w-3.5" />
+                    </Button>
+                  </div>
+                )}
+              </div>
+
               <p className="text-[11px] leading-relaxed text-[#614E53]">
                 Explore the platform instantly with the synthetic demonstration workspace — no sign-up required.
                 Your data stays private and isolated to your session.
@@ -491,6 +553,49 @@ export function AuthPage({ variant }: { variant: AuthVariant }) {
             </>
           )}
         </p>
+      </div>
+    </div>
+  );
+}
+
+// Completes the WorkOS SSO redirect: reads the short-lived session token from
+// the URL fragment (never sent to servers), activates it, then enters the app.
+export function SsoCompletePage() {
+  const { completeSso } = useAuth();
+  const navigate = useNavigate();
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    const hash = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+    const token = hash.get('token') || '';
+    const rawNext = hash.get('next') || '/app/home';
+    const next = rawNext.startsWith('/') && !rawNext.startsWith('//') ? rawNext : '/app/home';
+    // Strip the fragment immediately so the token is not kept in history.
+    window.history.replaceState(null, '', window.location.pathname);
+    if (!token) {
+      setFailed(true);
+      return;
+    }
+    void completeSso(token).then((me) => {
+      if (me) navigate(next, { replace: true });
+      else setFailed(true);
+    });
+  }, [completeSso, navigate]);
+
+  return (
+    <div className="flex min-h-screen items-center justify-center bg-salon-ivory p-6">
+      <div className="w-full max-w-sm space-y-4 rounded-[6px] border border-[#DFD2C5] bg-white p-6 text-center">
+        <TesseraMark tone="dark" size="md" className="justify-center" />
+        {failed ? (
+          <>
+            <p className="text-sm text-[#433438]">Your single sign-on session could not be verified.</p>
+            <Link to="/auth/sign-in" className="text-sm font-medium text-[#4B303B] underline">
+              Return to sign in
+            </Link>
+          </>
+        ) : (
+          <p className="text-sm text-[#433438]">Completing secure sign-in???</p>
+        )}
       </div>
     </div>
   );

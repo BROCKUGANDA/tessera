@@ -27,6 +27,7 @@ import { createEnterpriseRouter, createScimRouter } from './src/server/routes/en
 import { createWorkspaceRouter } from './src/server/routes/workspace.ts';
 import { createExtensionsRouter } from './src/server/routes/extensions.ts';
 import { createCollaborationRouter } from './src/server/routes/collaboration.ts';
+import { createWorkosSsoRouter } from './src/server/routes/workosSso.ts';
 import { createRemoteTestAgentRouter } from './src/server/services/a2aGateway.ts';
 import { buildOpenApiSpec } from './src/server/services/openapi.ts';
 import { isAiConfigured } from './src/server/services/ai.ts';
@@ -274,6 +275,9 @@ async function start() {
 
   // SCIM 2.0 provisioning API (bearer-token authenticated, tenant-scoped)
   app.use('/api/scim/v2', rateLimit({ capacity: 120, refillPerSecond: 3 }), createScimRouter());
+
+  // Public SSO endpoints (WorkOS) must be registered before requireAuth.
+  app.use('/api/v1', createWorkosSsoRouter());
 
   // Protected versioned API
   const apiLimiter = rateLimit({ capacity: 240, refillPerSecond: 8 });

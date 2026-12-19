@@ -12,10 +12,12 @@ import {
   auth,
   apiJson,
   getSandboxToken,
+  getSsoSessionToken,
   logOut,
   requestPasswordReset,
   resendVerificationEmail,
   setSandboxToken,
+  setSsoSessionToken,
   signInWithEmail,
   signInWithGoogle,
   signUpWithEmail,
@@ -64,6 +66,7 @@ interface AuthContextValue {
   switchSandboxPersona: (persona: RoleKey) => Promise<void>;
   resetSandbox: () => Promise<void>;
   signOutAll: () => Promise<void>;
+  completeSso: (sessionToken: string) => Promise<MeResponse | null>;
   clearError: () => void;
 }
 
@@ -84,7 +87,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const refreshMe = useCallback(async (): Promise<MeResponse | null> => {
-    if (!auth.currentUser && !getSandboxToken()) {
+    if (!auth.currentUser && !getSandboxToken() && !getSsoSessionToken()) {
       if (mountedRef.current) setMe(null);
       return null;
     }
@@ -107,7 +110,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (fbUser) => {
-      if (getSandboxToken()) {
+      if (getSandboxToken() || getSsoSessionToken()) {
         if (mountedRef.current) setLoading(false);
         return;
       }
@@ -253,6 +256,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const signOutAll = useCallback(async () => {
     setSandboxToken(null);
+    setSsoSessionToken(null);
     if (auth.currentUser) {
       await logOut().catch(() => undefined);
     }
@@ -261,6 +265,26 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setError(null);
     }
   }, []);
+
+  // Completes a WorkOS SSO redirect: stores the short-lived session JWT and
+  // loads the authenticated profile.
+  const completeSso = useCallback(
+    async (sessionToken: string): Promise<MeResponse | null> => {
+      setAuthenticating(true);
+      setError(null);
+      try {
+        setSandboxToken(null);
+        setSsoSessionToken(sessionToken);
+        return await refreshMe();
+      } catch (err) {
+        if (mountedRef.current) setError(err instanceof Error ? err.message : 'SSO session could not be verified.');
+        return null;
+      } finally {
+        if (mountedRef.current) setAuthenticating(false);
+      }
+    },
+    [refreshMe],
+  );
 
   const clearError = useCallback(() => setError(null), []);
 
@@ -281,6 +305,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         switchSandboxPersona,
         resetSandbox,
         signOutAll,
+        completeSso,
         clearError,
       }}
     >

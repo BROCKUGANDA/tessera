@@ -27,7 +27,7 @@ import {
 } from './pages/public/SubPages';
 import { ContactPage } from './pages/public/ContactPage';
 import { ChangelogPage, StatusPage } from './pages/public/PublicExtrasPage';
-import { AuthPage } from './pages/auth/AuthPages';
+import { AuthPage, SsoCompletePage } from './pages/auth/AuthPages';
 import { OnboardingPage } from './pages/auth/OnboardingPage';
 import { HomeDashboard } from './pages/app/HomeDashboard';
 import { IntentionsPage } from './pages/app/IntentionsPage';
@@ -193,6 +193,7 @@ export default function App() {
                 <Route path="/auth/recover" element={<AuthPage variant="recover" />} />
                 <Route path="/auth/reset" element={<AuthPage variant="reset" />} />
                 <Route path="/auth/invitation" element={<AuthPage variant="invitation" />} />
+                <Route path="/auth/sso-complete" element={<SsoCompletePage />} />
                 <Route
                   path="/auth/complete-profile"
                   element={

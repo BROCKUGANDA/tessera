@@ -10,43 +10,117 @@ export function isWorkOsConfigured(): boolean {
   return Boolean((process.env['WORKOS_API_KEY'] || '').trim());
 }
 
-function headers(): Record<string, string> {
-  return {
-    Authorization: `Bearer ${(process.env['WORKOS_API_KEY'] || '').trim()}`,
-    'Content-Type': 'application/json',
-  };
+export function workosClientId(): string {
+  return (process.env['WORKOS_CLIENT_ID'] || '').trim();
 }
 
-// WorkOS AuthKit / SSO authorization URL for an organization connection.
+// ── Session JWT (HS256, signed with SESSION_SECRET) ─────────────────────────
+// Issued after a successful WorkOS SSO callback and accepted by requireAuth.
+
+const SESSION_ISSUER = 'tessera-sso';
+
+export interface SessionClaims {
+  sub: string; // user id
+  org: string; // organization id
+  role: string;
+  name: string;
+  email: string;
+  iat: number;
+  exp: number;
+  iss: string;
+}
+
+function b64url(input: Buffer | string): string {
+  return Buffer.from(input).toString('base64url');
+}
+
+export function mintSessionJwt(claims: Omit<SessionClaims, 'iat' | 'exp' | 'iss'>, ttlSeconds = 3600): string {
+  const secret = (process.env['SESSION_SECRET'] || '').trim();
+  if (!secret) throw new Error('SESSION_SECRET not configured.');
+  const now = Math.floor(Date.now() / 1000);
+  const header = b64url(JSON.stringify({ alg: 'HS256', typ: 'JWT' }));
+  const payload = b64url(JSON.stringify({ ...claims, iss: SESSION_ISSUER, iat: now, exp: now + ttlSeconds }));
+  const sig = crypto.createHmac('sha256', secret).update(`${header}.${payload}`).digest('base64url');
+  return `${header}.${payload}.${sig}`;
+}
+
+export function verifySessionJwt(token: string): SessionClaims | null {
+  const secret = (process.env['SESSION_SECRET'] || '').trim();
+  if (!secret) return null;
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+  try {
+    const header = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf8')) as { alg?: string };
+    if (header.alg !== 'HS256') return null;
+    const expected = crypto.createHmac('sha256', secret).update(`${parts[0]}.${parts[1]}`).digest();
+    const provided = Buffer.from(parts[2], 'base64url');
+    if (expected.length !== provided.length || !crypto.timingSafeEqual(expected, provided)) return null;
+    const claims = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as SessionClaims;
+    if (claims.iss !== SESSION_ISSUER) return null;
+    if (claims.exp * 1000 < Date.now()) return null;
+    return claims;
+  } catch {
+    return null;
+  }
+}
+
+// ── WorkOS SSO ──────────────────────────────────────────────────────────────
+
+// Authorization URL. Prefer `connection` (SAML/OIDC) or `organization`;
+// fall back to provider (GoogleOAuth etc.) for OAuth connections.
 export function buildSsoAuthorizationUrl(params: {
-  organizationId: string;
   redirectUri: string;
+  organization?: string;
+  connection?: string;
+  provider?: string;
   state?: string;
-}): { configured: boolean; url: string | null } {
-  const clientId = (process.env['WORKOS_CLIENT_ID'] || '').trim();
+}): { configured: boolean; url: string | null; error?: string } {
+  const clientId = workosClientId();
   if (!isWorkOsConfigured() || !clientId) return { configured: false, url: null };
-  const url = new URL('https://api.workos.com/sso/authorize');
+  if (!params.organization && !params.connection && !params.provider) {
+    return { configured: true, url: null, error: 'Provide organization, connection or provider.' };
+  }
+  const url = new URL(`${API_BASE}/sso/authorize`);
   url.searchParams.set('client_id', clientId);
-  url.searchParams.set('organization', params.organizationId);
   url.searchParams.set('redirect_uri', params.redirectUri);
+  url.searchParams.set('response_type', 'code');
+  if (params.organization) url.searchParams.set('organization', params.organization);
+  if (params.connection) url.searchParams.set('connection', params.connection);
+  if (params.provider) url.searchParams.set('provider', params.provider);
   if (params.state) url.searchParams.set('state', params.state);
   return { configured: true, url: url.toString() };
 }
 
-// Exchange the SSO code for a profile.
-export async function exchangeSsoCode(code: string): Promise<{ configured: boolean; profile: unknown | null; error?: string }> {
-  const clientId = (process.env['WORKOS_CLIENT_ID'] || '').trim();
+export interface WorkOsProfile {
+  id: string;
+  email: string;
+  firstName?: string | null;
+  lastName?: string | null;
+  organizationId?: string | null;
+  connectionId?: string | null;
+  rawAttributes?: Record<string, unknown>;
+}
+
+// Exchange the SSO code for a profile (code valid 5 minutes).
+export async function exchangeSsoCode(code: string): Promise<{ configured: boolean; profile: WorkOsProfile | null; error?: string }> {
+  const clientId = workosClientId();
   const clientSecret = (process.env['WORKOS_API_KEY'] || '').trim();
   if (!isWorkOsConfigured() || !clientId) return { configured: false, profile: null };
   try {
     const res = await fetch(`${API_BASE}/sso/token`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ grant_type: 'authorization_code', code, client_id: clientId, client_secret: clientSecret }),
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        grant_type: 'authorization_code',
+        code,
+        client_id: clientId,
+        client_secret: clientSecret,
+      }).toString(),
     });
     if (!res.ok) return { configured: true, profile: null, error: `WorkOS token exchange failed (${res.status}).` };
-    const data = (await res.json()) as { profile?: unknown };
-    return { configured: true, profile: data.profile ?? null };
+    const data = (await res.json()) as { profile?: WorkOsProfile };
+    if (!data.profile?.email) return { configured: true, profile: null, error: 'WorkOS returned no profile.' };
+    return { configured: true, profile: data.profile };
   } catch (e) {
     return { configured: true, profile: null, error: e instanceof Error ? e.message : 'WorkOS request failed.' };
   }
@@ -56,7 +130,9 @@ export async function exchangeSsoCode(code: string): Promise<{ configured: boole
 export async function listDirectoryUsers(directoryId: string): Promise<{ configured: boolean; users: unknown[] }> {
   if (!isWorkOsConfigured()) return { configured: false, users: [] };
   try {
-    const res = await fetch(`${API_BASE}/directory_sync/directories/${encodeURIComponent(directoryId)}/users`, { headers: headers() });
+    const res = await fetch(`${API_BASE}/directory_sync/directories/${encodeURIComponent(directoryId)}/users`, {
+      headers: { Authorization: `Bearer ${(process.env['WORKOS_API_KEY'] || '').trim()}` },
+    });
     if (!res.ok) return { configured: true, users: [] };
     const data = (await res.json()) as { data?: unknown[] };
     return { configured: true, users: data.data ?? [] };
