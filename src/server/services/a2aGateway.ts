@@ -303,6 +303,18 @@ export async function dispatchA2ADiscovery(params: {
       break;
     }
     if (bearerError) {
+      await appendAuditEvent({
+        organizationId: params.organizationId,
+        actorUserId: params.userId,
+        actorLabel: params.actorLabel,
+        action: 'a2a.oauth_token_failed',
+        resourceType: 'remote_agent',
+        resourceId: params.remoteAgentId,
+        outcome: 'error',
+        summary: `OAuth token exchange failed for remote agent "${params.remoteAgentId}" after refresh retry: ${bearerError.error}`,
+        correlationId: params.correlationId,
+        isDemo: params.isDemo,
+      });
       return {
         ok: false,
         status: bearerError.status,
@@ -335,10 +347,25 @@ export async function dispatchA2ADiscovery(params: {
 
     return { ok: res.ok, status: res.status, nonce, latencyMs, response: data };
   } catch (err) {
+    const remoteUnavailable = err instanceof Error && err.name === 'AbortError';
+    await appendAuditEvent({
+      organizationId: params.organizationId,
+      actorUserId: params.userId,
+      actorLabel: params.actorLabel,
+      action: 'a2a.remote_unavailable',
+      resourceType: 'remote_agent',
+      resourceId: params.remoteAgentId,
+      outcome: 'error',
+      summary: remoteUnavailable
+        ? `Remote agent "${params.remoteAgentId}" timed out during A2A dispatch.`
+        : `A2A dispatch to "${params.remoteAgentId}" failed: ${err instanceof Error ? err.message : String(err)}`,
+      correlationId: params.correlationId,
+      isDemo: params.isDemo,
+    });
     return {
       ok: false,
       status: 504,
-      error: err instanceof Error && err.name === 'AbortError' ? 'A2A remote agent timed out.' : 'A2A request failed.',
+      error: remoteUnavailable ? 'A2A remote agent timed out.' : 'A2A request failed.',
     };
   } finally {
     clearTimeout(timer);

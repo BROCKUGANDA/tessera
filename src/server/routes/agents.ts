@@ -429,6 +429,7 @@ export function createAgentsRouter(): Router {
         agentId: parsed.data.agentId,
         toolKey: parsed.data.toolKey,
         query: parsed.data.query,
+        humanApproved: Boolean((req.body as { humanApproved?: boolean })?.humanApproved),
         correlationId: req.correlationId,
         isDemo: actor.isSandbox,
       });
@@ -737,6 +738,46 @@ export function createAgentsRouter(): Router {
       res.json({ ok: true });
     } catch {
       res.status(500).json({ error: 'Unable to remove block.' });
+    }
+  });
+
+  // POST /privacy/account/deletion-request (grace-period deletion request; consent revoked immediately)
+  router.post('/privacy/account/deletion-request', async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      const reason = String((req.body as { reason?: string })?.reason || '').slice(0, 400);
+      const [updated] = await db
+        .update(s.users)
+        .set({ status: 'pending_deletion', updatedAt: new Date() })
+        .where(and(eq(s.users.id, actor.userId), eq(s.users.status, 'active')))
+        .returning({ id: s.users.id, status: s.users.status });
+      if (!updated) {
+        res.status(409).json({ error: 'Account deletion request could not be filed (account not active).' });
+        return;
+      }
+      await db
+        .update(s.consentRecords)
+        .set({ revocationState: 'revoked' })
+        .where(and(eq(s.consentRecords.userId, actor.userId), eq(s.consentRecords.revocationState, 'active')));
+      await db
+        .update(s.suppressionRules)
+        .set({ active: false })
+        .where(and(eq(s.suppressionRules.organizationId, actor.organizationId), eq(s.suppressionRules.subjectKey, actor.userId)));
+      await appendAuditEvent({
+        organizationId: actor.organizationId,
+        actorUserId: actor.userId,
+        actorLabel: actor.displayName,
+        action: 'privacy.account_deletion_requested',
+        resourceType: 'user',
+        resourceId: actor.userId,
+        outcome: 'allowed',
+        summary: `Account deletion requested (grace period pending_deletion). Linked consents revoked and suppression rules disabled.${reason ? ` Reason: ${reason}` : ''}`,
+        correlationId: req.correlationId,
+        isDemo: actor.isSandbox,
+      });
+      res.json({ ok: true, status: 'pending_deletion', consentRevoked: true });
+    } catch {
+      res.status(500).json({ error: 'Unable to file account deletion request.' });
     }
   });
 

@@ -1485,25 +1485,27 @@ export function createEnterpriseRouter(): Router {
       }
 
       let imported = 0;
-      for (const r of toImport) {
-        const companyPart = r.company ? ` in ${r.industry}` : '';
-        await db.insert(s.people).values({
-          id: `per_imp_${crypto.randomBytes(6).toString('hex')}`,
-          organizationId: actor.organizationId,
-          fullName: r.fullName,
-          anonymizedDescriptor: `${r.title}${companyPart} (${r.region})`,
-          title: r.title,
-          email: r.email || null,
-          industry: r.industry,
-          region: r.region,
-          visibilityScope: parsed.data.visibilityScope,
-          ownerUserId: actor.userId,
-          source: `import_${parsed.data.format}`,
-          verificationStatus: 'user_declared',
-          isDemo: actor.isSandbox,
-        });
-        imported++;
-      }
+      await db.transaction(async (tx) => {
+        for (const r of toImport) {
+          const companyPart = r.company ? ` in ${r.industry}` : '';
+          await tx.insert(s.people).values({
+            id: `per_imp_${crypto.randomBytes(6).toString('hex')}`,
+            organizationId: actor.organizationId,
+            fullName: r.fullName,
+            anonymizedDescriptor: `${r.title}${companyPart} (${r.region})`,
+            title: r.title,
+            email: r.email || null,
+            industry: r.industry,
+            region: r.region,
+            visibilityScope: parsed.data.visibilityScope,
+            ownerUserId: actor.userId,
+            source: `import_${parsed.data.format}`,
+            verificationStatus: 'user_declared',
+            isDemo: actor.isSandbox,
+          });
+          imported++;
+        }
+      });
 
       await appendAuditEvent({
         organizationId: actor.organizationId,
@@ -1518,7 +1520,21 @@ export function createEnterpriseRouter(): Router {
       });
 
       res.status(201).json({ dryRun: false, imported, duplicates, skipped });
-    } catch {
+    } catch (err) {
+      const failActor = (req as AuthedRequest).actor;
+      await appendAuditEvent({
+        organizationId: failActor?.organizationId ?? '',
+        actorUserId: failActor?.userId ?? null,
+        actorLabel: failActor?.displayName ?? 'unknown',
+        action: 'contacts.import_failed',
+        resourceType: 'people',
+        resourceId: failActor?.organizationId ?? '',
+        outcome: 'error',
+        summary: 'Bulk contact import failed before completion; batch rolled back with no partial rows.',
+        correlationId: req.correlationId,
+        isDemo: failActor?.isSandbox ?? false,
+      }).catch(() => {});
+      console.error('Bulk import failed:', err instanceof Error ? err.message : err);
       res.status(500).json({ error: 'Unable to import contacts.' });
     }
   });

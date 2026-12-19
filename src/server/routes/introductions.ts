@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { Router } from 'express';
-import { and, asc, desc, eq } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../../db/index.ts';
 import * as s from '../../db/schema.ts';
@@ -15,6 +15,7 @@ import {
   type ParticipantRecord,
 } from '../../domain/introductionStateMachine.ts';
 import { evaluatePolicy } from '../../domain/policyEngine.ts';
+import { blockedEntityDecision, applyProposalAmendment, resolveIntroductionStatus, type BlockRule } from '../../domain/edgeFallbacks.ts';
 import { appendAuditEvent, recordSecurityEvent } from '../services/audit.ts';
 import { draftIntroBriefWithAi, AiUnavailableError } from '../services/ai.ts';
 
@@ -79,9 +80,15 @@ export function createIntroductionsRouter(): Router {
       }
     }
 
+    const resolution = resolveIntroductionStatus(
+      { state, expiresAt: proposal.expiresAt },
+      partRows.map((p) => toParticipantRecord(p)),
+    );
     return {
       ...proposal,
       isRevealed: revealed,
+      effectiveState: resolution.effectiveState,
+      staleUnresponded: resolution.stale ? resolution.unresponded : [],
       participants,
       events,
       room,
@@ -206,6 +213,29 @@ export function createIntroductionsRouter(): Router {
             eq(s.suppressionRules.active, true),
           ),
         );
+      const blockRowsRaw = await db
+        .select({ targetType: s.blocks.targetType, targetValue: s.blocks.targetValue })
+        .from(s.blocks)
+        .where(eq(s.blocks.userId, actor.userId));
+      const blockRows: BlockRule[] = blockRowsRaw.map((r) => ({
+        targetType: r.targetType as BlockRule['targetType'],
+        targetValue: r.targetValue,
+      }));
+      const [companyRow] = person.companyId
+        ? await db.select({ name: s.companies.name }).from(s.companies).where(eq(s.companies.id, person.companyId))
+        : [undefined];
+      const blockDecision = blockedEntityDecision(
+        {
+          id: person.id,
+          fullName: person.fullName,
+          email: person.email,
+          companyId: person.companyId,
+          companyName: companyRow?.name ?? null,
+          industry: person.industry,
+          region: person.region,
+        },
+        blockRows,
+      );
       const decision = evaluatePolicy({
         actorUserId: actor.userId,
         actorOrganizationId: actor.organizationId,
@@ -214,8 +244,9 @@ export function createIntroductionsRouter(): Router {
         visibilityScope: person.visibilityScope as 'public' | 'approved_network' | 'private_agent' | 'confidential_enterprise' | 'never_match',
         action: 'create_proposal',
         isSuppressed: supRows.length > 0,
+        isBlocked: blockDecision.blocked,
       });
-      if (!decision.allowed) {
+      if (blockDecision.blocked || !decision.allowed) {
         await appendAuditEvent({
           organizationId: actor.organizationId,
           actorUserId: actor.userId,
@@ -373,8 +404,17 @@ export function createIntroductionsRouter(): Router {
       }
 
       // Only sandbox sessions may simulate counterparty/connector responses for testing!
-      const isSimulated = parsed.data.actAsRole !== 'requester';
-      if (isSimulated && !actor.isSandbox) {
+      const isSimulated = actor.isSandbox && parsed.data.actAsRole !== 'requester';
+      let selfRole: 'requester' | 'counterparty' | 'connector' | null = null;
+      if (!actor.isSandbox) {
+        const [selfRoleRow] = await db
+          .select({ role: s.introductionParticipants.role })
+          .from(s.introductionParticipants)
+          .where(and(eq(s.introductionParticipants.proposalId, proposalId), eq(s.introductionParticipants.userId, actor.userId)))
+          .limit(1);
+        selfRole = selfRoleRow ? (selfRoleRow.role as 'requester' | 'counterparty' | 'connector') : null;
+      }
+      if (!actor.isSandbox && parsed.data.actAsRole !== (selfRole ?? 'requester')) {
         res.status(403).json({
           error: 'Only the designated participant may submit their own approval on live workspaces.',
         });
@@ -426,6 +466,31 @@ export function createIntroductionsRouter(): Router {
         }
         res.status(409).json({ error: evalResult.reason, code: evalResult.code });
         return;
+      }
+
+      if (evalResult.shouldReveal) {
+        const counterpartyParts = partRows.filter((p) => p.role === 'counterparty' && p.personId);
+        const visRows = counterpartyParts.length
+          ? await db
+              .select({ personId: s.people.id, visibilityScope: s.people.visibilityScope })
+              .from(s.people)
+              .where(inArray(s.people.id, counterpartyParts.map((p) => p.personId!)))
+          : [];
+        const optedOut = visRows.filter((v) => v.visibilityScope === 'never_match');
+        if (optedOut.length > 0) {
+          await recordSecurityEvent({
+            organizationId: actor.organizationId,
+            severity: 'medium',
+            eventType: 'consent_visibility_changed',
+            summary: `Reveal blocked: candidate visibility changed to never_match while approvals were pending (proposal ${proposalId}).`,
+            isDemo: actor.isSandbox,
+          });
+          res.status(409).json({
+            error: 'A participant changed their visibility after approvals were pending; coordinated reveal is blocked.',
+            code: 'VISIBILITY_CHANGED',
+          });
+          return;
+        }
       }
 
       const targetParticipant = partRows.find((p) => p.role === parsed.data.actAsRole)!;
@@ -580,6 +645,111 @@ export function createIntroductionsRouter(): Router {
     }
   });
 
+  // PATCH /api/v1/introductions/:id/edit (material amendment bumps version; prior approvals invalidated)
+  router.patch('/introductions/:id/edit', async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      const proposalId = String(req.params.id);
+      const schema = z.object({
+        title: z.string().min(3).max(160).optional(),
+        sharedOverlapReasons: z.array(z.string().min(2).max(160)).max(5).optional(),
+        anonymizedSummary: z.string().max(400).optional(),
+      });
+      const parsed = schema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Invalid amendment payload.' });
+        return;
+      }
+      if (!parsed.data.title && !parsed.data.sharedOverlapReasons && !parsed.data.anonymizedSummary) {
+        res.status(400).json({ error: 'Provide at least one material field to amend.' });
+        return;
+      }
+      const [proposal] = await db
+        .select()
+        .from(s.introductionProposals)
+        .where(and(eq(s.introductionProposals.id, proposalId), eq(s.introductionProposals.organizationId, actor.organizationId)));
+      if (!proposal) {
+        res.status(404).json({ error: 'Introduction proposal not found.' });
+        return;
+      }
+      if (proposal.createdByUserId !== actor.userId) {
+        res.status(403).json({ error: 'Only the proposal creator may amend a pending proposal.' });
+        return;
+      }
+      const partRows = await db
+        .select()
+        .from(s.introductionParticipants)
+        .where(eq(s.introductionParticipants.proposalId, proposalId));
+      const amendment = applyProposalAmendment({
+        id: proposal.id,
+        state: proposal.state as IntroductionState,
+        version: proposal.version,
+        requiresConnector: proposal.requiresConnector,
+        expiresAt: proposal.expiresAt,
+        participants: partRows.map(toParticipantRecord),
+      });
+      if (!amendment.ok) {
+        res.status(409).json({ error: amendment.reason, code: amendment.code });
+        return;
+      }
+      const oldVersion = proposal.version;
+      await db.transaction(async (tx) => {
+        await tx
+          .update(s.introductionProposals)
+          .set({
+            version: amendment.nextVersion!,
+            state: amendment.nextState!,
+            ...(parsed.data.title ? { title: parsed.data.title } : {}),
+            ...(parsed.data.sharedOverlapReasons ? { sharedOverlapReasons: parsed.data.sharedOverlapReasons } : {}),
+            ...(parsed.data.anonymizedSummary ? { anonymizedSummary: parsed.data.anonymizedSummary } : {}),
+            updatedAt: new Date(),
+          })
+          .where(eq(s.introductionProposals.id, proposalId));
+        for (const p of partRows) {
+          await tx
+            .update(s.introductionParticipants)
+            .set({ approvalStatus: 'pending', approvedVersion: null, respondedAt: null })
+            .where(eq(s.introductionParticipants.id, p.id));
+        }
+        await tx
+          .update(s.consentRecords)
+          .set({ revocationState: 'revoked' })
+          .where(
+            and(
+              eq(s.consentRecords.proposalId, proposalId),
+              eq(s.consentRecords.revocationState, 'active'),
+              sql`${s.consentRecords.requestedAction} LIKE ${`%_v${oldVersion}`}`,
+            ),
+          );
+        await tx.insert(s.introductionEvents).values({
+          id: `ie_${crypto.randomBytes(5).toString('hex')}`,
+          proposalId,
+          fromState: proposal.state as IntroductionState,
+          toState: amendment.nextState!,
+          actorLabel: actor.displayName,
+          summary: `Proposal amended to version ${amendment.nextVersion}; every prior approval for v${oldVersion} invalidated and re-approval required.`,
+        });
+      });
+      await appendAuditEvent({
+        organizationId: actor.organizationId,
+        actorUserId: actor.userId,
+        actorLabel: actor.displayName,
+        action: 'introduction.version_bumped',
+        resourceType: 'introduction',
+        resourceId: proposalId,
+        outcome: 'allowed',
+        summary: `Amended proposal "${proposal.title}" from v${oldVersion} to v${amendment.nextVersion}; prior approvals invalidated.`,
+        correlationId: req.correlationId,
+        isDemo: actor.isSandbox,
+      });
+      const projected = await loadProjectedProposal(proposalId, actor.organizationId, actor.userId);
+      res.json({ introduction: projected, previousVersion: oldVersion, nextVersion: amendment.nextVersion });
+    } catch (err) {
+      console.error('PATCH /introductions/:id/edit failed:', err instanceof Error ? err.message : err);
+      res.status(500).json({ error: 'Unable to amend introduction proposal.' });
+    }
+  });
+
   // POST /api/v1/introductions/:id/decline (non-leaking)
   router.post('/introductions/:id/decline', async (req: AuthedRequest, res) => {
     try {
@@ -590,7 +760,8 @@ export function createIntroductionsRouter(): Router {
         suppressFuture?: boolean;
         reason?: string;
       };
-      const role = actor.isSandbox && body.actAsRole ? body.actAsRole : 'requester';
+      const requestedRole = actor.isSandbox && body.actAsRole ? body.actAsRole : 'requester';
+      let role: 'requester' | 'counterparty' | 'connector' = requestedRole;
 
       const [proposal] = await db
         .select()
@@ -605,10 +776,30 @@ export function createIntroductionsRouter(): Router {
         return;
       }
 
-      const [part] = await db
+      if (!actor.isSandbox) {
+        const [selfRoleRow] = await db
+          .select({ role: s.introductionParticipants.role })
+          .from(s.introductionParticipants)
+          .where(and(eq(s.introductionParticipants.proposalId, proposalId), eq(s.introductionParticipants.userId, actor.userId)))
+          .limit(1);
+        if (selfRoleRow) {
+          role = selfRoleRow.role as 'requester' | 'counterparty' | 'connector';
+        }
+      }
+
+      let [part] = await db
         .select()
         .from(s.introductionParticipants)
         .where(and(eq(s.introductionParticipants.proposalId, proposalId), eq(s.introductionParticipants.role, role)));
+      if (!part) {
+        // Live workspaces: the rejecting actor may be the participant themselves
+        // even when the simulated role label does not match their participant row.
+        const [selfPart] = await db
+          .select()
+          .from(s.introductionParticipants)
+          .where(and(eq(s.introductionParticipants.proposalId, proposalId), eq(s.introductionParticipants.userId, actor.userId)));
+        part = selfPart ?? part;
+      }
       if (part) {
         await db
           .update(s.introductionParticipants)
@@ -705,6 +896,18 @@ export function createIntroductionsRouter(): Router {
         .update(s.consentRecords)
         .set({ revocationState: 'revoked' })
         .where(eq(s.consentRecords.proposalId, proposalId));
+      const revokedRows = await db
+        .select({ id: s.consentRecords.id })
+        .from(s.consentRecords)
+        .where(eq(s.consentRecords.proposalId, proposalId));
+      for (const row of revokedRows) {
+        await db.insert(s.consentRevocations).values({
+          id: `crev_${crypto.randomBytes(6).toString('hex')}`,
+          consentRecordId: row.id,
+          revokedByUserId: actor.userId,
+          reason: 'Withdrew pre-disclosure consent via introduction withdrawal',
+        });
+      }
 
       await db.insert(s.introductionEvents).values({
         id: `ie_${crypto.randomBytes(5).toString('hex')}`,

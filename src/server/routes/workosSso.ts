@@ -12,6 +12,7 @@ import {
   mintSessionJwt,
 } from '../services/workos.ts';
 import { rateLimit } from '../middleware/rateLimit.ts';
+import { recordSecurityEvent } from '../services/audit.ts';
 
 function appUrl(): string {
   return (process.env['APP_URL'] || `http://localhost:${process.env['PORT'] || 3000}`).replace(/\/$/, '');
@@ -182,6 +183,11 @@ export function createWorkosSsoRouter(): Router {
       res.redirect(`${appUrl()}/auth/sso-complete#token=${encodeURIComponent(session.token)}&next=${encodeURIComponent(next)}`);
     } catch (err) {
       console.error('WorkOS SSO callback failed:', err instanceof Error ? err.message : err);
+      await recordSecurityEvent({
+        severity: 'medium',
+        eventType: 'sso_provider_unavailable',
+        summary: `WorkOS SSO callback failed: ${err instanceof Error ? err.message : String(err)}`,
+      }).catch(() => {});
       res.redirect(`${appUrl()}/auth/sign-in?sso=provision_failed`);
     }
   });

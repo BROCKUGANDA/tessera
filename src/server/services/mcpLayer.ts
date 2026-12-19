@@ -3,6 +3,7 @@ import { and, eq } from 'drizzle-orm';
 import { db } from '../../db/index.ts';
 import * as s from '../../db/schema.ts';
 import { evaluatePolicy, type RoleKey } from '../../domain/policyEngine.ts';
+import { humanApprovalGate } from '../../domain/edgeFallbacks.ts';
 import { appendAuditEvent } from './audit.ts';
 
 export interface McpToolDefinition {
@@ -57,6 +58,7 @@ export async function executeMcpTool(params: {
   agentId: string;
   toolKey: string;
   query: string;
+  humanApproved?: boolean;
   correlationId?: string;
   isDemo?: boolean;
 }) {
@@ -75,6 +77,10 @@ export async function executeMcpTool(params: {
       ),
     );
   const toolAllowed = authRows[0]?.allowed === true;
+  const humanGate = humanApprovalGate(
+    authRows[0] ? { allowed: authRows[0].allowed, requiresHumanApproval: authRows[0].requiresHumanApproval } : null,
+    Boolean(params.humanApproved),
+  );
 
   const decision = evaluatePolicy({
     actorUserId: params.userId,
@@ -88,7 +94,10 @@ export async function executeMcpTool(params: {
   const taskId = `tsk_${crypto.randomBytes(6).toString('hex')}`;
   const traceId = `tr_${crypto.randomBytes(4).toString('hex')}`;
 
-  if (!decision.allowed) {
+  const gateDenied = !decision.allowed || !humanGate.ok;
+  const gateReason = !humanGate.ok ? humanGate.reason : decision.reason;
+  const gateCode = !humanGate.ok ? humanGate.code : decision.code;
+  if (gateDenied) {
     await db.insert(s.agentTasks).values({
       id: taskId,
       organizationId: params.organizationId,
@@ -100,7 +109,7 @@ export async function executeMcpTool(params: {
       source: 'Agent Control Center',
       status: 'denied',
       policyCheckResult: 'denied',
-      summary: decision.reason,
+      summary: gateReason,
       isDemo: params.isDemo ?? false,
     });
     await db.insert(s.agentToolCalls).values({
@@ -112,7 +121,7 @@ export async function executeMcpTool(params: {
       authorized: false,
       status: 'denied',
       inputSummary: params.query.slice(0, 120),
-      outputSummary: decision.reason,
+      outputSummary: gateReason,
     });
     await appendAuditEvent({
       organizationId: params.organizationId,
@@ -122,11 +131,11 @@ export async function executeMcpTool(params: {
       resourceType: 'agent',
       resourceId: params.agentId,
       outcome: 'denied',
-      summary: `Denied MCP tool "${params.toolKey}": ${decision.reason}`,
+      summary: `Denied MCP tool "${params.toolKey}": ${gateReason}`,
       correlationId: params.correlationId,
       isDemo: params.isDemo,
     });
-    return { ok: false, status: 403, error: decision.reason, traceId };
+    return { ok: false, status: 403, error: gateReason, code: gateCode, traceId };
   }
 
   let result: unknown = {};

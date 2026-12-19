@@ -58,7 +58,15 @@ async function runStructuredJson<T>(
     if (!raw) {
       throw new AiUnavailableError('AI model returned an empty response.', 502);
     }
-    const parsed = JSON.parse(raw) as T;
+    let parsed: T;
+    try {
+      parsed = JSON.parse(raw) as T;
+    } catch {
+      throw new AiUnavailableError(
+        'AI model returned malformed JSON output. The structured result was discarded; manual controls remain available.',
+        502,
+      );
+    }
     return { data: parsed, model: MODEL_ID, latencyMs: Date.now() - started };
   } catch (err) {
     if (err instanceof AiUnavailableError) throw err;
