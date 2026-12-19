@@ -24,7 +24,8 @@ export default defineConfig({
     user,
     password,
     database: sqlDbName,
-    ssl: false,
+    // Managed providers (Render, etc.) may require TLS for external access.
+    ssl: process.env['SQL_SSL'] === 'require' ? { rejectUnauthorized: false } : false,
   },
   verbose: true,
 });

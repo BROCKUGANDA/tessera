@@ -14,6 +14,8 @@ export const createPool = (): Pool => {
       user: process.env['SQL_USER'],
       password: process.env['SQL_PASSWORD'],
       database: process.env['SQL_DB_NAME'],
+      // TLS only when the host requires it (e.g. external managed Postgres).
+      ssl: process.env['SQL_SSL'] === 'require' ? { rejectUnauthorized: false } : undefined,
       max: 10,
       connectionTimeoutMillis: 15000,
     });
