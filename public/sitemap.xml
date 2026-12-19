@@ -1,20 +1,20 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
-  <url><loc>https://tessera.aiazimara.com/</loc><priority>1.0</priority></url>
-  <url><loc>https://tessera.aiazimara.com/product</loc><priority>0.9</priority></url>
-  <url><loc>https://tessera.aiazimara.com/how-it-works</loc><priority>0.9</priority></url>
-  <url><loc>https://tessera.aiazimara.com/trust</loc><priority>0.8</priority></url>
-  <url><loc>https://tessera.aiazimara.com/security</loc><priority>0.8</priority></url>
-  <url><loc>https://tessera.aiazimara.com/integrations</loc><priority>0.7</priority></url>
-  <url><loc>https://tessera.aiazimara.com/pricing</loc><priority>0.9</priority></url>
-  <url><loc>https://tessera.aiazimara.com/about</loc><priority>0.6</priority></url>
-  <url><loc>https://tessera.aiazimara.com/for-investors</loc><priority>0.7</priority></url>
-  <url><loc>https://tessera.aiazimara.com/for-founders</loc><priority>0.7</priority></url>
-  <url><loc>https://tessera.aiazimara.com/for-enterprise</loc><priority>0.7</priority></url>
-  <url><loc>https://tessera.aiazimara.com/for-communities</loc><priority>0.7</priority></url>
-  <url><loc>https://tessera.aiazimara.com/for-talent</loc><priority>0.7</priority></url>
-  <url><loc>https://tessera.aiazimara.com/contact</loc><priority>0.6</priority></url>
-  <url><loc>https://tessera.aiazimara.com/request-demo</loc><priority>0.8</priority></url>
-  <url><loc>https://tessera.aiazimara.com/privacy</loc><priority>0.3</priority></url>
-  <url><loc>https://tessera.aiazimara.com/terms</loc><priority>0.3</priority></url>
+  <url><loc>https://aiazimara.com/</loc><priority>1.0</priority></url>
+  <url><loc>https://aiazimara.com/product</loc><priority>0.9</priority></url>
+  <url><loc>https://aiazimara.com/how-it-works</loc><priority>0.9</priority></url>
+  <url><loc>https://aiazimara.com/trust</loc><priority>0.8</priority></url>
+  <url><loc>https://aiazimara.com/security</loc><priority>0.8</priority></url>
+  <url><loc>https://aiazimara.com/integrations</loc><priority>0.7</priority></url>
+  <url><loc>https://aiazimara.com/pricing</loc><priority>0.9</priority></url>
+  <url><loc>https://aiazimara.com/about</loc><priority>0.6</priority></url>
+  <url><loc>https://aiazimara.com/for-investors</loc><priority>0.7</priority></url>
+  <url><loc>https://aiazimara.com/for-founders</loc><priority>0.7</priority></url>
+  <url><loc>https://aiazimara.com/for-enterprise</loc><priority>0.7</priority></url>
+  <url><loc>https://aiazimara.com/for-communities</loc><priority>0.7</priority></url>
+  <url><loc>https://aiazimara.com/for-talent</loc><priority>0.7</priority></url>
+  <url><loc>https://aiazimara.com/contact</loc><priority>0.6</priority></url>
+  <url><loc>https://aiazimara.com/request-demo</loc><priority>0.8</priority></url>
+  <url><loc>https://aiazimara.com/privacy</loc><priority>0.3</priority></url>
+  <url><loc>https://aiazimara.com/terms</loc><priority>0.3</priority></url>
 </urlset>

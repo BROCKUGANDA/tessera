@@ -8,8 +8,8 @@ services:
     startCommand: npm start
     healthCheckPath: /api/health
     customDomains:
-      - tessera.aiazimara.com
-      - www.tessera.aiazimara.com
+      - aiazimara.com
+      - www.aiazimara.com
     envVars:
       - key: NODE_ENV
         value: production
