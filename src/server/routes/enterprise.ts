@@ -21,6 +21,8 @@ import {
 import { encryptWebhookSecret, decryptWebhookSecret } from '../services/webhookSecrets.ts';
 import { requireRole, type AuthedRequest } from '../middleware/auth.ts';
 import { appendAuditEvent } from '../services/audit.ts';
+import { featureGate, seatRoom, usageGate } from '../services/entitlements.ts';
+import { roleConsumesSeat } from '../../domain/entitlements.ts';
 
 function getAppOrigin(req: Request): string {
   const configured = (process.env['APP_URL'] || '').trim().replace(/\/$/, '');
@@ -172,6 +174,7 @@ export function createScimRouter(): Router {
   router.get('/Users', async (req, res) => {
     const tok = await authScim(req, res);
     if (!tok) return;
+    if (!(await featureGate(res, tok.organizationId, 'samlScim'))) return;
     try {
       const members = await db
         .select()
@@ -223,8 +226,12 @@ export function createScimRouter(): Router {
   router.post('/Users', async (req, res) => {
     const tok = await authScim(req, res);
     if (!tok) return;
+    if (!(await featureGate(res, tok.organizationId, 'samlScim'))) return;
     try {
       const body = req.body as { userName?: string; displayName?: string; active?: boolean };
+      if (body.active !== false) {
+        if (!(await seatRoom(res, tok.organizationId, 1))) return;
+      }
       const email = String(body.userName || '').trim().toLowerCase();
       const displayName = String(body.displayName || email.split('@')[0] || 'Provisioned User').trim().slice(0, 120);
       if (!email || !email.includes('@')) {
@@ -279,6 +286,7 @@ export function createScimRouter(): Router {
   router.patch('/Users/:id', async (req, res) => {
     const tok = await authScim(req, res);
     if (!tok) return;
+    if (!(await featureGate(res, tok.organizationId, 'samlScim'))) return;
     try {
       const targetUserId = String(req.params.id);
       const body = req.body as { active?: boolean; Operations?: Array<{ path?: string; value?: unknown }> };
@@ -291,6 +299,18 @@ export function createScimRouter(): Router {
           }
         }
       }
+      const [before] = await db
+        .select({ status: s.organizationMembers.status, roleKey: s.organizationMembers.roleKey })
+        .from(s.organizationMembers)
+        .where(
+          and(
+            eq(s.organizationMembers.organizationId, tok.organizationId),
+            eq(s.organizationMembers.userId, targetUserId),
+          ),
+        )
+        .limit(1);
+      const activating = active !== false && before && before.status !== 'active' && roleConsumesSeat(before.roleKey);
+      if (activating && !(await seatRoom(res, tok.organizationId, 1))) return;
       const [updated] = await db
         .update(s.organizationMembers)
         .set({ status: active === false ? 'suspended' : 'active' })
@@ -359,6 +379,11 @@ export function createEnterpriseRouter(): Router {
       if (!parsed.success) {
         res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid invitation details.' });
         return;
+      }
+      // Entitlement: every seat-consuming invitation reserves one of the plan's seats.
+      if (roleConsumesSeat(parsed.data.roleKey)) {
+        const room = await seatRoom(res, actor.organizationId, 1);
+        if (!room) return;
       }
       const tok = generatePrefixedToken('inv_');
       const [created] = await db
@@ -468,6 +493,25 @@ export function createEnterpriseRouter(): Router {
         res.status(400).json({ error: 'Invalid member update.' });
         return;
       }
+      // Entitlement: reactivating a seat-consuming member (or converting an
+      // external participant into a paid seat) must fit the plan's seats.
+      const [before] = await db
+        .select({ roleKey: s.organizationMembers.roleKey, status: s.organizationMembers.status })
+        .from(s.organizationMembers)
+        .where(
+          and(
+            eq(s.organizationMembers.id, String(req.params.memberId)),
+            eq(s.organizationMembers.organizationId, actor.organizationId),
+          ),
+        )
+        .limit(1);
+      if (before) {
+        const nextRole = parsed.data.roleKey ?? before.roleKey;
+        const nextStatus = parsed.data.status ?? before.status;
+        const wasSeat = before.status === 'active' && roleConsumesSeat(before.roleKey);
+        const willSeat = nextStatus === 'active' && roleConsumesSeat(nextRole);
+        if (!wasSeat && willSeat && !(await seatRoom(res, actor.organizationId, 1))) return;
+      }
       const [updated] = await db
         .update(s.organizationMembers)
         .set(parsed.data)
@@ -519,6 +563,22 @@ export function createEnterpriseRouter(): Router {
         await db.update(s.workspaceInvitations).set({ status: 'expired' }).where(eq(s.workspaceInvitations.id, inv.id));
         res.status(410).json({ error: 'Invitation has expired.' });
         return;
+      }
+      // Entitlement: accepting a seat-consuming invitation must fit the plan's seats.
+      if (roleConsumesSeat(inv.roleKey)) {
+        const [already] = await bypassScope(() =>
+          db
+            .select({ id: s.organizationMembers.id })
+            .from(s.organizationMembers)
+            .where(
+              and(
+                eq(s.organizationMembers.organizationId, inv.organizationId),
+                eq(s.organizationMembers.userId, actor.userId),
+              ),
+            )
+            .limit(1),
+        );
+        if (!already && !(await seatRoom(res, inv.organizationId, 1))) return;
       }
       await db
         .insert(s.organizationMembers)
@@ -620,6 +680,9 @@ export function createEnterpriseRouter(): Router {
           return;
         }
       }
+      // Entitlement: SSO/OIDC/SCIM readiness is priced per plan (pricing row).
+      if (d.providerType === 'saml' && !(await featureGate(res, actor.organizationId, 'samlScim'))) return;
+      if (d.providerType === 'oidc' && !(await featureGate(res, actor.organizationId, 'oidcSso'))) return;
 
       if (d.domain !== undefined) {
         await db
@@ -654,6 +717,7 @@ export function createEnterpriseRouter(): Router {
 
   router.get('/org/sso/metadata.xml', requireRole('org_admin', 'platform_admin'), async (req: AuthedRequest, res) => {
     const actor = req.actor!;
+    if (!(await featureGate(res, actor.organizationId, 'samlScim'))) return;
     const origin = getAppOrigin(req);
     const xml = buildSamlSpMetadataXml({
       entityId: `${origin}/saml/metadata/${actor.organizationId}`,
@@ -690,6 +754,7 @@ export function createEnterpriseRouter(): Router {
   router.get('/org/scim', requireRole('org_admin', 'platform_admin'), async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
+      if (!(await featureGate(res, actor.organizationId, 'samlScim'))) return;
       const [tokens, logs] = await Promise.all([
         db.select({
           id: s.scimTokens.id,
@@ -710,6 +775,7 @@ export function createEnterpriseRouter(): Router {
   router.post('/org/scim/tokens', requireRole('org_admin', 'platform_admin'), async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
+      if (!(await featureGate(res, actor.organizationId, 'samlScim'))) return;
       const label = String((req.body as { label?: string })?.label || 'Directory Sync Token').trim().slice(0, 100);
       const tok = generatePrefixedToken(actor.isSandbox ? 'scim_demo_' : 'scim_live_');
       const [created] = await db
@@ -750,6 +816,7 @@ export function createEnterpriseRouter(): Router {
 
   router.delete('/org/scim/tokens/:id', requireRole('org_admin', 'platform_admin'), async (req: AuthedRequest, res) => {
     try {
+      if (!(await featureGate(res, req.actor!.organizationId, 'samlScim'))) return;
       await db
         .update(s.scimTokens)
         .set({ revoked: true })
@@ -764,6 +831,7 @@ export function createEnterpriseRouter(): Router {
   router.get('/org/compliance', requireRole('org_admin', 'platform_admin'), async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
+      if (!(await featureGate(res, actor.organizationId, 'complianceWorkbench'))) return;
       await seedComplianceControlsForOrg(actor.organizationId, actor.isSandbox);
       const [controls, requests] = await Promise.all([
         db.select().from(s.complianceControls).where(eq(s.complianceControls.organizationId, actor.organizationId)),
@@ -796,6 +864,7 @@ export function createEnterpriseRouter(): Router {
   router.patch('/org/compliance/controls/:id', requireRole('org_admin', 'platform_admin'), async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
+      if (!(await featureGate(res, actor.organizationId, 'complianceWorkbench'))) return;
       const schema = z.object({
         status: z.enum(['implemented', 'in_progress', 'planned', 'customer_responsibility']).optional(),
         owner: z.string().max(100).optional(),
@@ -829,6 +898,7 @@ export function createEnterpriseRouter(): Router {
   router.get('/org/compliance/questionnaire', requireRole('org_admin', 'platform_admin'), async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
+      if (!(await featureGate(res, actor.organizationId, 'complianceWorkbench'))) return;
       await seedComplianceControlsForOrg(actor.organizationId, actor.isSandbox);
       const controls = await db
         .select()
@@ -860,6 +930,7 @@ export function createEnterpriseRouter(): Router {
   router.post('/compliance/requests', async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
+      if (!(await featureGate(res, actor.organizationId, 'complianceWorkbench'))) return;
       const schema = z.object({
         requestType: z.enum(['dpa', 'security_pack', 'dsar_export', 'dsar_delete']),
         notes: z.string().max(1000).optional().default(''),
@@ -892,6 +963,7 @@ export function createEnterpriseRouter(): Router {
 
   router.patch('/org/compliance/requests/:id', requireRole('org_admin', 'platform_admin'), async (req: AuthedRequest, res) => {
     try {
+      if (!(await featureGate(res, req.actor!.organizationId, 'complianceWorkbench'))) return;
       const status = String((req.body as { status?: string })?.status || '');
       if (!['received', 'in_review', 'fulfilled'].includes(status)) {
         res.status(400).json({ error: 'Invalid status.' });
@@ -975,6 +1047,7 @@ export function createEnterpriseRouter(): Router {
   router.get('/org/developers', requireRole('org_admin', 'platform_admin'), async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
+      if (!(await featureGate(res, actor.organizationId, 'apiKeysWebhooks'))) return;
       const [keys, endpoints, deliveries, inbound] = await Promise.all([
         db.select({
           id: s.apiKeys.id,
@@ -1007,6 +1080,7 @@ export function createEnterpriseRouter(): Router {
   router.post('/org/api-keys', requireRole('org_admin', 'platform_admin'), async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
+      if (!(await featureGate(res, actor.organizationId, 'apiKeysWebhooks'))) return;
       const schema = z.object({
         name: z.string().min(2).max(100),
         scopes: z.array(z.string().max(40)).min(1).max(10).default(['read:intents', 'read:introductions']),
@@ -1060,6 +1134,7 @@ export function createEnterpriseRouter(): Router {
 
   router.delete('/org/api-keys/:id', requireRole('org_admin', 'platform_admin'), async (req: AuthedRequest, res) => {
     try {
+      if (!(await featureGate(res, req.actor!.organizationId, 'apiKeysWebhooks'))) return;
       await db
         .update(s.apiKeys)
         .set({ revoked: true })
@@ -1073,6 +1148,7 @@ export function createEnterpriseRouter(): Router {
   router.post('/org/webhooks', requireRole('org_admin', 'platform_admin'), async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
+      if (!(await featureGate(res, actor.organizationId, 'apiKeysWebhooks'))) return;
       const schema = z.object({
         url: z.string().url().max(400),
         description: z.string().max(240).optional().default(''),
@@ -1119,6 +1195,7 @@ export function createEnterpriseRouter(): Router {
 
   router.patch('/org/webhooks/:id', requireRole('org_admin', 'platform_admin'), async (req: AuthedRequest, res) => {
     try {
+      if (!(await featureGate(res, req.actor!.organizationId, 'apiKeysWebhooks'))) return;
       const active = Boolean((req.body as { active?: boolean })?.active);
       const [updated] = await db
         .update(s.webhookEndpoints)
@@ -1133,6 +1210,7 @@ export function createEnterpriseRouter(): Router {
 
   router.delete('/org/webhooks/:id', requireRole('org_admin', 'platform_admin'), async (req: AuthedRequest, res) => {
     try {
+      if (!(await featureGate(res, req.actor!.organizationId, 'apiKeysWebhooks'))) return;
       await db
         .delete(s.webhookEndpoints)
         .where(and(eq(s.webhookEndpoints.id, String(req.params.id)), eq(s.webhookEndpoints.organizationId, req.actor!.organizationId)));
@@ -1144,6 +1222,7 @@ export function createEnterpriseRouter(): Router {
 
   router.post('/org/webhooks/:id/rotate-secret', requireRole('org_admin', 'platform_admin'), async (req: AuthedRequest, res) => {
     try {
+      if (!(await featureGate(res, req.actor!.organizationId, 'apiKeysWebhooks'))) return;
       const sec = generatePrefixedToken('whsec_');
       const [updated] = await db
         .update(s.webhookEndpoints)
@@ -1163,6 +1242,7 @@ export function createEnterpriseRouter(): Router {
   router.post('/org/webhooks/:id/test', requireRole('org_admin', 'platform_admin'), async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
+      if (!(await featureGate(res, actor.organizationId, 'apiKeysWebhooks'))) return;
       const [ep] = await db
         .select()
         .from(s.webhookEndpoints)
@@ -1366,6 +1446,7 @@ export function createEnterpriseRouter(): Router {
   router.post('/imports/contacts', async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
+      if (!(await featureGate(res, actor.organizationId, 'csvVcardImport'))) return;
       const schema = z.object({
         format: z.enum(['csv', 'vcard']).default('csv'),
         content: z.string().min(5).max(260_000),

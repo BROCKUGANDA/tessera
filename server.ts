@@ -190,7 +190,7 @@ async function start() {
       await db.insert(s.contactRequests).values({ id, ...parsed.data });
       void import('./src/server/services/email.ts').then((m) => {
         m.sendContactConfirmationEmail(parsed.data.email, parsed.data.fullName).catch(() => {});
-        // Notify founder of every inquiry (contact + demo)
+        // Notify founder/ops of every inquiry (demo, contact, enterprise)
         m.sendSupportCaseEmail('founder@aiazimara.com', `${parsed.data.requestType}: ${parsed.data.fullName} (${parsed.data.organizationName || 'n/a'})`, id).catch(() => {});
       }).catch(() => {});
       res.status(201).json({
@@ -273,6 +273,10 @@ async function start() {
       await bypassScope(() =>
         db.insert(s.complianceRequests).values({ id, organizationId: null, ...parsed.data, status: 'received', isDemo: false }),
       );
+      void import('./src/server/services/email.ts').then((m) => {
+        m.sendComplianceRequestConfirmationEmail(parsed.data.requesterEmail, parsed.data.requesterName, parsed.data.requestType).catch(() => {});
+        m.sendSupportCaseEmail('founder@aiazimara.com', `${parsed.data.requestType}: ${parsed.data.companyName} (${parsed.data.requesterName})`, id).catch(() => {});
+      }).catch(() => {});
       res.status(201).json({ ok: true, id, message: 'Request logged. The AI Azimara security team will respond via email.' });
     } catch {
       res.status(500).json({ error: 'Unable to submit compliance request.' });

@@ -8,6 +8,7 @@ import type { AuthedRequest } from '../middleware/auth.ts';
 import { validateIntentDraft } from '../../domain/intentValidator.ts';
 import { clampAutonomyLevel } from '../../domain/policyEngine.ts';
 import { appendAuditEvent } from '../services/audit.ts';
+import { requireIntentRoom } from '../services/entitlements.ts';
 import {
   extractIntentWithAi,
   summarizeHomeWithAi,
@@ -437,6 +438,9 @@ export function createCoreRouter(): Router {
         return;
       }
       const d = parsed.data;
+      if (d.cadence === 'standing') {
+        if (!(await requireIntentRoom(res, actor.organizationId))) return;
+      }
       const report = validateIntentDraft({
         title: d.title,
         description: d.description,
@@ -530,6 +534,16 @@ export function createCoreRouter(): Router {
       if (!parsed.success) {
         res.status(400).json({ error: 'Invalid update payload.' });
         return;
+      }
+      const [beforeIntent] = await db
+        .select({ cadence: s.intents.cadence, status: s.intents.status })
+        .from(s.intents)
+        .where(and(eq(s.intents.id, id), eq(s.intents.organizationId, actor.organizationId)))
+        .limit(1);
+      const nextStatus = parsed.data.status ?? beforeIntent?.status;
+      const cadence = beforeIntent?.cadence ?? 'standing';
+      if (beforeIntent && nextStatus === 'active' && cadence === 'standing') {
+        if (!(await requireIntentRoom(res, actor.organizationId, id))) return;
       }
       const [updated] = await db
         .update(s.intents)

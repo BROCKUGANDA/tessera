@@ -8,6 +8,7 @@ import type { AuthedRequest } from '../middleware/auth.ts';
 import { clampAutonomyLevel, evaluatePolicy } from '../../domain/policyEngine.ts';
 import { validateExternalUrl } from '../../domain/securityGuards.ts';
 import { appendAuditEvent } from '../services/audit.ts';
+import { featureGate, usageGate } from '../services/entitlements.ts';
 import { encryptOauthClientSecret } from '../services/a2aOauth.ts';
 import { dispatchA2ADiscovery } from '../services/a2aGateway.ts';
 import { MCP_TOOL_CATALOG, executeMcpTool } from '../services/mcpLayer.ts';
@@ -68,6 +69,7 @@ export function createAgentsRouter(): Router {
         res.status(400).json({ error: 'Autonomy level must be strictly 0 through 3.' });
         return;
       }
+      if (parsed.data.status === 'active' && !(await usageGate(res, actor.organizationId, 'active_agents'))) return;
       const [updated] = await db
         .update(s.agents)
         .set({
@@ -229,6 +231,7 @@ export function createAgentsRouter(): Router {
   router.post('/a2a/remote-agents', async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
+      if (!(await featureGate(res, actor.organizationId, 'a2aGatewayAllowlist'))) return;
       const schema = z.object({
         name: z.string().min(3).max(120),
         operatorOrg: z.string().min(2).max(120),
@@ -296,6 +299,7 @@ export function createAgentsRouter(): Router {
   router.post('/a2a/discover', async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
+      if (!(await usageGate(res, actor.organizationId, 'a2a_requests'))) return;
       const schema = z.object({
         remoteAgentId: z.string().min(2),
         sector: z.string().min(2).max(100),

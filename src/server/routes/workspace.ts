@@ -7,6 +7,7 @@ import * as s from '../../db/schema.ts';
 import { computeRelationshipHealth, generateIcsCalendar } from '../../domain/billingAndTools.ts';
 import type { AuthedRequest } from '../middleware/auth.ts';
 import { appendAuditEvent } from '../services/audit.ts';
+import { featureGate, usageGate } from '../services/entitlements.ts';
 import {
   AiUnavailableError,
   draftMessageWithAi,
@@ -690,6 +691,7 @@ export function createWorkspaceRouter(): Router {
   router.post('/referrals', async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
+      if (!(await featureGate(res, actor.organizationId, 'curatedSalonsReferrals'))) return;
       const label = String((req.body as { label?: string })?.label || 'Personal invite link').trim().slice(0, 120);
       const code = `TSR-${crypto.randomBytes(3).toString('hex').toUpperCase()}-${new Date().getUTCFullYear().toString().slice(-2)}`;
       const [created] = await db

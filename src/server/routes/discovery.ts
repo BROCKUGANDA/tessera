@@ -7,6 +7,7 @@ import * as s from '../../db/schema.ts';
 import type { AuthedRequest } from '../middleware/auth.ts';
 import { evaluateMatch } from '../../domain/matchEngine.ts';
 import { appendAuditEvent } from '../services/audit.ts';
+import { usageGate } from '../services/entitlements.ts';
 import { explainMatchWithAi, AiUnavailableError } from '../services/ai.ts';
 
 export function createDiscoveryRouter(): Router {
@@ -110,6 +111,7 @@ export function createDiscoveryRouter(): Router {
   router.post('/discover/run', async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
+      if (!(await usageGate(res, actor.organizationId, 'discovery_runs'))) return;
       const schema = z.object({
         intentId: z.string().min(2),
         mode: z.string().default('intent'),

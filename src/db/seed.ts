@@ -98,7 +98,7 @@ export async function seedDemoWorkspace(forceReset = false): Promise<void> {
       region: 'Europe & UK',
       planTier: 'network',
       status: 'active',
-      retentionDays: 365,
+      retentionDays: 730,
       policies: {
         requireBlindMutualConsent: true,
         requireConnectorApproval: true,
@@ -974,7 +974,7 @@ export async function seedDemoWorkspace(forceReset = false): Promise<void> {
   // 17. Billing, Usage, Invoices, Support Cases, Notifications
   await db.insert(s.subscriptions).values([
     { id: 'sub_demo_meridian', organizationId: DEMO_ORG_ID, planKey: 'network', planName: 'Network', billingCycle: 'annual', seatLimit: 50, seatsUsed: 12, monthlyPriceUsd: 1400, status: 'active', renewsAt: daysFromNow(240), isDemo: true },
-    { id: 'sub_demo_helios', organizationId: DEMO_ORG_SECONDARY_ID, planKey: 'enterprise', planName: 'Enterprise', billingCycle: 'annual', seatLimit: 200, seatsUsed: 68, monthlyPriceUsd: 4200, status: 'active', renewsAt: daysFromNow(310), isDemo: true },
+    { id: 'sub_demo_helios', organizationId: DEMO_ORG_SECONDARY_ID, planKey: 'enterprise', planName: 'Enterprise', billingCycle: 'annual', seatLimit: 250, seatsUsed: 68, monthlyPriceUsd: 4200, status: 'active', renewsAt: daysFromNow(310), isDemo: true },
   ]).onConflictDoNothing();
 
   await db.insert(s.usageRecords).values([
@@ -1054,6 +1054,7 @@ export async function provisionRealUserWorkspace(
     region: 'Global',
     planTier: 'professional',
     status: 'active',
+    retentionDays: 90,
     policies: {
       requireBlindMutualConsent: true,
       requireConnectorApproval: true,

@@ -32,6 +32,15 @@ const quoteSchema = z.object({
   extraSeats: z.number().int().min(0).max(750).default(0),
   addonKeys: z.array(z.string().max(60)).max(10).default([]),
   promoCode: z.string().max(40).optional().nullable(),
+}).superRefine((val, ctx) => {
+  const plan = BILLING_PLANS[val.planKey];
+  if (plan && val.extraSeats > plan.maxExtraSeats) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['extraSeats'],
+      message: `Your ${plan.name} plan allows at most ${plan.maxExtraSeats} extra seats.`,
+    });
+  }
 });
 
 async function resolvePromo(code: string | null | undefined): Promise<{

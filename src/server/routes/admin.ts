@@ -9,11 +9,15 @@ import { requestCounters } from '../middleware/metrics.ts';
 import { appendAuditEvent, verifyOrgAuditChain } from '../services/audit.ts';
 import { isAiConfigured } from '../services/ai.ts';
 import {
+  BILLING_PLANS,
   CONTACT_REQUEST_STATUSES,
   COMPLIANCE_REQUEST_STATUSES,
   isOpenContactStatus,
   isOpenComplianceStatus,
+  type PlanKey,
 } from '../../domain/billingAndTools.ts';
+import { clampRetentionDays, usageMetricLabel } from '../../domain/entitlements.ts';
+import { loadEntitlement, seatUsage as seatUsageService } from '../services/entitlements.ts';
 
 export function createAdminRouter(): Router {
   const router = Router();
@@ -47,6 +51,7 @@ export function createAdminRouter(): Router {
         ]);
       const uMap = new Map(userRows.map((u) => [u.id, u]));
       const tMap = new Map(teamRows.map((t) => [t.id, t.name]));
+      const seatUsage = await seatUsageService(actor.organizationId);
       res.json({
         organization: org ?? null,
         teams: teamRows,
@@ -57,7 +62,16 @@ export function createAdminRouter(): Router {
           teamName: (m.teamId && tMap.get(m.teamId)) || 'Unassigned',
         })),
         subscription: subRows[0] ?? null,
-        usage: usageRows,
+        seatUsage,
+        usage: usageRows.map((r) => ({
+          id: r.id,
+          metricKey: r.metricKey,
+          label: usageMetricLabel(r.metricKey).label,
+          quantity: r.quantity,
+          unit: usageMetricLabel(r.metricKey).unit,
+          limitValue: r.limitValue,
+          periodLabel: r.periodLabel,
+        })),
         invoices: invoiceRows,
         supportCases: caseRows,
         securityEvents: secRows,
@@ -120,9 +134,17 @@ export function createAdminRouter(): Router {
         return;
       }
       const [existing] = await db.select().from(s.organizations).where(eq(s.organizations.id, actor.organizationId));
+      const ent = await loadEntitlement(actor.organizationId);
+      const planKey = ent ? ent.planKey : ((existing?.planTier as PlanKey) || 'professional');
+      if (typeof parsed.data.retentionDays === 'number') {
+        parsed.data.retentionDays = clampRetentionDays(planKey, parsed.data.retentionDays);
+      }
       const mergedPolicies = { ...(existing?.policies ?? {}), ...(parsed.data.policies ?? {}) };
       if (typeof mergedPolicies['maxAgentAutonomy'] === 'number') {
-        mergedPolicies['maxAgentAutonomy'] = Math.min(3, Math.max(0, mergedPolicies['maxAgentAutonomy']));
+        // Entitlement: only Enterprise sells a configurable autonomy ceiling;
+        // every other plan's ceiling is fixed at Levels 0-3.
+        mergedPolicies['maxAgentAutonomy'] =
+          planKey === 'enterprise' ? Math.min(3, Math.max(0, mergedPolicies['maxAgentAutonomy'])) : 3;
       }
       const [updated] = await db
         .update(s.organizations)
@@ -193,13 +215,26 @@ export function createAdminRouter(): Router {
         enterprise: { name: 'Enterprise', seats: 250, monthly: 4200 },
       }[parsed.data.planKey];
 
+      const [currentSub] = await db
+        .select({ extraSeats: s.subscriptions.extraSeats })
+        .from(s.subscriptions)
+        .where(eq(s.subscriptions.organizationId, actor.organizationId));
+      // Entitlement: paid extra seats survive a plan change; seatLimit is
+      // included seats plus purchased extras.
+      const planDef = BILLING_PLANS[(parsed.data.planKey as PlanKey)];
+      const maxExtra = planDef ? planDef.maxExtraSeats : 0;
+      const keptExtraSeats = Math.min(
+        maxExtra,
+        Math.max(0, typeof currentSub?.extraSeats === 'number' ? currentSub.extraSeats : 0),
+      );
       const [updated] = await db
         .update(s.subscriptions)
         .set({
           planKey: parsed.data.planKey,
           planName: catalog.name,
           billingCycle: parsed.data.billingCycle,
-          seatLimit: catalog.seats,
+          seatLimit: catalog.seats + keptExtraSeats,
+          extraSeats: keptExtraSeats,
           monthlyPriceUsd: catalog.monthly,
           updatedAt: new Date(),
         })

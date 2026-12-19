@@ -11,6 +11,7 @@ import {
   Input,
   MetaLine,
   PageHeader,
+  Progress,
   Select,
   Skeleton,
   StatusLine,
@@ -33,7 +34,8 @@ interface OrgOverview {
     monthlyPriceUsd: number;
     status: string;
   } | null;
-  usage: Array<{ id: string; metricKey: string; label: string; quantity: number; unit: string }>;
+  seatUsage: { capacity: number; activeSeats: number; pendingSeats: number; available: number } | null;
+  usage: Array<{ id: string; metricKey: string; label: string; quantity: number; unit: string; limitValue: number; periodLabel: string }>;
   invoices: Array<{ id: string; invoiceNumber: string; amountUsd: number; status: string; issuedAt: string }>;
   supportCases: Array<{ id: string; subject: string; category: string; priority: string; status: string; createdAt: string }>;
   securityEvents: Array<{ id: string; severity: string; eventType: string; summary: string; resolved: boolean; createdAt: string }>;
@@ -299,6 +301,18 @@ export function OrgWorkspacePage() {
       ]
     : [];
 
+  const seatUsageRow = data?.seatUsage ?? null;
+  const seatCapacity = seatUsageRow?.capacity ?? data?.subscription?.seatLimit ?? 0;
+  const seatUsed =
+    seatUsageRow
+      ? seatUsageRow.activeSeats + seatUsageRow.pendingSeats
+      : data
+        ? data.members.filter((m) => m.roleKey !== 'external_participant').length
+        : 0;
+  const pendingSeatCount = seatUsageRow ? seatUsageRow.pendingSeats : invitations.filter((i) => i.status === 'pending').length;
+  const seatCapacityLabel = seatCapacity > 0 ? String(seatCapacity) : '—';
+  const seatCapacityMax = seatCapacity > 0 ? seatCapacity : 1;
+
   return (
     <div className="space-y-6">
       <PageHeader
@@ -367,6 +381,40 @@ export function OrgWorkspacePage() {
                   <span className="text-ink-muted">{item.done ? 'Done' : 'Configure →'}</span>
                 </Link>
               ))}
+            </div>
+          </Surface>
+
+          <Surface className="space-y-4">
+            <h2 className="text-sm font-semibold text-ink">Entitlement usage</h2>
+            <div className="space-y-3 text-xs">
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2 text-ink-secondary">
+                  <span>Seats</span>
+                  <span>{seatUsed} / {seatCapacityLabel} committed</span>
+                </div>
+                <Progress value={seatUsed} max={seatCapacityMax} />
+                {pendingSeatCount > 0 && (
+                  <p className="text-ink-muted">{pendingSeatCount} pending invitation(s) reserve seats.</p>
+                )}
+              </div>
+              {(data.usage ?? []).map((u) => {
+                const limit = typeof u.limitValue === 'number' ? u.limitValue : 0;
+                return (
+                  <div key={u.id} className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2 text-ink-secondary">
+                      <span>{u.label}</span>
+                      <span className={limit > 0 && u.quantity >= limit ? 'text-warm' : ''}>
+                        {u.quantity} / {limit > 0 ? limit : 'unmetered'} {u.unit} · {u.periodLabel || 'current period'}
+                      </span>
+                    </div>
+                    {limit > 0 ? (
+                      <Progress value={u.quantity} max={limit} />
+                    ) : (
+                      <div className="h-1.5 w-full overflow-hidden rounded-[2px] bg-line" />
+                    )}
+                  </div>
+                );
+              })}
             </div>
           </Surface>
 

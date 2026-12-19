@@ -142,3 +142,7 @@ export async function sendTaskDeadLetterEmail(to: string, taskId: string, error:
 export async function sendContactConfirmationEmail(to: string, name: string): Promise<boolean> {
   return send(to, 'We received your inquiry — Tessera', shell('Inquiry received', `<p>Hello ${escHtml(name)},</p><p>Thank you for reaching out to the AI Azimara enterprise team. We have recorded your inquiry and will respond shortly.</p>`));
 }
+
+export async function sendComplianceRequestConfirmationEmail(to: string, name: string, requestType: string): Promise<boolean> {
+  return send(to, `We received your ${escHtml(requestType)} request — Tessera`, shell('Compliance request received', `<p>Hello ${escHtml(name)},</p><p>Thank you for your ${escHtml(requestType)} request. The AI Azimara security team has recorded it and will respond via email.</p>`));
+}
