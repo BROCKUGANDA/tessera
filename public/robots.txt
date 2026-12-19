@@ -5,4 +5,4 @@ Disallow: /org/
 Disallow: /platform/
 Disallow: /api/
 
-Sitemap: https://aiazimara.com/sitemap.xml
+Sitemap: https://tessera.aiazimara.com/sitemap.xml
