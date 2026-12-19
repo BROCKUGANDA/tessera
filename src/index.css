@@ -209,6 +209,52 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* Refined scrollbars: thin, rounded, overlay-style on every surface. */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--ts-line-strong) 65%, transparent) transparent;
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background-color: color-mix(in srgb, var(--ts-line-strong) 60%, transparent);
+  border: 3px solid transparent;
+  border-radius: 999px;
+  background-clip: content-box;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background-color: color-mix(in srgb, var(--ts-line-strong) 85%, transparent);
+}
+
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+/* Dark aubergine surfaces (sidebar): soft champagne thumb instead of a hard track. */
+.sidebar-scroll {
+  scrollbar-color: rgba(221, 192, 154, 0.28) transparent;
+}
+
+.sidebar-scroll::-webkit-scrollbar-thumb {
+  background-color: rgba(221, 192, 154, 0.28);
+  border: 3px solid transparent;
+  border-radius: 999px;
+  background-clip: content-box;
+}
+
+.sidebar-scroll::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(221, 192, 154, 0.5);
+}
+
 .skip-link {
   position: absolute;
   left: -9999px;
