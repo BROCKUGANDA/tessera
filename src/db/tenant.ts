@@ -13,6 +13,8 @@ import type { TenantRequestContext } from './index.ts';
  * `app.tenant_id` scopes the row-level policies; the only platform-wide bypass is
  * the explicit `platform_admin` role via SET ROLE (never derived from tenant GUCs).
  */
+let platformAdminRoleMissingWarned = false;
+
 export async function applyTenantSettings(client: PoolClient, tenantId: string | null, platformAdmin: boolean): Promise<void> {
   await client.query('RESET ROLE');
   if (platformAdmin) {
@@ -21,7 +23,10 @@ export async function applyTenantSettings(client: PoolClient, tenantId: string |
     } catch {
       // PG role platform_admin missing (infrastructure drift): fall back to the
       // tenant-scoped connection instead of failing every platform_admin request.
-      console.warn('platform_admin PG role missing; platform bypass unavailable');
+      if (!platformAdminRoleMissingWarned) {
+        platformAdminRoleMissingWarned = true;
+        console.warn('platform_admin PG role missing; platform bypass unavailable');
+      }
     }
   }
   if (tenantId) {
