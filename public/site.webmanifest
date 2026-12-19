@@ -1,0 +1,13 @@
+{
+  "name": "Tessera",
+  "short_name": "Tessera",
+  "description": "Agentic Relationship Intelligence by AI Azimara",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#25161F",
+  "theme_color": "#25161F",
+  "icons": [
+    { "src": "/favicon.svg", "sizes": "any", "type": "image/svg+xml" },
+    { "src": "/apple-touch-icon.svg", "sizes": "180x180", "type": "image/svg+xml" }
+  ]
+}
