@@ -98,6 +98,7 @@ async function start() {
       }
       const id = `req_${crypto.randomBytes(6).toString('hex')}`;
       await db.insert(s.contactRequests).values({ id, ...parsed.data });
+      void import('./src/server/services/email.ts').then((m) => m.sendContactConfirmationEmail(parsed.data.email, parsed.data.fullName)).catch(() => {});
       res.status(201).json({
         ok: true,
         id,

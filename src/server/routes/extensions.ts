@@ -151,6 +151,16 @@ export function createExtensionsRouter(): Router {
     res.json({ exports: [{ type: 'people', count: Number(p.c) }, { type: 'relationships', count: Number(r2.c) }] });
   });
 
+  // 31. Email test (admin)
+  r.post('/extensions/email-test', requireAuth, async (req: AuthedRequest, res) => {
+    const schema = z.object({ to: z.string().email() });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: 'Invalid payload' });
+    const email = await import('../services/email.ts');
+    const ok = await email.sendWelcomeEmail(parsed.data.to, 'Test User');
+    res.json({ ok, configured: email.isEmailConfigured() });
+  });
+
   // 15. Ping / capability discovery
   r.get('/extensions/capabilities', (_req, res) => {
     res.json({ capabilities: ['search', 'activity', 'favorites', 'saved-views', 'health-score', 'usage', 'feedback', 'notifications', 'batch', 'insights', 'audit', 'recommendations', 'export', 'capabilities'] });
