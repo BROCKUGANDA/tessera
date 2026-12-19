@@ -491,6 +491,7 @@ export function AuthPage({ variant }: { variant: AuthVariant }) {
                     <Field
                       label="Organization or connection ID"
                       hint="WorkOS organization (org_…) or connection (connection_…). Leave blank to continue with Google OAuth."
+                      error={ssoError}
                     >
                       <Input
                         value={ssoOrg}
@@ -499,9 +500,8 @@ export function AuthPage({ variant }: { variant: AuthVariant }) {
                         autoComplete="off"
                       />
                     </Field>
-                    {ssoError && <p className="text-xs text-[#8A2937]">{ssoError}</p>}
                     {ssoFailure && !ssoError && (
-                      <p className="text-xs text-[#8A2937]">
+                      <p role="alert" className="text-xs text-[#8A2937]">
                         Single sign-on could not be completed ({ssoFailure}). Please try again.
                       </p>
                     )}

@@ -258,7 +258,7 @@ export function CommandPalette({
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder="Jump to a room, search intentions, people, templates…"
                 aria-label="Workspace command palette search"
-                className="w-full bg-transparent text-sm text-ink placeholder:text-ink-muted focus:outline-none"
+                className="w-full bg-transparent text-sm text-ink placeholder:text-ink-muted"
               />
               <kbd className="rounded-[3px] border border-line bg-surface-muted px-1.5 py-0.5 font-mono text-[10px] text-ink-muted">
                 ESC

@@ -650,6 +650,7 @@ export function IntroductionsPage() {
                           <button
                             key={n}
                             type="button"
+                            aria-pressed={feedbackRating === n}
                             onClick={() => setFeedbackRating(n)}
                             className={`h-8 w-8 rounded-[4px] border font-mono text-xs cursor-pointer ${
                               feedbackRating === n

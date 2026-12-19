@@ -521,6 +521,7 @@ export function PricingPage() {
             <div className="inline-flex rounded-[4px] border border-[#DFD2C5] bg-[#F5EFE8] p-1 text-xs">
               <button
                 type="button"
+                aria-pressed={billingCycle === 'monthly'}
                 onClick={() => setBillingCycle('monthly')}
                 className={`rounded-[3px] px-3 py-1.5 font-medium cursor-pointer transition-colors ${
                   billingCycle === 'monthly' ? 'bg-white text-[#211B1D] shadow-xs' : 'text-[#614E53]'
@@ -530,6 +531,7 @@ export function PricingPage() {
               </button>
               <button
                 type="button"
+                aria-pressed={billingCycle === 'annual'}
                 onClick={() => setBillingCycle('annual')}
                 className={`rounded-[3px] px-3 py-1.5 font-medium cursor-pointer transition-colors ${
                   billingCycle === 'annual' ? 'bg-white text-[#211B1D] shadow-xs' : 'text-[#614E53]'
@@ -630,7 +632,7 @@ export function PricingPage() {
               <tbody className="divide-y divide-[#E5D9CD]">
                 {rows.map((r) => (
                   <tr key={r[0]}>
-                    <td className="px-5 py-3.5 font-medium text-[#211B1D]">{r[0]}</td>
+                    <th scope="row" className="px-5 py-3.5 font-medium text-[#211B1D]">{r[0]}</th>
                     {r.slice(1).map((cell, i) => (
                       <td key={i} className="px-5 py-3.5 text-xs text-[#4E3D41]">
                         {cell}

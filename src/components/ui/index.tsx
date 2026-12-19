@@ -83,7 +83,7 @@ export function Button({
 // Form controls
 // ---------------------------------------------------------------------------
 const inputBase =
-  'w-full rounded-[4px] border border-line-strong bg-surface px-3 text-sm text-ink placeholder:text-ink-muted/75 transition-colors focus:border-accent focus:outline-none disabled:opacity-60';
+  'w-full rounded-[4px] border border-line-strong bg-surface px-3 text-sm text-ink placeholder:text-ink-muted transition-colors focus:border-accent disabled:opacity-60';
 
 export function Input({ className, ...rest }: InputHTMLAttributes<HTMLInputElement>) {
   return <input className={clsx(inputBase, 'h-10', className)} {...rest} />;
@@ -111,15 +111,21 @@ export function Field({
 }: {
   label: string;
   hint?: string;
-  error?: string;
+  error?: string | null;
   required?: boolean;
   children: ReactNode;
   className?: string;
 }) {
   const id = useId();
+  const errorId = useId();
   const control =
     isValidElement(children) && (children.type === 'input' || children.type === 'select' || children.type === 'textarea' || typeof children.type !== 'string')
-      ? cloneElement(children as React.ReactElement<{ id?: string }>, { id })
+      ? cloneElement(children as React.ReactElement<{ id?: string }>, {
+          id,
+          ...(error
+            ? { 'aria-invalid': true, 'aria-describedby': errorId }
+            : {}),
+        })
       : children;
   return (
     <div className={clsx('space-y-1.5', className)}>
@@ -129,7 +135,7 @@ export function Field({
       </label>
       <div>{control}</div>
       {error ? (
-        <p className="text-xs text-tone-danger">{error}</p>
+        <p id={errorId} role="alert" className="text-xs text-tone-danger">{error}</p>
       ) : hint ? (
         <p className="text-xs leading-relaxed text-ink-muted">{hint}</p>
       ) : null}

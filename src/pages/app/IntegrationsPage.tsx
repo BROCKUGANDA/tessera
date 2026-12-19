@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ChangeEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type ChangeEvent } from 'react';
 import { Download, ExternalLink, FileSpreadsheet, KeyRound, RefreshCw, Settings2, Unplug, Upload } from 'lucide-react';
 import { apiDownload, apiJson } from '../../lib/firebase';
 import type { IntegrationRecord } from '../../lib/types';
@@ -57,6 +57,7 @@ function formatStatus(status: string): { label: string; tone: 'ok' | 'warn' | 'n
 
 export function IntegrationsPage() {
   const { pushToast } = useToast();
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const [items, setItems] = useState<IntegrationRecord[]>([]);
   const [readiness, setReadiness] = useState<Record<string, ProviderReadiness>>({});
   const [loading, setLoading] = useState(true);
@@ -476,11 +477,23 @@ export function IntegrationsPage() {
                 setImportPreview(null);
               }}
             />
-            <label className="inline-flex items-center gap-2 rounded-[4px] border border-line-strong px-3 py-1.5 text-xs font-medium text-ink hover:bg-surface-muted cursor-pointer">
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="inline-flex items-center gap-2 rounded-[4px] border border-line-strong px-3 py-1.5 text-xs font-medium text-ink hover:bg-surface-muted cursor-pointer"
+            >
               <Upload className="h-3.5 w-3.5" />
               <span>Choose file</span>
-              <input type="file" accept=".csv,.vcf,.txt" className="hidden" onChange={handleFileUpload} />
-            </label>
+            </button>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".csv,.vcf,.txt"
+              className="hidden"
+              onChange={handleFileUpload}
+              aria-hidden="true"
+              tabIndex={-1}
+            />
           </div>
 
           <Field label="Default visibility tier for imported contacts">

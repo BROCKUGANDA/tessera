@@ -206,6 +206,7 @@ export function IntroductionRoom({
               <button
                 key={n}
                 type="button"
+                aria-pressed={rating === n}
                 onClick={() => setRating(n)}
                 className={clsx(
                   'h-8 w-8 rounded-[4px] border text-xs font-medium transition-colors',

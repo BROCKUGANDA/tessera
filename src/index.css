@@ -45,12 +45,13 @@
 
 :root {
   color-scheme: light;
+  --ts-focus-ring: #B07A4D;
   --ts-canvas: #F7F1EA;
   --ts-surface: #FFFFFF;
   --ts-surface-muted: #F1E8DF;
   --ts-surface-hover: #EAE0D5;
   --ts-line: #DFD2C5;
-  --ts-line-strong: #C5B3A2;
+  --ts-line-strong: #967C6A;
   --ts-ink: #211B1D;
   --ts-ink-secondary: #433438;
   --ts-ink-muted: #614E53;
@@ -70,6 +71,7 @@
 
 .dark {
   color-scheme: dark;
+  --ts-focus-ring: #C69B73;
   --ts-canvas: #170E13;
   --ts-surface: #22141C;
   --ts-surface-muted: #2B1A24;
@@ -95,12 +97,13 @@
 
 .force-light {
   color-scheme: light;
+  --ts-focus-ring: #B07A4D;
   --ts-canvas: #F7F1EA;
   --ts-surface: #FFFFFF;
   --ts-surface-muted: #F1E8DF;
   --ts-surface-hover: #EAE0D5;
   --ts-line: #DFD2C5;
-  --ts-line-strong: #C5B3A2;
+  --ts-line-strong: #967C6A;
   --ts-ink: #211B1D;
   --ts-ink-secondary: #433438;
   --ts-ink-muted: #614E53;
@@ -118,7 +121,7 @@
   --color-surface-muted: #F1E8DF;
   --color-surface-hover: #EAE0D5;
   --color-line: #DFD2C5;
-  --color-line-strong: #C5B3A2;
+  --color-line-strong: #967C6A;
   --color-ink: #211B1D;
   --color-ink-secondary: #433438;
   --color-ink-muted: #614E53;
@@ -187,9 +190,22 @@
   }
 
   :focus-visible {
-    outline: 2px solid #C69B73;
+    outline: 2px solid var(--ts-focus-ring);
     outline-offset: 2px;
   }
+}
+
+/* Focus ring circle for interactive SVG nodes (RelationshipOrbit). */
+circle.node-focus-ring {
+  stroke: transparent;
+  stroke-width: 2;
+  fill: none;
+}
+.orbit-node:focus-visible circle.node-focus-ring {
+  stroke: var(--ts-focus-ring);
+}
+.orbit-node:focus-visible {
+  outline: none;
 }
 
 .salon-grain {

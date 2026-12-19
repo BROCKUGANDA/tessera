@@ -81,7 +81,7 @@ export function StatusPage() {
       <section className="bg-salon-ivory py-16 text-[#211B1D]">
         <div className="mx-auto max-w-[920px] space-y-8 px-6 lg:px-8">
           {error && (
-            <div className="rounded-[6px] border border-[#8A2937]/30 bg-white p-5 text-sm text-[#8A2937]">
+            <div role="alert" className="rounded-[6px] border border-[#8A2937]/30 bg-white p-5 text-sm text-[#8A2937]">
               {error}
             </div>
           )}

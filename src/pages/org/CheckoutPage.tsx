@@ -692,12 +692,18 @@ export function CheckoutPage() {
                     value={promoInput}
                     onChange={(e) => setPromoInput(e.target.value.toUpperCase())}
                     placeholder="Promo code (e.g. TESSERA20)"
+                    aria-invalid={!!promoError}
+                    aria-describedby={promoError ? 'promo-error' : undefined}
                   />
                   <Button variant="secondary" size="md" onClick={() => handleApplyPromo()}>
                     <Tag className="h-3.5 w-3.5" /> Apply
                   </Button>
                 </div>
-                {promoError && <p className="text-xs text-tone-danger">{promoError}</p>}
+                {promoError && (
+                  <p id="promo-error" role="alert" className="text-xs text-tone-danger">
+                    {promoError}
+                  </p>
+                )}
                 {appliedPromo && !promoError && (
                   <div className="flex items-center justify-between text-xs text-tone-ok">
                     <span className="inline-flex items-center gap-1"><Check className="h-3.5 w-3.5" /> Applied {appliedPromo}</span>

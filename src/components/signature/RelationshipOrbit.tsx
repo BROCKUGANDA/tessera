@@ -157,7 +157,7 @@ export function RelationshipOrbit({
         <div className="relative h-[460px] w-full overflow-auto bg-[#FBF7F2] dark:bg-[#190F15] sm:h-[520px]">
           <svg
             viewBox={`0 0 ${width} ${height}`}
-            role="img"
+            role="graphics-document"
             aria-label={`Interactive relationship orbit map with ${nodes.length} nodes and ${edges.length} connections`}
             className="mx-auto h-full w-full min-w-[680px] select-none transition-transform duration-200"
             style={{ transform: `scale(${zoom})`, transformOrigin: 'center center' }}
@@ -243,8 +243,9 @@ export function RelationshipOrbit({
                       onSelect(n);
                     }
                   }}
-                  className="cursor-pointer focus:outline-none"
+                  className="cursor-pointer orbit-node"
                 >
+                  <circle r={r + 7} fill="none" strokeWidth={2} className="node-focus-ring" />
                   {(selected || onPath) && (
                     <circle
                       r={r + 5}
