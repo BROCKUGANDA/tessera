@@ -756,7 +756,7 @@ export function createAgentsRouter(): Router {
       await db.update(s.consentRecords).set({ revocationState: 'revoked' }).where(and(eq(s.consentRecords.userId, actor.userId), eq(s.consentRecords.revocationState, 'active')));
       await db.update(s.suppressionRules).set({ active: false }).where(and(eq(s.suppressionRules.organizationId, actor.organizationId), eq(s.suppressionRules.subjectKey, actor.userId)));
       await appendAuditEvent({ organizationId: actor.organizationId, actorUserId: actor.userId, actorLabel: actor.displayName, action: 'privacy.account_deletion_requested', resourceType: 'user', resourceId: actor.userId, outcome: 'allowed', summary: `Account deletion requested; writes disabled immediately, purge scheduled for ${scheduledFor.toISOString()}.${reason ? ` Reason: ${reason}` : ''}`, correlationId: req.correlationId, isDemo: false });
-      void sendAccountDeletionScheduledEmail(updated.email, updated.displayName, scheduledFor.toUTCString()).catch(() => {});
+      void sendAccountDeletionScheduledEmail(updated.email, updated.displayName, scheduledFor.toUTCString()).catch((e) => console.error('Account deletion scheduled email failed:', e instanceof Error ? e.message : e));
       res.json({ ok: true, status: 'pending_deletion', consentRevoked: true, graceDays: deletionGraceDays(), scheduledDeletionAt: scheduledFor.toISOString() });
     } catch { res.status(500).json({ error: 'Unable to file account deletion request.' }); }
   });

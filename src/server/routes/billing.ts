@@ -77,7 +77,7 @@ export function createPaystackWebhookHandler() {
     const secret = getPaystackWebhookSecret();
     if (!secret) { res.status(503).json({ error: 'Paystack webhook secret is not configured.' }); return; }
     if (!verifyPaystackWebhookSignature(rawBody, sig, secret)) {
-      await bypassScope(() => db.insert(s.webhookEvents).values({ id: `wev_${crypto.randomBytes(6).toString('hex')}`, organizationId: null, providerKey: 'paystack', eventType: 'invalid_signature', signatureVerified: false, status: 'rejected', payloadSummary: 'Rejected invalid Paystack signature.' }).catch(() => {}));
+      await bypassScope(() => db.insert(s.webhookEvents).values({ id: `wev_${crypto.randomBytes(6).toString('hex')}`, organizationId: null, providerKey: 'paystack', eventType: 'invalid_signature', signatureVerified: false, status: 'rejected', payloadSummary: 'Rejected invalid Paystack signature.' }).catch((e) => console.error('Webhook event insert failed:', e instanceof Error ? e.message : e)));
       res.status(401).json({ error: 'Invalid webhook signature.' }); return;
     }
     let parsed: { event?: string; data?: Record<string, unknown> } = {};
@@ -141,11 +141,11 @@ export function createPaystackWebhookHandler() {
           await db.update(s.subscriptions).set({ status: 'past_due', updatedAt: new Date() }).where(eq(s.subscriptions.organizationId, resolved.organizationId));
           await appendAuditEvent({ organizationId: resolved.organizationId, actorUserId: null, actorLabel: 'Paystack Webhook', action: 'billing.payment_failed', resourceType: 'subscription', resourceId: resolved.subscription?.id || resolved.organizationId, summary: 'Renewal payment failed; subscription marked past_due.' });
           const [profile] = await db.select().from(s.billingProfiles).where(eq(s.billingProfiles.organizationId, resolved.organizationId));
-          if (profile?.billingEmail) void sendPaymentFailedEmail(profile.billingEmail, resolved.subscription?.planName || 'Tessera').catch(() => {});
+          if (profile?.billingEmail) void sendPaymentFailedEmail(profile.billingEmail, resolved.subscription?.planName || 'Tessera').catch((e) => console.error('Payment failed email send error:', e instanceof Error ? e.message : e));
         } else if (eventType === 'charge.failed' && reference) await db.update(s.paystackTransactions).set({ status: 'failed', gatewayResponse: String(data['gateway_response'] || 'Charge failed') }).where(and(eq(s.paystackTransactions.reference, reference), eq(s.paystackTransactions.status, 'initialized')));
         await db.update(s.webhookEvents).set({ organizationId: orgId, status: 'processed', payloadSummary: reference ? `${eventType} · ref ${reference}` : eventType }).where(eq(s.webhookEvents.id, eventId));
         return { status: 200, body: { received: true } };
-      } catch (err) { console.error('Paystack webhook processing error:', err instanceof Error ? err.message : err); await db.update(s.webhookEvents).set({ organizationId: orgId, status: 'failed', payloadSummary: `${eventType} failed processing` }).where(eq(s.webhookEvents.id, eventId)).catch(() => {}); return { status: 500, body: { error: 'Webhook processing error.' } }; }
+      } catch (err) { console.error('Paystack webhook processing error:', err instanceof Error ? err.message : err); await db.update(s.webhookEvents).set({ organizationId: orgId, status: 'failed', payloadSummary: `${eventType} failed processing` }).where(eq(s.webhookEvents.id, eventId)).catch((e) => console.error('Webhook failure event insert failed:', e instanceof Error ? e.message : e)); return { status: 500, body: { error: 'Webhook processing error.' } }; }
     });
     res.status(result.status).json(result.body);
   };

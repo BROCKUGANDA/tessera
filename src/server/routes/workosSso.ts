@@ -14,6 +14,7 @@ import {
 } from '../services/workos.ts';
 import { rateLimit } from '../middleware/rateLimit.ts';
 import { appendAuditEvent, recordSecurityEvent } from '../services/audit.ts';
+import { creditReferralSignup } from '../services/referral.ts';
 import { decryptMfaSecret, mfaEncryptionConfigured } from '../services/mfaSecrets.ts';
 import {
   consumeMfaChallenge,
@@ -48,6 +49,7 @@ async function establishSession(
   displayName: string,
   workosUid: string,
   emailVerified?: boolean,
+  refCode?: string,
 ): Promise<EstablishedSession> {
   const normalizedEmail = email.toLowerCase();
   const uid = `workos_${workosUid}`;
@@ -75,6 +77,7 @@ async function establishSession(
       })
       .returning();
     userRow = inserted[0];
+    void creditReferralSignup(refCode);
   } else {
     const patch: Partial<typeof s.users.$inferInsert> = {};
     if (userRow.email !== normalizedEmail) patch.email = normalizedEmail;
@@ -266,7 +269,7 @@ export function createWorkosSsoRouter(): Router {
         severity: 'medium',
         eventType: 'sso_provider_unavailable',
         summary: `WorkOS SSO callback failed: ${err instanceof Error ? err.message : String(err)}`,
-      }).catch(() => {});
+      }).catch((e) => console.error('SSO security event insert failed:', e instanceof Error ? e.message : e));
       res.redirect(`${appUrl()}/auth/sign-in?sso=provision_failed`);
     }
   });
@@ -413,6 +416,7 @@ export function createWorkosSsoRouter(): Router {
         displayName,
         authResult.user.id,
         typeof authResult.user.email_verified === 'boolean' ? authResult.user.email_verified : undefined,
+        String(req.body?.ref || '').trim().slice(0, 40) || undefined,
       );
       if (session.mfaRequired) {
         res.status(201).json({ mfaRequired: true, challengeToken: session.challengeToken });

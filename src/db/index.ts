@@ -103,7 +103,10 @@ export async function bypassScope<T>(fn: () => Promise<T>): Promise<T> {
 export async function withSystemDb<T>(fn: (database: NodePgDatabase<typeof schema>) => Promise<T>): Promise<T> {
   const client = await pool.connect();
   try {
-    try { await client.query('SET ROLE platform_admin'); } catch { /* role missing */ }
+    const roleCheck = await client.query("SELECT 1 FROM pg_roles WHERE rolname = 'platform_admin'").catch(() => ({ rowCount: 0 }));
+    if (roleCheck.rowCount) {
+      await client.query('SET ROLE platform_admin').catch(() => undefined);
+    }
     return await fn(drizzle(client, { schema }));
   } finally {
     try { await client.query('RESET ROLE'); } catch { /* gone */ }

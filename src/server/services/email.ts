@@ -143,6 +143,10 @@ export async function sendPaymentFailedEmail(to: string, plan: string): Promise<
 export async function sendAccountDeletionScheduledEmail(to: string, name: string, scheduledFor: string): Promise<boolean> {
   return send(to, 'Account deletion scheduled — Tessera', shell('Account deletion scheduled', `<p>Hello ${escHtml(name)},</p><p>Your Tessera account deletion is scheduled for <strong>${escHtml(scheduledFor)}</strong>. You can cancel from Settings before then.</p>`));
 }
+export async function sendOpsNotificationEmail(to: string, subject: string, refId: string): Promise<boolean> {
+  return send(to, `Operational notification: ${escHtml(subject)}`, shell('Operational notification', `<p>Operational notification for AI Azimara platform operations.</p><p><strong>${escHtml(subject)}</strong></p><p>Reference: ${escHtml(refId)}</p>`));
+}
+
 export async function sendSupportCaseEmail(to: string, subject: string, caseId: string): Promise<boolean> {
   return send(to, `Support case created: ${escHtml(subject)}`, shell('Support case created', `<p>Your support case has been logged.</p><p><strong>${escHtml(subject)}</strong></p><p>Case ID: ${escHtml(caseId)}</p><a class="btn" href="${escHtml(appUrl())}/app/settings">View case</a>`));
 }

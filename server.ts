@@ -211,7 +211,7 @@ async function start() {
           console.error('Contact confirmation email failed:', e instanceof Error ? e.message : e),
         );
         // Notify founder/ops of every inquiry (demo, contact, enterprise)
-        m.sendSupportCaseEmail('founder@aiazimara.com', `${parsed.data.requestType}: ${parsed.data.fullName} (${parsed.data.organizationName || 'n/a'})`, id).catch((e) =>
+        m.sendOpsNotificationEmail('founder@aiazimara.com', `${({ demo: 'Demo', contact: 'Contact', enterprise: 'Enterprise' } as Record<string, string>)[parsed.data.requestType] || parsed.data.requestType}: ${parsed.data.fullName} (${parsed.data.organizationName || 'n/a'})`, id).catch((e) =>
           console.error('Contact ops notification email failed:', e instanceof Error ? e.message : e),
         );
       }).catch((e) => console.error('Email module load failed:', e instanceof Error ? e.message : e));
@@ -302,10 +302,10 @@ async function start() {
         db.insert(s.complianceRequests).values({ id, organizationId: null, ...parsed.data, status: 'received', isDemo: false }),
       );
       void import('./src/server/services/email.ts').then((m) => {
-        m.sendComplianceRequestConfirmationEmail(parsed.data.requesterEmail, parsed.data.requesterName, parsed.data.requestType).catch((e) =>
+        m.sendComplianceRequestConfirmationEmail(parsed.data.requesterEmail, parsed.data.requesterName, ({ dpa: 'DPA', security_pack: 'Security architecture pack' } as Record<string, string>)[parsed.data.requestType] || parsed.data.requestType).catch((e) =>
           console.error('Compliance confirmation email failed:', e instanceof Error ? e.message : e),
         );
-        m.sendSupportCaseEmail('founder@aiazimara.com', `${parsed.data.requestType}: ${parsed.data.companyName} (${parsed.data.requesterName})`, id).catch((e) =>
+        m.sendOpsNotificationEmail('founder@aiazimara.com', `${({ dpa: 'DPA', security_pack: 'Security architecture pack' } as Record<string, string>)[parsed.data.requestType] || parsed.data.requestType}: ${parsed.data.companyName} (${parsed.data.requesterName})`, id).catch((e) =>
           console.error('Compliance ops notification email failed:', e instanceof Error ? e.message : e),
         );
       }).catch((e) => console.error('Email module load failed:', e instanceof Error ? e.message : e));

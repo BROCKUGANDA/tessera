@@ -19,7 +19,7 @@ type SystemDb = Parameters<Parameters<typeof withSystemDb>[0]>[0];
 async function notifyAdmins(sys: SystemDb, organizationId: string, title: string, body: string, actionUrl: string) {
   const admins = await sys.select({ userId: s.organizationMembers.userId }).from(s.organizationMembers).where(and(eq(s.organizationMembers.organizationId, organizationId), eq(s.organizationMembers.status, 'active'), eq(s.organizationMembers.roleKey, 'org_admin')));
   for (const admin of admins) {
-    await sys.insert(s.notifications).values({ id: `not_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`, organizationId, userId: admin.userId, kind: 'governance', title, body, actionUrl, read: false, isDemo: false }).catch(() => {});
+    await sys.insert(s.notifications).values({ id: `not_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`, organizationId, userId: admin.userId, kind: 'governance', title, body, actionUrl, read: false, isDemo: false }).catch((e) => console.error('Admin notification insert failed:', e instanceof Error ? e.message : e));
   }
 }
 
@@ -105,7 +105,10 @@ export async function runLifecycleJobs(now: Date = new Date()): Promise<Lifecycl
 }
 
 export function startLifecycleScheduler(): void {
-  if (process.env['ENABLE_LIFECYCLE_JOBS'] !== 'true') return;
+  // In-process worker stays off until production DB least-privilege/RLS role is
+  // verified and the operator explicitly enables both flags. Operators can run
+  // `npm run lifecycle:run` from an external scheduler after that check.
+  if (process.env['ENABLE_LIFECYCLE_JOBS'] !== 'true' || process.env['LIFECYCLE_SCHEDULER_CONFIRMED'] !== 'true') return;
   const minutes = positiveDays(process.env['LIFECYCLE_INTERVAL_MINUTES'], 60);
   const tick = () => { void runLifecycleJobs().then((r) => { if (r.purgedAccounts || r.purgedOrganizations || r.billingTransitions || r.errors.length) console.log('Lifecycle job:', JSON.stringify(r)); }).catch((err) => console.error('Lifecycle job failed:', err instanceof Error ? err.message : err)); };
   setInterval(tick, Math.max(5, minutes) * 60_000).unref();

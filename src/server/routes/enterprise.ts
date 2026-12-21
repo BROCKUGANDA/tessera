@@ -21,7 +21,7 @@ import {
 import { encryptWebhookSecret, decryptWebhookSecret } from '../services/webhookSecrets.ts';
 import { requireRole, type AuthedRequest } from '../middleware/auth.ts';
 import { appendAuditEvent } from '../services/audit.ts';
-import { sendInvitationEmail } from '../services/email.ts';
+import { sendComplianceRequestConfirmationEmail, sendInvitationEmail, sendOpsNotificationEmail } from '../services/email.ts';
 import { featureGate, seatRoom, usageGate } from '../services/entitlements.ts';
 import { roleConsumesSeat } from '../../domain/entitlements.ts';
 
@@ -1010,6 +1010,22 @@ export function createEnterpriseRouter(): Router {
           isDemo: actor.isSandbox,
         })
         .returning();
+      const label =
+        ({ dpa: 'DPA', security_pack: 'Security architecture pack', dsar_export: 'Data subject access export', dsar_delete: 'Data subject deletion' } as Record<string, string>)[parsed.data.requestType] || parsed.data.requestType;
+      void sendComplianceRequestConfirmationEmail(actor.email, actor.displayName, label).catch((e) => console.error('Compliance request confirmation email failed:', e instanceof Error ? e.message : e));
+      void sendOpsNotificationEmail((process.env['SUPPORT_OPS_EMAIL'] || 'founder@aiazimara.com').trim(), `Compliance request ${label} from ${org?.name || 'a workspace'}`, created.id).catch((e) => console.error('Compliance request ops notification failed:', e instanceof Error ? e.message : e));
+      await appendAuditEvent({
+        organizationId: actor.organizationId,
+        actorUserId: actor.userId,
+        actorLabel: actor.displayName,
+        action: 'compliance.request_submitted',
+        resourceType: 'compliance_request',
+        resourceId: created.id,
+        outcome: 'allowed',
+        summary: `Compliance request ${label} submitted via compliance workbench.`,
+        correlationId: req.correlationId,
+        isDemo: actor.isSandbox,
+      }).catch((e) => console.error('Compliance request audit insert failed:', e instanceof Error ? e.message : e));
       res.status(201).json({ request: created });
     } catch {
       res.status(500).json({ error: 'Unable to create compliance request.' });
@@ -1588,7 +1604,7 @@ export function createEnterpriseRouter(): Router {
         summary: 'Bulk contact import failed before completion; batch rolled back with no partial rows.',
         correlationId: req.correlationId,
         isDemo: failActor?.isSandbox ?? false,
-      }).catch(() => {});
+      }).catch((e) => console.error('Failed-import audit insert failed:', e instanceof Error ? e.message : e));
       console.error('Bulk import failed:', err instanceof Error ? err.message : err);
       res.status(500).json({ error: 'Unable to import contacts.' });
     }

@@ -18,7 +18,7 @@ import {
 } from '../../domain/billingAndTools.ts';
 import { clampRetentionDays, usageMetricLabel } from '../../domain/entitlements.ts';
 import { SUPPORT_CATEGORIES, supportSla } from '../../domain/supportSla.ts';
-import { sendSupportCaseEmail } from '../services/email.ts';
+import { sendOpsNotificationEmail, sendSupportCaseEmail } from '../services/email.ts';
 import { loadEntitlement, seatUsage as seatUsageService } from '../services/entitlements.ts';
 import { scheduledDeletionAt } from '../services/lifecycle.ts';
 
@@ -291,8 +291,8 @@ export function createAdminRouter(): Router {
       const sla = supportSla(created);
       await appendAuditEvent({ organizationId: actor.organizationId, actorUserId: actor.userId, actorLabel: actor.displayName, action: 'support.case_created', resourceType: 'support_case', resourceId: created.id, summary: `Opened support case "${created.subject}" (${created.category}, ${created.priority}); target ${sla.targetHours}h.`, correlationId: req.correlationId, isDemo: actor.isSandbox });
       if (!actor.isSandbox) {
-        void sendSupportCaseEmail(actor.email, created.subject, created.id).catch(() => {});
-        void sendSupportCaseEmail((process.env['SUPPORT_OPS_EMAIL'] || 'founder@aiazimara.com').trim(), `${created.priority}: ${created.subject}`, created.id).catch(() => {});
+        void sendSupportCaseEmail(actor.email, created.subject, created.id).catch((e) => console.error('Support case confirmation email failed:', e instanceof Error ? e.message : e));
+        void sendOpsNotificationEmail((process.env['SUPPORT_OPS_EMAIL'] || 'founder@aiazimara.com').trim(), `Support case ${created.priority}: ${created.subject}`, created.id).catch((e) => console.error('Support case ops notification email failed:', e instanceof Error ? e.message : e));
       }
       res.status(201).json({ supportCase: created, sla });
     } catch { res.status(500).json({ error: 'Unable to create support case.' }); }

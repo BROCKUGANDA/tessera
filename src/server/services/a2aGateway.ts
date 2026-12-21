@@ -81,7 +81,7 @@ export function createRemoteTestAgentRouter(): Router {
       await db
         .delete(s.a2aNonces)
         .where(sql`${s.a2aNonces.seenAt} < now() - interval '5 minutes'`)
-        .catch(() => {});
+        .catch((e) => console.error('A2A nonce prune failed:', e instanceof Error ? e.message : e));
     } catch (err) {
       console.error('A2A nonce check failed:', err instanceof Error ? err.message : err);
       res.status(500).json({ error: 'Nonce verification failed.' });
