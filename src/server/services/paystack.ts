@@ -4,6 +4,7 @@ import { db } from '../../db/index.ts';
 import * as s from '../../db/schema.ts';
 import { BILLING_PLANS, type PlanKey } from '../../domain/billingAndTools.ts';
 import { appendAuditEvent } from './audit.ts';
+import { sendBillingReceiptEmail } from './email.ts';
 
 const PAYSTACK_API_BASE = 'https://api.paystack.co';
 
@@ -343,6 +344,25 @@ export async function activateSubscriptionFromTransaction(
       read: false,
       isDemo: tx.isDemo,
     }).catch(() => {});
+  }
+
+  // Email a branded receipt for live payments (best effort, never blocks settlement).
+  if (tx.userId && !tx.isDemo) {
+    try {
+      const [payer] = await db
+        .select({ email: s.users.email })
+        .from(s.users)
+        .where(eq(s.users.id, tx.userId))
+        .limit(1);
+      if (payer?.email) {
+        const formattedAmount = `${tx.currency} ${(tx.amountMinor / 100).toFixed(2)}`;
+        void sendBillingReceiptEmail(payer.email, formattedAmount, plan.name).catch((e) =>
+          console.error('Billing receipt email failed:', e instanceof Error ? e.message : e),
+        );
+      }
+    } catch (err) {
+      console.error('Billing receipt lookup failed:', err instanceof Error ? err.message : err);
+    }
   }
 
   return { transaction: updatedTx, invoice: invoice ?? null, alreadyProcessed: false };

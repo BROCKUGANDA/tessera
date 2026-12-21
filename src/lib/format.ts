@@ -103,3 +103,14 @@ export function formatUptime(seconds: number): string {
   if (m > 0) return `${m}m ${seconds % 60}s`;
   return `${seconds}s`;
 }
+
+/** Copies text to the clipboard and reports whether it actually succeeded. */
+export async function copyText(text: string): Promise<boolean> {
+  try {
+    if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText) return false;
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    return false;
+  }
+}

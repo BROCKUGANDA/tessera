@@ -199,6 +199,16 @@ export function createAdminRouter(): Router {
   router.post('/org/billing/plan', requireRole('org_admin', 'platform_admin'), async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
+      // Live workspaces must settle plan changes through Paystack checkout or
+      // Paystack webhooks; only synthetic sandbox sessions and platform
+      // operators may switch entitlement tiers directly.
+      if (!actor.isSandbox && actor.platformRole !== 'platform_admin') {
+        res.status(403).json({
+          error: 'Plan changes for live workspaces must be completed through Paystack checkout.',
+          code: 'USE_BILLING_CHECKOUT',
+        });
+        return;
+      }
       const schema = z.object({
         planKey: z.enum(['professional', 'team', 'network', 'enterprise']),
         billingCycle: z.enum(['monthly', 'annual']).default('annual'),

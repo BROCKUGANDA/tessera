@@ -1,8 +1,6 @@
 import {
   Component,
-  cloneElement,
   createContext,
-  isValidElement,
   useCallback,
   useContext,
   useEffect,
@@ -85,17 +83,52 @@ export function Button({
 const inputBase =
   'w-full rounded-[4px] border border-line-strong bg-surface px-3 text-sm text-ink placeholder:text-ink-muted transition-colors focus:border-accent disabled:opacity-60';
 
+// Propagated from Field to Input/Textarea/Select so label/aria wiring survives
+// arbitrary wrapper markup (e.g. a relative container around a password input).
+interface FieldContextValue {
+  id: string;
+  describedBy?: string;
+  invalid: boolean;
+}
+const FieldContext = createContext<FieldContextValue | null>(null);
+
 export function Input({ className, ...rest }: InputHTMLAttributes<HTMLInputElement>) {
-  return <input className={clsx(inputBase, 'h-10', className)} {...rest} />;
+  const field = useContext(FieldContext);
+  return (
+    <input
+      id={rest.id ?? field?.id}
+      aria-invalid={rest['aria-invalid'] ?? (field?.invalid ? true : undefined)}
+      aria-describedby={rest['aria-describedby'] ?? field?.describedBy}
+      className={clsx(inputBase, 'h-10', className)}
+      {...rest}
+    />
+  );
 }
 
 export function Textarea({ className, rows = 4, ...rest }: TextareaHTMLAttributes<HTMLTextAreaElement>) {
-  return <textarea rows={rows} className={clsx(inputBase, 'py-2.5 leading-relaxed', className)} {...rest} />;
+  const field = useContext(FieldContext);
+  return (
+    <textarea
+      id={rest.id ?? field?.id}
+      aria-invalid={rest['aria-invalid'] ?? (field?.invalid ? true : undefined)}
+      aria-describedby={rest['aria-describedby'] ?? field?.describedBy}
+      rows={rows}
+      className={clsx(inputBase, 'py-2.5 leading-relaxed', className)}
+      {...rest}
+    />
+  );
 }
 
 export function Select({ className, children, ...rest }: SelectHTMLAttributes<HTMLSelectElement>) {
+  const field = useContext(FieldContext);
   return (
-    <select className={clsx(inputBase, 'h-10 pr-8', className)} {...rest}>
+    <select
+      id={rest.id ?? field?.id}
+      aria-invalid={rest['aria-invalid'] ?? (field?.invalid ? true : undefined)}
+      aria-describedby={rest['aria-describedby'] ?? field?.describedBy}
+      className={clsx(inputBase, 'h-10 pr-8', className)}
+      {...rest}
+    >
       {children}
     </select>
   );
@@ -118,28 +151,24 @@ export function Field({
 }) {
   const id = useId();
   const errorId = useId();
-  const control =
-    isValidElement(children) && (children.type === 'input' || children.type === 'select' || children.type === 'textarea' || typeof children.type !== 'string')
-      ? cloneElement(children as React.ReactElement<{ id?: string }>, {
-          id,
-          ...(error
-            ? { 'aria-invalid': true, 'aria-describedby': errorId }
-            : {}),
-        })
-      : children;
+  const hintId = useId();
+  const describedBy =
+    [error ? errorId : null, !error && hint ? hintId : null].filter(Boolean).join(' ') || undefined;
   return (
-    <div className={clsx('space-y-1.5', className)}>
-      <label htmlFor={id} className="block text-xs font-medium tracking-[0.01em] text-ink-secondary">
-        {label}
-        {required && <span className="ml-0.5 text-tone-danger">*</span>}
-      </label>
-      <div>{control}</div>
-      {error ? (
-        <p id={errorId} role="alert" className="text-xs text-tone-danger">{error}</p>
-      ) : hint ? (
-        <p className="text-xs leading-relaxed text-ink-muted">{hint}</p>
-      ) : null}
-    </div>
+    <FieldContext.Provider value={{ id, describedBy, invalid: Boolean(error) }}>
+      <div className={clsx('space-y-1.5', className)}>
+        <label htmlFor={id} className="block text-xs font-medium tracking-[0.01em] text-ink-secondary">
+          {label}
+          {required && <span className="ml-0.5 text-tone-danger" aria-hidden="true">*</span>}
+        </label>
+        <div>{children}</div>
+        {error ? (
+          <p id={errorId} role="alert" className="text-xs text-tone-danger">{error}</p>
+        ) : hint ? (
+          <p id={hintId} className="text-xs leading-relaxed text-ink-muted">{hint}</p>
+        ) : null}
+      </div>
+    </FieldContext.Provider>
   );
 }
 

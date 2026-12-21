@@ -5,7 +5,7 @@ import express, { type NextFunction, type Response } from 'express';
 import { eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { createServer as createViteServer } from 'vite';
-import { db, bypassScope } from './src/db/index.ts';
+import { db, bypassScope, pool } from './src/db/index.ts';
 import * as s from './src/db/schema.ts';
 import { seedDemoWorkspace } from './src/db/seed.ts';
 import { hashSecretToken } from './src/domain/securityGuards.ts';
@@ -39,6 +39,7 @@ import { isAiConfigured } from './src/server/services/ai.ts';
 import { getPaystackMode, isPaystackConfigured } from './src/server/services/paystack.ts';
 import { webhookEncryptionConfigured } from './src/server/services/webhookSecrets.ts';
 import { startRetryConsumer } from './src/server/services/agentTaskRetry.ts';
+import { tenantLocked } from './src/domain/edgeFallbacks.ts';
 import type { RoleKey } from './src/domain/policyEngine.ts';
 
 const PORT = Number(process.env['PORT'] || 3000);
@@ -69,6 +70,8 @@ async function start() {
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
+  // Escape <, >, & in JSON responses (mitigates HTML-embedding/XSSI).
+  app.set('json escape', true);
   // CORS: only the configured origins may call the API cross-origin.
   const allowedOrigins = (process.env['CORS_ORIGIN'] || 'http://localhost:3000')
     .split(',')
@@ -140,6 +143,11 @@ async function start() {
   );
 
   app.use(express.json({ limit: '1mb' }));
+  // Authenticated API responses must never be cached by browsers or proxies.
+  app.use('/api', (_req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store');
+    next();
+  });
 
   // Health probe (lazy DB query ONLY when explicitly hit)
   app.get('/api/health', async (_req, res) => {
@@ -189,10 +197,14 @@ async function start() {
       const id = `req_${crypto.randomBytes(6).toString('hex')}`;
       await db.insert(s.contactRequests).values({ id, ...parsed.data });
       void import('./src/server/services/email.ts').then((m) => {
-        m.sendContactConfirmationEmail(parsed.data.email, parsed.data.fullName).catch(() => {});
+        m.sendContactConfirmationEmail(parsed.data.email, parsed.data.fullName).catch((e) =>
+          console.error('Contact confirmation email failed:', e instanceof Error ? e.message : e),
+        );
         // Notify founder/ops of every inquiry (demo, contact, enterprise)
-        m.sendSupportCaseEmail('founder@aiazimara.com', `${parsed.data.requestType}: ${parsed.data.fullName} (${parsed.data.organizationName || 'n/a'})`, id).catch(() => {});
-      }).catch(() => {});
+        m.sendSupportCaseEmail('founder@aiazimara.com', `${parsed.data.requestType}: ${parsed.data.fullName} (${parsed.data.organizationName || 'n/a'})`, id).catch((e) =>
+          console.error('Contact ops notification email failed:', e instanceof Error ? e.message : e),
+        );
+      }).catch((e) => console.error('Email module load failed:', e instanceof Error ? e.message : e));
       res.status(201).json({
         ok: true,
         id,
@@ -234,12 +246,18 @@ async function start() {
   app.get('/api/public/invitations/:token', rateLimit({ capacity: 30, refillPerSecond: 1 }), async (req, res) => {
     try {
       const hash = hashSecretToken(String(req.params.token || ''));
-      const [inv] = await db.select().from(s.workspaceInvitations).where(eq(s.workspaceInvitations.tokenHash, hash));
+      // Token lookups happen before any tenant is known: scope bypass must be
+      // explicit so the endpoint also works under a least-privilege RLS role.
+      const [inv] = await bypassScope(() =>
+        db.select().from(s.workspaceInvitations).where(eq(s.workspaceInvitations.tokenHash, hash)),
+      );
       if (!inv) {
         res.status(404).json({ error: 'Invitation not found.' });
         return;
       }
-      const [org] = await db.select({ name: s.organizations.name }).from(s.organizations).where(eq(s.organizations.id, inv.organizationId));
+      const [org] = await bypassScope(() =>
+        db.select({ name: s.organizations.name }).from(s.organizations).where(eq(s.organizations.id, inv.organizationId)),
+      );
       const expired = inv.expiresAt.getTime() < Date.now();
       res.json({
         organizationName: org?.name || 'Tessera Workspace',
@@ -274,9 +292,13 @@ async function start() {
         db.insert(s.complianceRequests).values({ id, organizationId: null, ...parsed.data, status: 'received', isDemo: false }),
       );
       void import('./src/server/services/email.ts').then((m) => {
-        m.sendComplianceRequestConfirmationEmail(parsed.data.requesterEmail, parsed.data.requesterName, parsed.data.requestType).catch(() => {});
-        m.sendSupportCaseEmail('founder@aiazimara.com', `${parsed.data.requestType}: ${parsed.data.companyName} (${parsed.data.requesterName})`, id).catch(() => {});
-      }).catch(() => {});
+        m.sendComplianceRequestConfirmationEmail(parsed.data.requesterEmail, parsed.data.requesterName, parsed.data.requestType).catch((e) =>
+          console.error('Compliance confirmation email failed:', e instanceof Error ? e.message : e),
+        );
+        m.sendSupportCaseEmail('founder@aiazimara.com', `${parsed.data.requestType}: ${parsed.data.companyName} (${parsed.data.requesterName})`, id).catch((e) =>
+          console.error('Compliance ops notification email failed:', e instanceof Error ? e.message : e),
+        );
+      }).catch((e) => console.error('Email module load failed:', e instanceof Error ? e.message : e));
       res.status(201).json({ ok: true, id, message: 'Request logged. The AI Azimara security team will respond via email.' });
     } catch {
       res.status(500).json({ error: 'Unable to submit compliance request.' });
@@ -287,12 +309,16 @@ async function start() {
   app.get('/api/public/referral/:code', rateLimit({ capacity: 60, refillPerSecond: 2 }), async (req, res) => {
     try {
       const code = String(req.params.code || '').trim().toUpperCase().slice(0, 40);
-      const [row] = await db.select({ id: s.referralLinks.id, label: s.referralLinks.label, code: s.referralLinks.code }).from(s.referralLinks).where(eq(s.referralLinks.code, code));
+      const [row] = await bypassScope(() =>
+        db.select({ id: s.referralLinks.id, label: s.referralLinks.label, code: s.referralLinks.code }).from(s.referralLinks).where(eq(s.referralLinks.code, code)),
+      );
       if (!row) {
         res.status(404).json({ valid: false });
         return;
       }
-      await db.update(s.referralLinks).set({ clicks: sql`${s.referralLinks.clicks} + 1` }).where(eq(s.referralLinks.id, row.id));
+      await bypassScope(() =>
+        db.update(s.referralLinks).set({ clicks: sql`${s.referralLinks.clicks} + 1` }).where(eq(s.referralLinks.id, row.id)),
+      );
       res.json({ valid: true, code: row.code, label: row.label });
     } catch {
       res.status(500).json({ valid: false });
@@ -357,20 +383,62 @@ async function start() {
 
   // Protected versioned API
   const apiLimiter = rateLimit({ capacity: 240, refillPerSecond: 8 });
-  // Defense-in-depth: block non-admin users from admin/platform route prefixes
-  app.use('/api/v1/org', requireAuthScoped, requireRole('org_admin', 'platform_admin'));
+  // Defense-in-depth: block non-admin users from admin/platform route prefixes.
+  // `/org/support` is intentionally available to every workspace member so
+  // they can open a support case without an administrator account.
+  const orgAdminRole = requireRole('org_admin', 'platform_admin');
+  app.use('/api/v1/org', requireAuthScoped, (req, res, next) => {
+    if (req.method === 'POST' && req.path === '/support') {
+      next();
+      return;
+    }
+    orgAdminRole(req, res, next);
+  });
   app.use('/api/v1/platform', requireAuthScoped, requireRole('platform_admin'));
-  app.use('/api/v1', apiLimiter, requireAuthScoped, createCoreRouter());
-  app.use('/api/v1', apiLimiter, requireAuthScoped, createDiscoveryRouter());
-  app.use('/api/v1', apiLimiter, requireAuthScoped, createIntroductionsRouter());
-  app.use('/api/v1', apiLimiter, requireAuthScoped, createAgentsRouter());
-  app.use('/api/v1', apiLimiter, requireAuthScoped, createAdminRouter());
-  app.use('/api/v1', apiLimiter, requireAuthScoped, createBillingRouter());
-  app.use('/api/v1', apiLimiter, requireAuthScoped, createEnterpriseRouter());
-  app.use('/api/v1', apiLimiter, requireAuthScoped, createWorkspaceRouter());
-  app.use('/api/v1', apiLimiter, requireAuthScoped, createExtensionsRouter());
-  app.use('/api/v1', apiLimiter, requireAuthScoped, createCollaborationRouter());
-  app.use('/api/v1', apiLimiter, requireAuthScoped, createMfaRouter());
+
+  // Tenant lock gate: suspended / pending-deletion tenants keep read/export
+  // access but every write is refused with 423 TENANT_LOCKED.
+  const tenantWriteGate = async (req: AuthedRequest, res: Response, next: NextFunction) => {
+    try {
+      const actor = req.actor;
+      const readOnly = req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS';
+      if (!actor || readOnly || actor.isSandbox || actor.platformRole === 'platform_admin') {
+        next();
+        return;
+      }
+      const [org] = await db
+        .select({ status: s.organizations.status })
+        .from(s.organizations)
+        .where(eq(s.organizations.id, actor.organizationId))
+        .limit(1);
+      if (org && tenantLocked(org.status)) {
+        res.status(423).json({
+          error: `Workspace is ${String(org.status).replace(/_/g, ' ')}. Write operations are disabled while data remains available for export.`,
+          code: 'TENANT_LOCKED',
+        });
+        return;
+      }
+      next();
+    } catch (err) {
+      next(err);
+    }
+  };
+
+  // Mount the limiter and auth once, then compose the routers. Previously the
+  // limiter/auth pair was repeated on every router mount, consuming one token
+  // per skipped router (up to 11 tokens for requests handled by later routers).
+  app.use('/api/v1', apiLimiter, requireAuthScoped, tenantWriteGate);
+  app.use('/api/v1', createCoreRouter());
+  app.use('/api/v1', createDiscoveryRouter());
+  app.use('/api/v1', createIntroductionsRouter());
+  app.use('/api/v1', createAgentsRouter());
+  app.use('/api/v1', createAdminRouter());
+  app.use('/api/v1', createBillingRouter());
+  app.use('/api/v1', createEnterpriseRouter());
+  app.use('/api/v1', createWorkspaceRouter());
+  app.use('/api/v1', createExtensionsRouter());
+  app.use('/api/v1', createCollaborationRouter());
+  app.use('/api/v1', createMfaRouter());
 
   // JSON 404 for unknown API paths
   app.use('/api', (_req, res) => {
@@ -414,12 +482,68 @@ async function start() {
     });
   }
 
+  // Central JSON error handler (malformed request bodies, payload too large,
+  // and any unexpected middleware error) so API callers never receive HTML.
+  app.use((err: unknown, req: AuthedRequest, res: Response, _next: NextFunction) => {
+    if (res.headersSent) return;
+    const e = err as { type?: string; status?: number; message?: string; stack?: string };
+    const isApi = (req.originalUrl || '').startsWith('/api');
+    if (e?.type === 'entity.too.large') {
+      if (isApi) {
+        res.status(413).json({ error: 'Request body is too large.' });
+        return;
+      }
+      res.status(413).send('Request body is too large.');
+      return;
+    }
+    if (e?.type === 'entity.parse.failed' || (err instanceof SyntaxError && e?.status === 400)) {
+      if (isApi) {
+        res.status(400).json({ error: 'Request body contains invalid JSON.' });
+        return;
+      }
+      res.status(400).send('Invalid request body.');
+      return;
+    }
+    console.error(`[${req.correlationId || 'no-corr'}] Unhandled request error:`, e?.message || e);
+    if (isApi) {
+      res.status(500).json({ error: 'Unexpected server error.', correlationId: req.correlationId });
+      return;
+    }
+    res.status(500).send('Unexpected server error.');
+  });
+
   // Bounded retry + dead-letter consumer over agent_task_retries (opt out via env).
   startRetryConsumer();
 
-  app.listen(PORT, '0.0.0.0', () => {
+  const server = app.listen(PORT, '0.0.0.0', () => {
     console.log(`Tessera server listening on http://0.0.0.0:${PORT}`);
   });
+  server.on('error', (err: NodeJS.ErrnoException) => {
+    if (err.code === 'EADDRINUSE') {
+      console.error(`Port ${PORT} is already in use. Set PORT to a free port and restart.`);
+    } else {
+      console.error('Server failed to start:', err.message);
+    }
+    process.exit(1);
+  });
+
+  // Graceful shutdown: stop accepting connections, then close the DB pool.
+  let shuttingDown = false;
+  const shutdown = (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`${signal} received, shutting down Tessera server...`);
+    const forceTimer = setTimeout(() => process.exit(1), 10_000);
+    forceTimer.unref();
+    server.close(() => {
+      void pool
+        .end()
+        .catch(() => undefined)
+        .finally(() => process.exit(0));
+    });
+  };
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('SIGINT', () => shutdown('SIGINT'));
 }
 
 start().catch((err) => {

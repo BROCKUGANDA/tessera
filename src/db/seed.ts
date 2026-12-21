@@ -59,7 +59,14 @@ export async function ensureRolesAndFlags(): Promise<void> {
   }
 }
 
+// Per-process guard: once the demo tenant is verified/seeded, requireAuth does
+// not need to re-run the idempotent expansion seed + demo marking on every
+// sandbox API request. `forceReset` clears it and re-seeds from scratch.
+let demoWorkspaceReady = false;
+
 export async function seedDemoWorkspace(forceReset = false): Promise<void> {
+  if (!forceReset && demoWorkspaceReady) return;
+  if (forceReset) demoWorkspaceReady = false;
   await ensureRolesAndFlags();
 
   const existing = await db
@@ -70,6 +77,7 @@ export async function seedDemoWorkspace(forceReset = false): Promise<void> {
   if (existing.length > 0 && !forceReset) {
     await ensureExpansionDemoSeed(DEMO_ORG_ID, DEMO_USER_ID);
     await markDemoTenantRows();
+    demoWorkspaceReady = true;
     return;
   }
 
@@ -1002,6 +1010,7 @@ export async function seedDemoWorkspace(forceReset = false): Promise<void> {
 
   await ensureExpansionDemoSeed(DEMO_ORG_ID, DEMO_USER_ID);
   await markDemoTenantRows();
+  demoWorkspaceReady = true;
 }
 
 async function deleteDemoUserRows(): Promise<void> {

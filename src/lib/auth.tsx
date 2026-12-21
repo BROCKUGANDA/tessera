@@ -67,6 +67,9 @@ interface AuthContextValue {
   resetSandbox: () => Promise<void>;
   signOutAll: () => Promise<void>;
   completeSso: (sessionToken: string) => Promise<MeResponse | null>;
+  mfaChallenge: string | null;
+  verifyMfaCode: (code: string, challengeTokenOverride?: string) => Promise<MeResponse | null>;
+  cancelMfa: () => void;
   clearError: () => void;
 }
 
@@ -77,6 +80,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [authenticating, setAuthenticating] = useState(false);
   const [me, setMe] = useState<MeResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [mfaChallenge, setMfaChallenge] = useState<string | null>(null);
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -84,6 +88,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => {
       mountedRef.current = false;
     };
+  }, []);
+
+  useEffect(() => {
+    const onExpired = () => {
+      setSandboxToken(null);
+      setSsoSessionToken(null);
+      if (mountedRef.current) {
+        setMe(null);
+        setError('Your session has expired. Please sign in again.');
+      }
+    };
+    window.addEventListener('tessera:session-expired', onExpired);
+    return () => window.removeEventListener('tessera:session-expired', onExpired);
   }, []);
 
   const refreshMe = useCallback(async (): Promise<MeResponse | null> => {
@@ -99,10 +116,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
       return data;
     } catch (err) {
+      const status = (err as { status?: number })?.status;
       if (mountedRef.current) {
         setMe(null);
-        setSandboxToken(null);
-        setError(err instanceof Error ? err.message : 'Unable to verify session.');
+        // A rejected bearer token can never recover; drop it so it cannot shadow
+        // a subsequent Firebase or WorkOS sign-in. Keep tokens on transient
+        // network/5xx failures so a retry/refresh can still succeed.
+        if (status === 401 || status === 403) {
+          setSandboxToken(null);
+          setSsoSessionToken(null);
+        }
+        setError(
+          status === 401
+            ? 'Your session has expired. Please sign in again.'
+            : err instanceof Error
+              ? err.message
+              : 'Unable to verify session.',
+        );
       }
       return null;
     }
@@ -110,11 +140,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (fbUser) => {
-      if (getSandboxToken() || getSsoSessionToken()) {
-        if (mountedRef.current) setLoading(false);
-        return;
-      }
-      if (fbUser) {
+      // Restore any persisted session (WorkOS SSO session token in sessionStorage,
+      // in-memory sandbox token, or Firebase user) before marking auth initialized.
+      // Previously a present SSO token skipped refreshMe() and bounced refreshed
+      // tabs back to the sign-in screen.
+      if (fbUser || getSandboxToken() || getSsoSessionToken()) {
         await refreshMe();
       } else if (mountedRef.current) {
         setMe(null);
@@ -129,6 +159,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setError(null);
     try {
       setSandboxToken(null);
+      setSsoSessionToken(null);
       await signInWithGoogle();
       const loaded = await refreshMe();
       return loaded;
@@ -147,11 +178,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setError(null);
     try {
       setSandboxToken(null);
+      setSsoSessionToken(null);
+      setMfaChallenge(null);
       try {
-        const data = await apiJson<{ token: string }>('/api/v1/auth/workos/password/sign-in', {
+        const data = await apiJson<{ token?: string; mfaRequired?: boolean; challengeToken?: string }>('/api/v1/auth/workos/password/sign-in', {
           method: 'POST',
           body: JSON.stringify({ email, password }),
         });
+        if (data.mfaRequired && data.challengeToken) {
+          if (mountedRef.current) setMfaChallenge(data.challengeToken);
+          return null;
+        }
+        if (!data.token) throw new Error('Sign-in did not return a session token.');
         setSsoSessionToken(data.token);
       } catch (err) {
         if ((err as { status?: number })?.status === 503) {
@@ -174,12 +212,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setError(null);
     try {
       setSandboxToken(null);
+      setSsoSessionToken(null);
+      setMfaChallenge(null);
       const [firstName, ...rest] = displayName.trim().split(/\s+/);
       try {
-        const data = await apiJson<{ token: string }>('/api/v1/auth/workos/password/sign-up', {
+        const data = await apiJson<{ token?: string; mfaRequired?: boolean; challengeToken?: string }>('/api/v1/auth/workos/password/sign-up', {
           method: 'POST',
           body: JSON.stringify({ email, password, firstName, lastName: rest.join(' ') }),
         });
+        if (data.mfaRequired && data.challengeToken) {
+          if (mountedRef.current) setMfaChallenge(data.challengeToken);
+          return null;
+        }
+        if (!data.token) throw new Error('Account created, but sign-in did not return a session token.');
         setSsoSessionToken(data.token);
       } catch (err) {
         if ((err as { status?: number })?.status === 503) {
@@ -201,10 +246,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setAuthenticating(true);
     setError(null);
     try {
-      await requestPasswordReset(email);
+      try {
+        await apiJson('/api/v1/auth/workos/password/reset', {
+          method: 'POST',
+          body: JSON.stringify({ email }),
+        });
+      } catch (err) {
+        // WorkOS is the primary email/password provider; only fall back to
+        // Firebase when WorkOS is not configured on this deployment.
+        if ((err as { status?: number })?.status === 503) {
+          await requestPasswordReset(email);
+        } else {
+          throw err;
+        }
+      }
       return true;
     } catch (err) {
-      if (mountedRef.current) setError(mapFirebaseAuthError(err, 'Unable to send password reset email.'));
+      if (mountedRef.current) setError(mapFirebaseAuthError(err, err instanceof Error ? err.message : 'Unable to send password reset email.'));
       return false;
     } finally {
       if (mountedRef.current) setAuthenticating(false);
@@ -239,6 +297,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (!res.ok || !data.token) {
           throw new Error(data.error || 'Unable to start demonstration workspace.');
         }
+        setSsoSessionToken(null);
+        setMfaChallenge(null);
         setSandboxToken(data.token);
         const loaded = await refreshMe();
         return loaded;
@@ -290,6 +350,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (mountedRef.current) {
       setMe(null);
       setError(null);
+      setMfaChallenge(null);
     }
   }, []);
 
@@ -302,7 +363,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       try {
         setSandboxToken(null);
         setSsoSessionToken(sessionToken);
-        return await refreshMe();
+        const loaded = await refreshMe();
+        if (!loaded) setSsoSessionToken(null);
+        return loaded;
       } catch (err) {
         if (mountedRef.current) setError(err instanceof Error ? err.message : 'SSO session could not be verified.');
         return null;
@@ -314,6 +377,38 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 
   const clearError = useCallback(() => setError(null), []);
+
+  const verifyMfaCode = useCallback(async (code: string, challengeTokenOverride?: string): Promise<MeResponse | null> => {
+    const challengeToken = challengeTokenOverride || mfaChallenge;
+    if (!challengeToken) {
+      setError('Your verification session expired. Please sign in again.');
+      return null;
+    }
+    setAuthenticating(true);
+    setError(null);
+    try {
+      const data = await apiJson<{ token: string }>('/api/v1/auth/mfa/verify', {
+        method: 'POST',
+        body: JSON.stringify({ challengeToken, code }),
+      });
+      setSandboxToken(null);
+      setSsoSessionToken(data.token);
+      if (mountedRef.current) setMfaChallenge(null);
+      return await refreshMe();
+    } catch (err) {
+      if (mountedRef.current) {
+        setError(err instanceof Error ? err.message : 'Unable to verify authenticator code.');
+      }
+      return null;
+    } finally {
+      if (mountedRef.current) setAuthenticating(false);
+    }
+  }, [mfaChallenge, refreshMe]);
+
+  const cancelMfa = useCallback(() => {
+    setMfaChallenge(null);
+    setError(null);
+  }, []);
 
   return (
     <AuthContext.Provider
@@ -333,6 +428,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         resetSandbox,
         signOutAll,
         completeSso,
+        mfaChallenge,
+        verifyMfaCode,
+        cancelMfa,
         clearError,
       }}
     >

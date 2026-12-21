@@ -11,7 +11,7 @@ import {
 } from 'lucide-react';
 import { PublicShell } from '../../components/layout/PublicShell';
 import { ASSETS, EditorialImage } from '../../lib/assets.tsx';
-import { Button } from '../../components/ui';
+import { Button, useToast } from '../../components/ui';
 import { useAuth } from '../../lib/auth';
 
 const CAPABILITIES = [
@@ -86,11 +86,16 @@ export function HomePage() {
   const [revealStage, setRevealStage] = useState<'before' | 'after'>('before');
   const [contactOptIn, setContactOptIn] = useState(false);
   const { startSandbox, authenticating } = useAuth();
+  const { pushToast } = useToast();
   const navigate = useNavigate();
 
   const handleExploreDemo = async () => {
     const loaded = await startSandbox('org_admin');
-    if (loaded) navigate('/app/home');
+    if (loaded) {
+      navigate('/app/home');
+      return;
+    }
+    pushToast('Unable to start the demonstration workspace. Please try again.', 'danger');
   };
 
   return (

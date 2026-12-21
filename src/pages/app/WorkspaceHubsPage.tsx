@@ -19,7 +19,7 @@ import {
 } from 'lucide-react';
 import { apiDownload, apiJson } from '../../lib/firebase';
 import { useAuth } from '../../lib/auth';
-import { formatDate, formatDateTime } from '../../lib/format';
+import { copyText, formatDate, formatDateTime } from '../../lib/format';
 import {
   Alert,
   Button,
@@ -140,8 +140,11 @@ export function TemplatesPage() {
 
   const handleCopy = async (t: IntroTemplate) => {
     const text = t.subject ? `Subject: ${t.subject}\n\n${t.body}` : t.body;
-    await navigator.clipboard?.writeText(text).catch(() => undefined);
-    pushToast(`Copied “${t.title}” to clipboard.`, 'ok');
+    const ok = await copyText(text);
+    pushToast(
+      ok ? `Copied “${t.title}” to clipboard.` : 'Clipboard access is unavailable. Select and copy the text manually.',
+      ok ? 'ok' : 'danger',
+    );
   };
 
   const handleDuplicate = async (id: string) => {
@@ -394,8 +397,8 @@ export function TemplatesPage() {
                 size="sm"
                 variant="secondary"
                 onClick={async () => {
-                  await navigator.clipboard?.writeText(`Subject: ${aiDraft.subject}\n\n${aiDraft.body}`).catch(() => undefined);
-                  pushToast('Draft copied.', 'ok');
+                  const ok = await copyText(`Subject: ${aiDraft.subject}\n\n${aiDraft.body}`);
+                  pushToast(ok ? 'Draft copied.' : 'Clipboard access is unavailable. Copy the draft manually.', ok ? 'ok' : 'danger');
                 }}
               >
                 <Copy className="h-3.5 w-3.5" /> Copy
@@ -562,7 +565,7 @@ export function MeetingsPage() {
         body: JSON.stringify({
           kind: 'follow_up',
           topic: m.title,
-          context: `Attendee: ${m.attendeeLabel}. ${m.agenda || 'Thank them for the conversation and propose a concise next step.'}`,
+          recipientContext: `Attendee: ${m.attendeeLabel}. ${m.agenda || 'Thank them for the conversation and propose a concise next step.'}`,
           tone: 'warm',
         }),
       });
@@ -769,8 +772,11 @@ export function MeetingsPage() {
                 variant="primary"
                 onClick={async () => {
                   const text = followDraft.subject ? `Subject: ${followDraft.subject}\n\n${followDraft.body}` : followDraft.body;
-                  await navigator.clipboard?.writeText(text).catch(() => undefined);
-                  pushToast('Follow-up draft copied to clipboard.', 'ok');
+                  const ok = await copyText(text);
+                  pushToast(
+                    ok ? 'Follow-up draft copied to clipboard.' : 'Clipboard access is unavailable. Copy the draft manually.',
+                    ok ? 'ok' : 'danger',
+                  );
                 }}
               >
                 <Copy className="h-3.5 w-3.5" />
@@ -1001,6 +1007,7 @@ export function TasksPage() {
 
         <form onSubmit={handleSaveView} className="flex items-center gap-2">
           <Input
+            aria-label="Saved view name"
             value={viewName}
             onChange={(e) => setViewName(e.target.value)}
             placeholder="Save current view…"
@@ -1473,6 +1480,7 @@ export function ReferralsPage() {
               </div>
               <form onSubmit={handleCreateLink} className="flex gap-2">
                 <Input
+                  aria-label="Referral link label"
                   value={linkLabel}
                   onChange={(e) => setLinkLabel(e.target.value)}
                   placeholder="Label (e.g., Founder cohort)"
@@ -1501,8 +1509,8 @@ export function ReferralsPage() {
                             type="button"
                             className="shrink-0 text-accent hover:underline cursor-pointer"
                             onClick={async () => {
-                              await navigator.clipboard?.writeText(url).catch(() => undefined);
-                              pushToast('Referral URL copied.', 'ok');
+                              const ok = await copyText(url);
+                              pushToast(ok ? 'Referral URL copied.' : 'Clipboard access is unavailable. Copy the URL manually.', ok ? 'ok' : 'danger');
                             }}
                           >
                             Copy

@@ -202,18 +202,23 @@ export function CommandPalette({
       setSearching(false);
       return;
     }
+    let cancelled = false;
     const timer = window.setTimeout(async () => {
       setSearching(true);
       try {
         const res = await apiJson<SearchResults>(`/api/v1/search?q=${encodeURIComponent(trimmed)}`);
-        setResults(res);
-      } catch {
-        setResults(EMPTY_RESULTS);
+        if (!cancelled) setResults(res);
+      } catch (err) {
+        console.error('[Tessera] command palette search failed:', err);
+        if (!cancelled) setResults(EMPTY_RESULTS);
       } finally {
-        setSearching(false);
+        if (!cancelled) setSearching(false);
       }
     }, 180);
-    return () => window.clearTimeout(timer);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
   }, [query, open]);
 
   const filteredRoutes = useMemo(() => {

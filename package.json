@@ -1,7 +1,7 @@
 {
-  "name": "react-example",
+  "name": "tessera-platform",
   "private": true,
-  "version": "0.0.0",
+  "version": "1.0.0",
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
@@ -10,7 +10,8 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test": "npx --yes tsx --test src/domain/domain.test.ts src/domain/agentTaskRetry.test.ts src/domain/edgeFallbacks.test.ts"
+    "test": "npx --yes tsx --test src/domain/domain.test.ts src/domain/agentTaskRetry.test.ts src/domain/edgeFallbacks.test.ts src/domain/mfaTotp.test.ts src/server/services/a2aOauth.test.ts",
+    "check": "npm run lint && npm test && npm run build"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",
@@ -49,5 +50,9 @@
     "tailwindcss": "^4.3.3",
     "tsx": "^4.21.0",
     "typescript": "^7.0.2"
+  },
+  "description": "Tessera ? agentic relationship intelligence and mutual-consent introduction platform by AI Azimara.",
+  "engines": {
+    "node": ">=20"
   }
 }

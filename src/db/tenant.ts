@@ -42,6 +42,34 @@ export async function resetTenantSettings(client: PoolClient): Promise<void> {
   try { await client.query('RESET app.tenant_id'); } catch { /* client already gone */ }
 }
 
+/**
+ * pg@8.23 deprecates overlapping client.query() calls on one checked-out client
+ * (and pg@9 removes queueing). Route handlers use Promise.all over the shared
+ * request client, so serialize every query through a promise chain instead of
+ * relying on pg's deprecated internal queue.
+ */
+function serializeClient(raw: PoolClient): PoolClient {
+  let tail: Promise<unknown> = Promise.resolve();
+  const serializedQuery = (...args: unknown[]) => {
+    const run = tail.then(() => (raw.query as (...a: unknown[]) => unknown)(...args));
+    tail = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  };
+  return new Proxy(raw, {
+    get(target, prop) {
+      if (prop === 'query') return serializedQuery;
+      const value = Reflect.get(target, prop, target);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+    set(target, prop, value) {
+      return Reflect.set(target, prop, value, target);
+    },
+  }) as PoolClient;
+}
+
 function releaseClient(client: PoolClient, releasedRef: { done: boolean }): void {
   if (releasedRef.done) return;
   releasedRef.done = true;
@@ -83,8 +111,9 @@ export function tenantScope(options: TenantScopeOptions = {}): (req: Request, re
       return;
     }
     const releasedRef = { done: false };
-    pool.connect(async (err, client) => {
-      if (err || !client) { next(err || new Error('tenantScope: pool.connect failed')); return; }
+    pool.connect(async (err, rawClient) => {
+      if (err || !rawClient) { next(err || new Error('tenantScope: pool.connect failed')); return; }
+      const client = serializeClient(rawClient);
       try {
         const actor = (req as { actor?: { organizationId?: string; platformRole?: string } }).actor;
         let tenantId = actor?.organizationId ?? null;

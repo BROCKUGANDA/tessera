@@ -1,15 +1,17 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { Check, CheckCheck, ExternalLink, KeyRound, MailCheck, Shield, Trash2 } from 'lucide-react';
 import { apiJson } from '../../lib/firebase';
 import { useAuth } from '../../lib/auth';
 import { useTheme } from '../../lib/theme';
 import type { NotificationItem, NotificationPrefs } from '../../lib/types';
-import { formatDateTime } from '../../lib/format';
+import { copyText, formatDateTime } from '../../lib/format';
 import {
   Alert,
   Button,
   EmptyState,
+  Field,
+  Input,
   MetaLine,
   PageHeader,
   SegmentedControl,
@@ -46,9 +48,13 @@ export function NotificationsPage() {
   }, [load]);
 
   const markRead = async (id: string) => {
-    await apiJson(`/api/v1/notifications/${id}/read`, { method: 'POST' });
-    setItems((prev) => prev.map((n) => (n.id === id ? { ...n, read: true } : n)));
-    await refreshMe();
+    try {
+      await apiJson(`/api/v1/notifications/${id}/read`, { method: 'POST' });
+      setItems((prev) => prev.map((n) => (n.id === id ? { ...n, read: true } : n)));
+      await refreshMe();
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Unable to mark notification read.', 'danger');
+    }
   };
 
   const markAllRead = async () => {
@@ -173,6 +179,96 @@ export function SettingsPage() {
   const [sessions, setSessions] = useState<SessionRow[]>([]);
   const [loadingSessions, setLoadingSessions] = useState(true);
   const [sendingReset, setSendingReset] = useState(false);
+  const [mfaStatus, setMfaStatus] = useState<{ mfaEnabled: boolean; pendingEnrollment: boolean; issuer: string } | null>(null);
+  const [mfaLoading, setMfaLoading] = useState(true);
+  const [mfaEnroll, setMfaEnroll] = useState<{ secret: string; otpauthUri: string } | null>(null);
+  const [mfaCode, setMfaCode] = useState('');
+  const [mfaBusy, setMfaBusy] = useState(false);
+  const [mfaError, setMfaError] = useState<string | null>(null);
+
+  const loadMfa = useCallback(async () => {
+    setMfaLoading(true);
+    try {
+      const res = await apiJson<{ mfaEnabled: boolean; pendingEnrollment: boolean; issuer: string }>('/api/v1/me/mfa/status');
+      setMfaStatus(res);
+      setMfaError(null);
+    } catch (err) {
+      setMfaError(err instanceof Error ? err.message : 'Unable to load MFA status.');
+    } finally {
+      setMfaLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadMfa();
+  }, [loadMfa]);
+
+  const handleEnrollMfa = async () => {
+    setMfaBusy(true);
+    setMfaError(null);
+    try {
+      const res = await apiJson<{ secret: string; otpauthUri: string }>('/api/v1/me/mfa/enroll', { method: 'POST' });
+      setMfaEnroll(res);
+      setMfaCode('');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to start MFA enrollment.';
+      setMfaError(msg);
+      pushToast(msg, 'danger');
+    } finally {
+      setMfaBusy(false);
+    }
+  };
+
+  const handleVerifyMfa = async (e: FormEvent) => {
+    e.preventDefault();
+    if (mfaCode.length !== 6) return;
+    setMfaBusy(true);
+    setMfaError(null);
+    try {
+      await apiJson('/api/v1/me/mfa/verify', { method: 'POST', body: JSON.stringify({ code: mfaCode }) });
+      pushToast('Two-factor authentication enabled.', 'ok');
+      setMfaEnroll(null);
+      setMfaCode('');
+      await loadMfa();
+      await refreshMe();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to verify authenticator code.';
+      setMfaError(msg);
+      pushToast(msg, 'danger');
+    } finally {
+      setMfaBusy(false);
+    }
+  };
+
+  const handleDisableMfa = async (e: FormEvent) => {
+    e.preventDefault();
+    if (mfaCode.length !== 6) return;
+    setMfaBusy(true);
+    setMfaError(null);
+    try {
+      await apiJson('/api/v1/me/mfa/disable', { method: 'POST', body: JSON.stringify({ code: mfaCode }) });
+      pushToast('Two-factor authentication disabled.', 'info');
+      setMfaCode('');
+      await loadMfa();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to disable MFA.';
+      setMfaError(msg);
+      pushToast(msg, 'danger');
+    } finally {
+      setMfaBusy(false);
+    }
+  };
+
+  const handleCancelMfa = async () => {
+    try {
+      await apiJson('/api/v1/me/mfa/enroll/cancel', { method: 'POST' });
+    } catch (err) {
+      console.error('[Tessera] MFA cancel failed:', err);
+    }
+    setMfaEnroll(null);
+    setMfaCode('');
+    setMfaError(null);
+  };
 
   const loadSessions = useCallback(async () => {
     setLoadingSessions(true);
@@ -299,12 +395,16 @@ export function SettingsPage() {
                     <KeyRound className="h-3.5 w-3.5" />
                     <span>Send password reset</span>
                   </Button>
-                  <Link to="/auth/verify">
-                    <Button size="sm" variant="ghost">
-                      <MailCheck className="h-3.5 w-3.5" />
-                      <span>Email verification</span>
-                    </Button>
-                  </Link>
+                  {me?.user?.emailVerified ? (
+                    <StatusLine tone="ok" label="Email verified" />
+                  ) : (
+                    <Link to="/auth/verify">
+                      <Button size="sm" variant="ghost">
+                        <MailCheck className="h-3.5 w-3.5" />
+                        <span>Email verification</span>
+                      </Button>
+                    </Link>
+                  )}
                 </>
               )}
             </div>
@@ -313,7 +413,7 @@ export function SettingsPage() {
           {me?.actor.isSandbox && (
             <p className="text-xs text-ink-muted">
               You are signed into the isolated synthetic demonstration sandbox. Password reset and
-              email verification apply only to live Firebase accounts.
+              email verification apply only to live accounts.
             </p>
           )}
 
@@ -339,6 +439,96 @@ export function SettingsPage() {
                   </div>
                 </div>
               ))}
+            </div>
+          )}
+        </Surface>
+
+        <Surface className="space-y-4 lg:col-span-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <KeyRound className="h-4 w-4 text-warm" />
+              <h2 className="text-sm font-semibold text-ink">Two-factor authentication (TOTP)</h2>
+            </div>
+            {mfaStatus && (
+              <StatusLine tone={mfaStatus.mfaEnabled ? 'ok' : 'neutral'} label={mfaStatus.mfaEnabled ? 'Enabled' : 'Not enabled'} />
+            )}
+          </div>
+          {mfaError && <Alert tone="danger">{mfaError}</Alert>}
+          {mfaLoading ? (
+            <Skeleton className="h-20 w-full" />
+          ) : !mfaStatus ? (
+            <p className="text-xs text-ink-muted">MFA status is unavailable right now.</p>
+          ) : mfaStatus.mfaEnabled ? (
+            <div className="space-y-3">
+              <p className="text-xs leading-relaxed text-ink-muted">
+                Your account is protected with an authenticator app. Password and SSO sign-ins require a current 6-digit code.
+              </p>
+              <form onSubmit={handleDisableMfa} className="flex flex-wrap items-end gap-2">
+                <Field label="Authenticator code" className="w-44">
+                  <Input
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    maxLength={6}
+                    value={mfaCode}
+                    onChange={(e) => setMfaCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                    placeholder="123456"
+                  />
+                </Field>
+                <Button type="submit" size="sm" variant="secondary" loading={mfaBusy} disabled={mfaCode.length !== 6}>
+                  Disable MFA
+                </Button>
+              </form>
+            </div>
+          ) : mfaEnroll ? (
+            <div className="space-y-3">
+              <p className="text-xs leading-relaxed text-ink-secondary">
+                1. Add this secret to your authenticator app, or open the otpauth link on a device with one installed.
+                2. Enter the 6-digit code below to finish enabling MFA.
+              </p>
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-[4px] border border-line bg-surface-muted/40 px-3 py-2">
+                <code className="break-all font-mono text-xs text-ink">{mfaEnroll.secret}</code>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={async () => {
+                    const ok = await copyText(mfaEnroll.secret);
+                    pushToast(ok ? 'Secret copied.' : 'Clipboard access is unavailable. Select and copy the secret manually.', ok ? 'ok' : 'danger');
+                  }}
+                >
+                  Copy secret
+                </Button>
+              </div>
+              <a href={mfaEnroll.otpauthUri} className="inline-block text-xs font-medium text-accent hover:underline">
+                Open in authenticator app
+              </a>
+              <form onSubmit={handleVerifyMfa} className="flex flex-wrap items-end gap-2">
+                <Field label="6-digit code" required className="w-44">
+                  <Input
+                    required
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    maxLength={6}
+                    value={mfaCode}
+                    onChange={(e) => setMfaCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                    placeholder="123456"
+                  />
+                </Field>
+                <Button type="submit" size="sm" variant="primary" loading={mfaBusy} disabled={mfaCode.length !== 6}>
+                  Confirm &amp; enable
+                </Button>
+                <Button type="button" size="sm" variant="ghost" onClick={() => void handleCancelMfa()}>
+                  Cancel
+                </Button>
+              </form>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              <p className="text-xs leading-relaxed text-ink-muted">
+                Add a TOTP authenticator app (such as 1Password, Authy, or Google Authenticator) as a second factor for password and SSO sign-ins on this account.
+              </p>
+              <Button size="sm" variant="primary" loading={mfaBusy} onClick={() => void handleEnrollMfa()}>
+                Set up authenticator
+              </Button>
             </div>
           )}
         </Surface>

@@ -3,7 +3,7 @@ import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { CheckCircle2, Circle, Copy, CreditCard, Download, MailPlus, Plus, ShieldCheck, Trash2 } from 'lucide-react';
 import { apiDownload, apiJson } from '../../lib/firebase';
 import type { AuditEvent, Organization } from '../../lib/types';
-import { formatDate, formatDateTime, formatUsd } from '../../lib/format';
+import { copyText, formatDate, formatDateTime, formatUsd } from '../../lib/format';
 import {
   Alert,
   Button,
@@ -503,8 +503,8 @@ export function OrgWorkspacePage() {
                     size="sm"
                     variant="secondary"
                     onClick={async () => {
-                      await navigator.clipboard?.writeText(lastInviteUrl).catch(() => undefined);
-                      pushToast('Invitation link copied.', 'ok');
+                      const ok = await copyText(lastInviteUrl);
+                      pushToast(ok ? 'Invitation link copied.' : 'Clipboard access is unavailable. Select and copy the link manually.', ok ? 'ok' : 'danger');
                     }}
                   >
                     <Copy className="h-3.5 w-3.5" /> Copy
@@ -677,6 +677,7 @@ export function OrgWorkspacePage() {
 
           <div className="flex flex-wrap items-center gap-3">
             <Input
+              aria-label="Filter audit events by action, actor, or summary"
               value={auditQuery}
               onChange={(e) => setAuditQuery(e.target.value)}
               placeholder="Filter by action, actor, or summary…"
@@ -726,7 +727,11 @@ export function OrgWorkspacePage() {
       ) : section === 'billing' ? (
         <BillingEnterpriseTab onReload={load} />
       ) : section === 'security' ? (
-        <SecuritySsoTab securityEvents={data.securityEvents} onReload={load} />
+        <SecuritySsoTab
+          securityEvents={data.securityEvents}
+          onReload={load}
+          planKey={data.subscription?.planKey || data.organization?.planTier || 'professional'}
+        />
       ) : section === 'compliance' ? (
         <ComplianceTab />
       ) : (

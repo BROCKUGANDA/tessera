@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useParams } from 'react-router-dom';
 import { ArrowUpDown, Columns3, List, Plus, Trash2 } from 'lucide-react';
 import { apiJson } from '../../lib/firebase';
 import type { OpportunityRecord, RelationshipRecord } from '../../lib/types';
@@ -56,6 +56,7 @@ const STAGES: Array<{ value: OpportunityRecord['stage']; label: string }> = [
 ];
 
 export function RelationshipsPage({ mode }: { mode: 'relationships' | 'opportunities' }) {
+  const { id: paramId } = useParams();
   const { pushToast } = useToast();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -216,6 +217,19 @@ export function RelationshipsPage({ mode }: { mode: 'relationships' | 'opportuni
     setOppNext(opp.nextStep || '');
     setOppNotes(opp.privateNotes || '');
   };
+
+  // Deep links (/app/opportunities/:id, /app/relationships/:id) open the matching drawer.
+  useEffect(() => {
+    if (!paramId) return;
+    if (mode === 'opportunities') {
+      const opp = opportunities.find((o) => o.id === paramId);
+      if (opp) openOppDrawer(opp);
+    } else {
+      const rel = relationships.find((r) => r.id === paramId);
+      if (rel) void openRelDrawer(rel);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [paramId, mode, opportunities, relationships]);
 
   const handleCreateOpp = async (e: FormEvent) => {
     e.preventDefault();

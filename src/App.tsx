@@ -28,6 +28,7 @@ const ChangelogPage = lazy(() => import('./pages/public/PublicExtrasPage').then(
 const StatusPage = lazy(() => import('./pages/public/PublicExtrasPage').then((m) => ({ default: m.StatusPage })));
 const AuthPage = lazy(() => import('./pages/auth/AuthPages').then((m) => ({ default: m.AuthPage })));
 const SsoCompletePage = lazy(() => import('./pages/auth/AuthPages').then((m) => ({ default: m.SsoCompletePage })));
+const MfaChallengePage = lazy(() => import('./pages/auth/AuthPages').then((m) => ({ default: m.MfaChallengePage })));
 const OnboardingPage = lazy(() => import('./pages/auth/OnboardingPage').then((m) => ({ default: m.OnboardingPage })));
 const HomeDashboard = lazy(() => import('./pages/app/HomeDashboard').then((m) => ({ default: m.HomeDashboard })));
 const IntentionsPage = lazy(() => import('./pages/app/IntentionsPage').then((m) => ({ default: m.IntentionsPage })));
@@ -99,11 +100,29 @@ function CheckoutRedirect() {
 }
 
 function RequireAuth({ children, skipShell = false }: { children: ReactNode; skipShell?: boolean }) {
-  const { me, loading, authenticating } = useAuth();
+  const { me, loading, authenticating, error, startSandbox } = useAuth();
   const { pathname, search } = useLocation();
   if (loading || authenticating) return <LoadingScreen />;
   if (!me) {
-    if (new URLSearchParams(search).get('autostart') === '1') {
+    const params = new URLSearchParams(search);
+    if (params.get('autostart') === '1') {
+      if (error) {
+        const persona = (params.get('persona') as RoleKey) || 'org_admin';
+        return (
+          <div className="flex min-h-screen items-center justify-center bg-canvas p-6">
+            <Surface className="max-w-md space-y-4">
+              <h1 className="font-display text-2xl text-ink">Unable to start the demonstration sandbox</h1>
+              <p className="text-sm leading-relaxed text-ink-muted">{error}</p>
+              <div className="flex flex-wrap gap-2">
+                <Button onClick={() => void startSandbox(persona)}>Retry sandbox</Button>
+                <Link to="/auth/sign-in">
+                  <Button variant="secondary">Sign in instead</Button>
+                </Link>
+              </div>
+            </Surface>
+          </div>
+        );
+      }
       return <LoadingScreen label="Starting synthetic demonstration sandbox…" />;
     }
     return <Navigate to={`/auth/sign-in?next=${encodeURIComponent(pathname + search)}`} replace />;
@@ -200,6 +219,7 @@ export default function App() {
                 <Route path="/auth/reset" element={<AuthPage variant="reset" />} />
                 <Route path="/auth/invitation" element={<AuthPage variant="invitation" />} />
                 <Route path="/auth/sso-complete" element={<SsoCompletePage />} />
+                <Route path="/auth/mfa" element={<MfaChallengePage />} />
                 <Route
                   path="/auth/complete-profile"
                   element={

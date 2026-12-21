@@ -152,7 +152,10 @@ export function AgentControlPage() {
   };
 
   const runA2A = async (opts?: { forbidden?: boolean }) => {
-    if (!selectedRemoteId) return;
+    if (!selectedRemoteId) {
+      pushToast('Select a remote agent peer first.', 'info');
+      return;
+    }
     setA2aLoading(true);
     try {
       const res = await apiFetch('/api/v1/a2a/discover', {
@@ -171,6 +174,8 @@ export function AgentControlPage() {
       else if (res.status === 409) pushToast('Replay nonce rejected (HTTP 409) as expected.', 'info');
       else if (res.status === 403) pushToast('Forbidden scope or untrusted peer denied (HTTP 403).', 'info');
       else pushToast(`A2A gateway returned HTTP ${res.status}.`, 'danger');
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'A2A gateway request failed.', 'danger');
     } finally {
       setA2aLoading(false);
     }
@@ -204,7 +209,10 @@ export function AgentControlPage() {
   };
 
   const runMcp = async (toolKey: string) => {
-    if (!mcpAgentId) return;
+    if (!mcpAgentId) {
+      pushToast('Select an agent before running an MCP tool.', 'info');
+      return;
+    }
     setMcpBusy(toolKey);
     try {
       const res = await apiFetch('/api/v1/mcp/execute', {
@@ -216,6 +224,8 @@ export function AgentControlPage() {
       if (res.ok) pushToast(`MCP tool "${toolKey}" executed cleanly.`);
       else pushToast(`MCP tool "${toolKey}" denied (HTTP ${res.status}).`, 'info');
       await load();
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'MCP tool request failed.', 'danger');
     } finally {
       setMcpBusy(null);
     }

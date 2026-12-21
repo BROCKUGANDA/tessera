@@ -221,19 +221,23 @@ export function PlatformOpsPage() {
   }, [data, statusFilter, search]);
 
   const toggleFlag = async (id: string, enabled: boolean) => {
-    const res = await apiJson<{ flag: { id: string; enabled: boolean }; notice?: string }>(
-      `/api/v1/platform/flags/${id}`,
-      { method: 'PATCH', body: JSON.stringify({ enabled }) },
-    );
-    setData((prev) =>
-      prev
-        ? {
-            ...prev,
-            featureFlags: prev.featureFlags.map((f) => (f.id === id ? { ...f, enabled: res.flag.enabled } : f)),
-          }
-        : null,
-    );
-    pushToast(res.notice || 'Feature flag updated.', 'info');
+    try {
+      const res = await apiJson<{ flag: { id: string; enabled: boolean }; notice?: string }>(
+        `/api/v1/platform/flags/${id}`,
+        { method: 'PATCH', body: JSON.stringify({ enabled }) },
+      );
+      setData((prev) =>
+        prev
+          ? {
+              ...prev,
+              featureFlags: prev.featureFlags.map((f) => (f.id === id ? { ...f, enabled: res.flag.enabled } : f)),
+            }
+          : null,
+      );
+      pushToast(res.notice || 'Feature flag updated.', 'info');
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Unable to update feature flag.', 'danger');
+    }
   };
 
   return (

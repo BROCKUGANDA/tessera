@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import {
   Calendar,
@@ -61,6 +61,10 @@ export function IntroductionsPage() {
   const [filter, setFilter] = useState('all');
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const paramIdRef = useRef(paramId);
+  useEffect(() => {
+    paramIdRef.current = paramId;
+  }, [paramId]);
 
   const [suppressOnDecline, setSuppressOnDecline] = useState(false);
   const [messageBody, setMessageBody] = useState('');
@@ -72,7 +76,7 @@ export function IntroductionsPage() {
     try {
       const res = await apiJson<{ introductions: IntroductionProposal[] }>('/api/v1/introductions');
       setList(res.introductions);
-      if (!paramId && res.introductions[0]) {
+      if (!paramIdRef.current && res.introductions[0]) {
         navigate(`/app/introductions/${res.introductions[0].id}`, { replace: true });
       }
     } catch (err) {
@@ -80,11 +84,16 @@ export function IntroductionsPage() {
     } finally {
       setLoadingList(false);
     }
-  }, [paramId, navigate]);
+  }, [navigate]);
 
   const loadDetail = useCallback(async (id: string) => {
     setLoadingDetail(true);
     setError(null);
+    // Never carry a draft message, rating, or decline preference into another room.
+    setSuppressOnDecline(false);
+    setMessageBody('');
+    setFeedbackRating(5);
+    setFeedbackNote('');
     try {
       const res = await apiJson<{ introduction: IntroductionProposal }>(`/api/v1/introductions/${id}`);
       setDetail(res.introduction);

@@ -101,6 +101,16 @@ export async function apiJson<T>(input: string, init: RequestInit = {}): Promise
   const res = await apiFetch(input, init);
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
+    // A 401 on a non-auth endpoint means the stored session expired mid-use:
+    // notify AuthProvider so the user is returned to sign-in instead of seeing
+    // repeated "session expired" toasts on every page.
+    if (
+      res.status === 401 &&
+      typeof window !== 'undefined' &&
+      !String(input).startsWith('/api/v1/auth/')
+    ) {
+      window.dispatchEvent(new Event('tessera:session-expired'));
+    }
     const message =
       typeof (data as { error?: unknown }).error === 'string'
         ? (data as { error: string }).error

@@ -422,7 +422,7 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
             >
               <Bell className="h-4 w-4" />
               {(me?.unreadNotifications ?? 0) > 0 && (
-                <span className="absolute right-1.5 top-1.5 font-mono text-[9px] font-bold text-tone-danger">
+                <span aria-hidden="true" className="absolute right-1.5 top-1.5 font-mono text-[9px] font-bold text-tone-danger">
                   {me!.unreadNotifications}
                 </span>
               )}
@@ -440,6 +440,7 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
               className="rounded-[3px] border border-line-strong bg-surface px-1.5 py-0.5 text-[11px] text-ink"
             >
               <option value="member">Member</option>
+              <option value="relationship_manager">Relationship manager</option>
               <option value="org_admin">Org admin</option>
               <option value="platform_admin">Platform ops</option>
             </select>

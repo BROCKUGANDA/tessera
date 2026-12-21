@@ -16,7 +16,7 @@ import {
   Webhook,
 } from 'lucide-react';
 import { apiDownload, apiJson } from '../../lib/firebase';
-import { formatDate, formatDateTime, formatUsd } from '../../lib/format';
+import { copyText, formatDate, formatDateTime, formatUsd } from '../../lib/format';
 import { CURRENCIES, formatCurrencyMinor, type CurrencyCode } from '../../domain/billingAndTools';
 import {
   Alert,
@@ -493,11 +493,16 @@ export function DevelopersTab() {
   };
 
   const toggleWebhook = async (ep: WebhookEndpointRow) => {
-    await apiJson(`/api/v1/org/webhooks/${ep.id}`, {
-      method: 'PATCH',
-      body: JSON.stringify({ active: !ep.active }),
-    }).catch(() => undefined);
-    await load();
+    try {
+      await apiJson(`/api/v1/org/webhooks/${ep.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ active: !ep.active }),
+      });
+      pushToast(ep.active ? 'Webhook endpoint paused.' : 'Webhook endpoint enabled.', 'info');
+      await load();
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Unable to update webhook endpoint.', 'danger');
+    }
   };
 
   const testWebhook = async (id: string) => {
@@ -558,8 +563,8 @@ export function DevelopersTab() {
                 size="sm"
                 variant="secondary"
                 onClick={async () => {
-                  await navigator.clipboard?.writeText(revealedKey).catch(() => undefined);
-                  pushToast('API key copied.', 'ok');
+                  const ok = await copyText(revealedKey);
+                  pushToast(ok ? 'API key copied.' : 'Clipboard access is unavailable. Select and copy the key manually.', ok ? 'ok' : 'danger');
                 }}
               >
                 <Copy className="h-3.5 w-3.5" /> Copy
@@ -648,8 +653,8 @@ export function DevelopersTab() {
                 size="sm"
                 variant="secondary"
                 onClick={async () => {
-                  await navigator.clipboard?.writeText(revealedSecret).catch(() => undefined);
-                  pushToast('Signing secret copied.', 'ok');
+                  const ok = await copyText(revealedSecret);
+                  pushToast(ok ? 'Signing secret copied.' : 'Clipboard access is unavailable. Select and copy the secret manually.', ok ? 'ok' : 'danger');
                 }}
               >
                 <Copy className="h-3.5 w-3.5" /> Copy
@@ -791,11 +796,14 @@ interface ScimPayload {
 export function SecuritySsoTab({
   securityEvents,
   onReload,
+  planKey = 'professional',
 }: {
   securityEvents: Array<{ id: string; severity: string; eventType: string; summary: string; resolved: boolean; createdAt: string }>;
   onReload: () => Promise<void>;
+  planKey?: string;
 }) {
   const { pushToast } = useToast();
+  const scimIncluded = planKey === 'enterprise';
   const [sso, setSso] = useState<SsoPayload | null>(null);
   const [scim, setScim] = useState<ScimPayload | null>(null);
   const [loading, setLoading] = useState(true);
@@ -816,7 +824,9 @@ export function SecuritySsoTab({
     try {
       const [sRes, scRes] = await Promise.all([
         apiJson<SsoPayload>('/api/v1/org/sso'),
-        apiJson<ScimPayload>('/api/v1/org/scim'),
+        // SCIM endpoints are Enterprise-gated; skip the call on lower plans
+        // instead of triggering a 403 request on every Security tab visit.
+        scimIncluded ? apiJson<ScimPayload>('/api/v1/org/scim') : Promise.resolve(null),
       ]);
       setSso(sRes);
       setScim(scRes);
@@ -826,7 +836,7 @@ export function SecuritySsoTab({
     } finally {
       setLoading(false);
     }
-  }, [pushToast]);
+  }, [pushToast, scimIncluded]);
 
   useEffect(() => {
     void load();
@@ -871,6 +881,10 @@ export function SecuritySsoTab({
 
   const handleIssueScim = async (e: FormEvent) => {
     e.preventDefault();
+    if (!scim) {
+      pushToast('SCIM provisioning requires the Enterprise plan.', 'info');
+      return;
+    }
     setIssuingScim(true);
     try {
       const res = await apiJson<{ rawToken: string }>('/api/v1/org/scim/tokens', {
@@ -918,7 +932,7 @@ export function SecuritySsoTab({
     }
   };
 
-  if (loading || !sso || !scim) return <Skeleton className="h-80 w-full" />;
+  if (loading || !sso) return <Skeleton className="h-80 w-full" />;
 
   return (
     <div className="space-y-6">
@@ -1042,66 +1056,75 @@ export function SecuritySsoTab({
         </form>
       </Surface>
 
-      <Surface className="space-y-4">
-        <h2 className="text-sm font-semibold text-ink">SCIM 2.0 directory provisioning</h2>
-        <p className="text-xs text-ink-muted">
-          Point Okta or Microsoft Entra ID at <code className="font-mono text-ink">{scim.baseUrl}/Users</code> using a copy-once bearer token below.
-        </p>
+      {scimIncluded && scim ? (
+        <Surface className="space-y-4">
+          <h2 className="text-sm font-semibold text-ink">SCIM 2.0 directory provisioning</h2>
+          <p className="text-xs text-ink-muted">
+            Point Okta or Microsoft Entra ID at <code className="font-mono text-ink">{scim.baseUrl}/Users</code> using a copy-once bearer token below.
+          </p>
 
-        {revealedScim && (
-          <Alert tone="ok" title="Copy your SCIM bearer token now">
-            <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-[4px] border border-line bg-surface px-3 py-2">
-              <code className="break-all font-mono text-[11px] text-ink">{revealedScim}</code>
-              <Button
-                size="sm"
-                variant="secondary"
-                onClick={async () => {
-                  await navigator.clipboard?.writeText(revealedScim).catch(() => undefined);
-                  pushToast('SCIM token copied.', 'ok');
-                }}
-              >
-                <Copy className="h-3.5 w-3.5" /> Copy
-              </Button>
-            </div>
-          </Alert>
-        )}
-
-        <form onSubmit={handleIssueScim} className="flex flex-wrap gap-2">
-          <Input value={scimLabel} onChange={(e) => setScimLabel(e.target.value)} placeholder="Token label (e.g., Okta Prod)" className="max-w-xs" />
-          <Button type="submit" size="sm" variant="primary" loading={issuingScim}>Issue SCIM token</Button>
-        </form>
-
-        {scim.tokens.length > 0 && (
-          <div className="divide-y divide-line border-t border-line text-xs">
-            {scim.tokens.map((t) => (
-              <div key={t.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
-                <div>
-                  <span className="font-medium text-ink">{t.label}</span>{' '}
-                  <span className="font-mono text-[11px] text-ink-muted">{t.tokenPrefix}…</span>
-                </div>
-                <div className="flex items-center gap-3">
-                  <StatusLine tone={t.revoked ? 'neutral' : 'ok'} label={t.revoked ? 'Revoked' : 'Active'} />
-                  {!t.revoked && <Button size="sm" variant="ghost" onClick={() => revokeScim(t.id)}>Revoke</Button>}
-                </div>
+          {revealedScim && (
+            <Alert tone="ok" title="Copy your SCIM bearer token now">
+              <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-[4px] border border-line bg-surface px-3 py-2">
+                <code className="break-all font-mono text-[11px] text-ink">{revealedScim}</code>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={async () => {
+                    const ok = await copyText(revealedScim);
+                    pushToast(ok ? 'SCIM token copied.' : 'Clipboard access is unavailable. Select and copy the token manually.', ok ? 'ok' : 'danger');
+                  }}
+                >
+                  <Copy className="h-3.5 w-3.5" /> Copy
+                </Button>
               </div>
-            ))}
-          </div>
-        )}
+            </Alert>
+          )}
 
-        {scim.logs.length > 0 && (
-          <div className="space-y-1.5 border-t border-line pt-3">
-            <p className="text-xs font-semibold text-ink">Recent SCIM sync logs</p>
-            <div className="max-h-44 divide-y divide-line overflow-y-auto text-[11px]">
-              {scim.logs.map((l) => (
-                <div key={l.id} className="flex items-center justify-between gap-2 py-1.5">
-                  <span className="font-mono text-ink-secondary">{l.method} {l.resourcePath} · {l.summary}</span>
-                  <span className="font-mono text-ink-muted">{l.statusCode} · {formatDateTime(l.createdAt)}</span>
+          <form onSubmit={handleIssueScim} className="flex flex-wrap gap-2">
+            <Input aria-label="SCIM token label" value={scimLabel} onChange={(e) => setScimLabel(e.target.value)} placeholder="Token label (e.g., Okta Prod)" className="max-w-xs" />
+            <Button type="submit" size="sm" variant="primary" loading={issuingScim}>Issue SCIM token</Button>
+          </form>
+
+          {scim.tokens.length > 0 && (
+            <div className="divide-y divide-line border-t border-line text-xs">
+              {scim.tokens.map((t) => (
+                <div key={t.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
+                  <div>
+                    <span className="font-medium text-ink">{t.label}</span>{' '}
+                    <span className="font-mono text-[11px] text-ink-muted">{t.tokenPrefix}…</span>
+                  </div>
+                  <div className="flex items-center gap-3">
+                    <StatusLine tone={t.revoked ? 'neutral' : 'ok'} label={t.revoked ? 'Revoked' : 'Active'} />
+                    {!t.revoked && <Button size="sm" variant="ghost" onClick={() => revokeScim(t.id)}>Revoke</Button>}
+                  </div>
                 </div>
               ))}
             </div>
-          </div>
-        )}
-      </Surface>
+          )}
+
+          {scim.logs.length > 0 && (
+            <div className="space-y-1.5 border-t border-line pt-3">
+              <p className="text-xs font-semibold text-ink">Recent SCIM sync logs</p>
+              <div className="max-h-44 divide-y divide-line overflow-y-auto text-[11px]">
+                {scim.logs.map((l) => (
+                  <div key={l.id} className="flex items-center justify-between gap-2 py-1.5">
+                    <span className="font-mono text-ink-secondary">{l.method} {l.resourcePath} · {l.summary}</span>
+                    <span className="font-mono text-ink-muted">{l.statusCode} · {formatDateTime(l.createdAt)}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </Surface>
+      ) : (
+        <Surface className="space-y-3">
+          <h2 className="text-sm font-semibold text-ink">SCIM 2.0 directory provisioning</h2>
+          <Alert tone="info">
+            SCIM 2.0 directory provisioning is included in the Enterprise plan. Upgrade from the Billing tab to issue SCIM bearer tokens and sync users from Okta or Microsoft Entra ID.
+          </Alert>
+        </Surface>
+      )}
 
       <div className="grid gap-6 lg:grid-cols-2">
         <Surface className="space-y-3">

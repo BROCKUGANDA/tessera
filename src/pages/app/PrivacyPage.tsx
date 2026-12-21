@@ -93,9 +93,13 @@ export function PrivacyPage() {
   };
 
   const handleDeleteBlock = async (id: string) => {
-    await apiJson(`/api/v1/privacy/blocks/${id}`, { method: 'DELETE' });
-    pushToast('Block rule removed.', 'info');
-    await load();
+    try {
+      await apiJson(`/api/v1/privacy/blocks/${id}`, { method: 'DELETE' });
+      pushToast('Block rule removed.', 'info');
+      await load();
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Unable to remove block rule.', 'danger');
+    }
   };
 
   const handleExport = async () => {
@@ -111,7 +115,7 @@ export function PrivacyPage() {
       document.body.appendChild(a);
       a.click();
       a.remove();
-      URL.revokeObjectURL(url);
+      window.setTimeout(() => URL.revokeObjectURL(url), 2000);
       pushToast('Portable JSON export downloaded.');
     } catch (err) {
       pushToast(err instanceof Error ? err.message : 'Unable to export data.', 'danger');

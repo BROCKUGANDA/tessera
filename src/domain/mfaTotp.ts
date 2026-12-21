@@ -78,6 +78,7 @@ function safeEqual(a: string, b: string): boolean {
 export interface TotpVerifyResult {
   valid: boolean;
   matchedDriftSteps: number; // -1 | 0 | +1 window step that matched, 99 when none
+  matchedStep?: number; // absolute time-step counter that matched (for replay prevention)
 }
 
 /**
@@ -99,7 +100,7 @@ export function verifyTotp(secretBase32: string, code: string, windowSteps = 1, 
   const step = Math.floor(nowMs / 1000 / period);
   for (let drift = -windowSteps; drift <= windowSteps; drift++) {
     const candidate = totpAt(secret, (step + drift) * period * 1000, period, digits);
-    if (safeEqual(candidate, cleaned)) return { valid: true, matchedDriftSteps: drift };
+    if (safeEqual(candidate, cleaned)) return { valid: true, matchedDriftSteps: drift, matchedStep: step + drift };
   }
   return { valid: false, matchedDriftSteps: 99 };
 }

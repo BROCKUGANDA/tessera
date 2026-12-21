@@ -34,7 +34,7 @@ const COPY: Record<AuthVariant, { heading: string; subtitle: string }> = {
   },
   recover: {
     heading: 'Reset your password',
-    subtitle: 'Enter the email address associated with your account and we will send a Firebase password reset link.',
+    subtitle: 'Enter the email address associated with your account and we will send a secure password reset link.',
   },
   reset: {
     heading: 'Password reset link',
@@ -56,6 +56,9 @@ export function AuthPage({ variant }: { variant: AuthVariant }) {
     resendVerification,
     startSandbox,
     refreshMe,
+    mfaChallenge,
+    verifyMfaCode,
+    cancelMfa,
     authenticating,
     error,
     clearError,
@@ -97,6 +100,7 @@ export function AuthPage({ variant }: { variant: AuthVariant }) {
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [mfaCode, setMfaCode] = useState('');
   const [showPw, setShowPw] = useState(false);
   const [acceptedTerms, setAcceptedTerms] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
@@ -112,6 +116,10 @@ export function AuthPage({ variant }: { variant: AuthVariant }) {
     clearError();
     setNotice(null);
   }, [variant, clearError]);
+
+  useEffect(() => {
+    setMfaCode('');
+  }, [mfaChallenge]);
 
   useEffect(() => {
     if (cooldown <= 0) return;
@@ -210,32 +218,64 @@ export function AuthPage({ variant }: { variant: AuthVariant }) {
     }
   };
 
+  const handleMfaSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (pendingAction || mfaCode.length !== 6) return;
+    setPendingAction('email');
+    try {
+      const loaded = await verifyMfaCode(mfaCode);
+      if (loaded) routeAfterAuth(loaded);
+    } finally {
+      setPendingAction(null);
+    }
+  };
+
   const handleResetSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    const ok = await sendResetEmail(email);
-    if (ok) {
-      setNotice('If an account exists for that email, a password reset link has been dispatched.');
-      setCooldown(30);
+    if (pendingAction) return;
+    setPendingAction('email');
+    try {
+      const ok = await sendResetEmail(email);
+      if (ok) {
+        setNotice('If an account exists for that email, a password reset link has been dispatched.');
+        setCooldown(30);
+      }
+    } finally {
+      setPendingAction(null);
     }
   };
 
   const handleResendVerify = async () => {
-    const ok = await resendVerification();
-    if (ok) {
-      setNotice('Verification email sent. Check your inbox and spam folder.');
-      setCooldown(30);
+    if (pendingAction) return;
+    setPendingAction('email');
+    try {
+      const ok = await resendVerification();
+      if (ok) {
+        setNotice('Verification email sent. Check your inbox and spam folder.');
+        setCooldown(30);
+      }
+    } finally {
+      setPendingAction(null);
     }
   };
 
   const handleReloadVerify = async () => {
-    if (auth.currentUser) {
-      await auth.currentUser.reload();
-      await refreshMe();
-      if (auth.currentUser.emailVerified) {
+    if (pendingAction) return;
+    setPendingAction('email');
+    try {
+      if (auth.currentUser) {
+        await auth.currentUser.reload().catch((e) => console.error('[Tessera] reload failed:', e));
+      }
+      const updated = await refreshMe();
+      if (updated?.user?.emailVerified || updated?.actor.isSandbox) {
         navigate('/app/home');
+      } else if (!auth.currentUser) {
+        setNotice('No email verification is pending for this session. Sign in again if your session expired.');
       } else {
         setNotice('Email is not yet marked verified. Click the link in your inbox and retry.');
       }
+    } finally {
+      setPendingAction(null);
     }
   };
 
@@ -246,7 +286,8 @@ export function AuthPage({ variant }: { variant: AuthVariant }) {
     try {
       await apiJson(`/api/v1/invitations/${encodeURIComponent(inviteToken)}/accept`, { method: 'POST' });
       await refreshMe();
-      navigate('/app/home');
+      const next = nextPath.startsWith('/auth/') ? '/app/home' : nextPath;
+      navigate(next);
     } catch (err) {
       setInviteError(err instanceof Error ? err.message : 'Unable to accept invitation.');
     } finally {
@@ -354,7 +395,41 @@ export function AuthPage({ variant }: { variant: AuthVariant }) {
             </div>
           )}
 
-          {(variant === 'sign-in' || variant === 'sign-up' || (variant === 'invitation' && !me)) && (
+          {variant === 'sign-in' && mfaChallenge && (
+            <form onSubmit={handleMfaSubmit} className="space-y-4 rounded-[6px] border border-[#DFD2C5] bg-white p-5">
+              <p className="text-sm leading-relaxed text-[#433438]">
+                Two-factor authentication is enabled for this account. Enter the 6-digit code from your authenticator app.
+              </p>
+              <Field label="Authenticator code" required>
+                <Input
+                  required
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  maxLength={6}
+                  pattern="[0-9]*"
+                  value={mfaCode}
+                  onChange={(e) => setMfaCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                  placeholder="123456"
+                />
+              </Field>
+              <Button type="submit" variant="primary" className="w-full" loading={pendingAction === 'email'} disabled={mfaCode.length !== 6}>
+                Verify &amp; continue
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                className="w-full"
+                onClick={() => {
+                  cancelMfa();
+                  setMfaCode('');
+                }}
+              >
+                Use a different account
+              </Button>
+            </form>
+          )}
+
+          {(variant === 'sign-up' || (variant === 'invitation' && !me) || (variant === 'sign-in' && !mfaChallenge)) && (
             <div className="space-y-4">
               <form onSubmit={handleEmailSubmit} className="space-y-3.5">
                 {variant === 'sign-up' && (
@@ -526,6 +601,7 @@ export function AuthPage({ variant }: { variant: AuthVariant }) {
                 <Input
                   required
                   type="email"
+                  autoComplete="email"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   placeholder="name@organization.com"
@@ -544,10 +620,10 @@ export function AuthPage({ variant }: { variant: AuthVariant }) {
             <div className="space-y-4 rounded-[6px] border border-[#DFD2C5] bg-white p-5 text-xs text-[#4E3D41]">
               <div className="flex items-center gap-2 text-[#211B1D] font-medium">
                 <MailCheck className="h-4 w-4 text-[#8E623B]" />
-                <span>{auth.currentUser?.email || me?.actor.email || 'Signed-out session'}</span>
+                <span>{me?.user?.email || auth.currentUser?.email || me?.actor.email || 'Signed-out session'}</span>
               </div>
               <p>
-                {auth.currentUser?.emailVerified
+                {auth.currentUser?.emailVerified || me?.user?.emailVerified
                   ? 'Your email address is verified.'
                   : 'Click the verification link in your inbox, then refresh your status below.'}
               </p>
@@ -555,9 +631,15 @@ export function AuthPage({ variant }: { variant: AuthVariant }) {
                 <Button size="sm" variant="primary" onClick={handleReloadVerify} loading={pendingAction === 'email'}>
                   I have verified
                 </Button>
-                <Button size="sm" variant="secondary" onClick={handleResendVerify} disabled={cooldown > 0 || pendingAction !== null}>
-                  {cooldown > 0 ? `Wait ${cooldown}s` : 'Resend email'}
-                </Button>
+                {!auth.currentUser && me ? (
+                  <Button size="sm" variant="secondary" onClick={() => navigate('/app/home')}>
+                    Return to workspace
+                  </Button>
+                ) : (
+                  <Button size="sm" variant="secondary" onClick={handleResendVerify} disabled={cooldown > 0 || pendingAction !== null}>
+                    {cooldown > 0 ? `Wait ${cooldown}s` : 'Resend email'}
+                  </Button>
+                )}
               </div>
             </div>
           )}
@@ -592,6 +674,73 @@ export function AuthPage({ variant }: { variant: AuthVariant }) {
 
 // Completes the WorkOS SSO redirect: reads the short-lived session token from
 // the URL fragment (never sent to servers), activates it, then enters the app.
+export function MfaChallengePage() {
+  const { verifyMfaCode, authenticating, error, clearError } = useAuth();
+  const navigate = useNavigate();
+  const [challenge] = useState(() => new URLSearchParams(window.location.hash.replace(/^#/, '')).get('challenge') || '');
+  const [next] = useState(() => {
+    const raw = new URLSearchParams(window.location.hash.replace(/^#/, '')).get('next') || '/app/home';
+    return raw.startsWith('/') && !raw.startsWith('//') ? raw : '/app/home';
+  });
+  const [code, setCode] = useState('');
+  const [localError, setLocalError] = useState<string | null>(challenge ? null : 'Verification link is missing or invalid.');
+
+  useEffect(() => {
+    clearError();
+    if (window.location.hash) {
+      window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    }
+  }, [clearError]);
+
+  const handleSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (code.length !== 6) return;
+    const loaded = await verifyMfaCode(code, challenge);
+    if (loaded) {
+      if (loaded.user && !loaded.user.onboardingCompleted && !loaded.actor.isSandbox) {
+        navigate('/auth/complete-profile', { replace: true });
+      } else {
+        navigate(next, { replace: true });
+      }
+    }
+  };
+
+  return (
+    <div className="flex min-h-screen items-center justify-center bg-salon-ivory p-6">
+      <div className="w-full max-w-sm space-y-4 rounded-[6px] border border-[#DFD2C5] bg-white p-6 text-center">
+        <TesseraMark tone="dark" size="md" className="justify-center" />
+        <h1 className="font-display text-2xl font-normal text-[#211B1D]">Two-factor verification</h1>
+        <p className="text-sm leading-relaxed text-[#433438]">
+          Enter the 6-digit code from your authenticator app to finish signing in.
+        </p>
+        {(localError || error) && <Alert tone="danger">{localError || error}</Alert>}
+        {challenge && (
+          <form onSubmit={handleSubmit} className="space-y-3 text-left">
+            <Field label="Authenticator code" required>
+              <Input
+                required
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                maxLength={6}
+                pattern="[0-9]*"
+                value={code}
+                onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                placeholder="123456"
+              />
+            </Field>
+            <Button type="submit" variant="primary" className="w-full" loading={authenticating} disabled={code.length !== 6}>
+              Verify &amp; continue
+            </Button>
+          </form>
+        )}
+        <Link to="/auth/sign-in" className="block text-sm font-medium text-[#4B303B] underline">
+          Return to sign in
+        </Link>
+      </div>
+    </div>
+  );
+}
+
 export function SsoCompletePage() {
   const { completeSso } = useAuth();
   const navigate = useNavigate();
@@ -626,7 +775,7 @@ export function SsoCompletePage() {
             </Link>
           </>
         ) : (
-          <p className="text-sm text-[#433438]">Completing secure sign-in???</p>
+          <p className="text-sm text-[#433438]">Completing secure sign-in…</p>
         )}
       </div>
     </div>

@@ -88,7 +88,6 @@ export function createPaystackWebhookHandler() {
       return;
     }
 
-    const valid = verifyPaystackWebhookSignature(rawBody, sig, secret);
     let parsed: { event?: string; data?: Record<string, unknown> } = {};
     try {
       parsed = JSON.parse(rawBody.toString('utf8')) as { event?: string; data?: Record<string, unknown> };
@@ -96,6 +95,7 @@ export function createPaystackWebhookHandler() {
       res.status(400).json({ error: 'Malformed webhook payload.' });
       return;
     }
+    const valid = verifyPaystackWebhookSignature(rawBody, sig, secret);
 
     const eventType = String(parsed.event || 'unknown');
     const reference = String(parsed.data?.['reference'] || '');

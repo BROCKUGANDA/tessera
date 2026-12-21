@@ -191,24 +191,39 @@ export async function requireAuth(
       res.status(401).json({ error: 'SSO session references an unknown user.' });
       return;
     }
+    if (userRow.status === 'deactivated') {
+      res.status(403).json({ error: 'This account has been deactivated.' });
+      return;
+    }
     // Re-validate the session's org/role against live membership instead of
-    // trusting the JWT claims: revoked or demoted memberships take effect
-    // immediately and stale tokens cannot cross tenants.
+    // trusting the JWT claims: revoked, suspended or demoted memberships take
+    // effect immediately and stale tokens cannot cross tenants.
     const emailMatchesAdmin = userRow.email.toLowerCase() === INITIAL_ADMIN_EMAIL;
     const isAdmin =
       userRow.platformRole === 'platform_admin' ||
       (emailMatchesAdmin && Boolean(userRow.emailVerified));
+    // Honour workspace switches (e.g. accepting an invitation) immediately:
+    // the JWT identifies the user, while the live active organization is
+    // re-validated against membership on every request.
+    const activeOrgId = userRow.activeOrganizationId || sessionClaims.org;
+    if (activeOrgId !== sessionClaims.org) {
+      await scopeRequestTenant(activeOrgId);
+    }
     const [membershipSso] = await db
       .select()
       .from(s.organizationMembers)
       .where(
         and(
-          eq(s.organizationMembers.organizationId, sessionClaims.org),
+          eq(s.organizationMembers.organizationId, activeOrgId),
           eq(s.organizationMembers.userId, userRow.id),
         ),
       );
-    if (!membershipSso && !isAdmin) {
-      res.status(401).json({ error: 'SSO session is no longer valid for this organization.' });
+    if ((!membershipSso || membershipSso.status !== 'active') && !isAdmin) {
+      res.status(403).json({
+        error: membershipSso
+          ? 'Your membership in this workspace is not active. Contact your workspace administrator.'
+          : 'SSO session is no longer valid for this organization.',
+      });
       return;
     }
     const roleKey = (membershipSso?.roleKey as RoleKey) || 'member';
@@ -217,7 +232,7 @@ export async function requireAuth(
       uid: `sso_${userRow.uid}`,
       email: userRow.email,
       displayName: userRow.displayName,
-      organizationId: sessionClaims.org,
+      organizationId: activeOrgId,
       role: isAdmin ? 'platform_admin' : roleKey,
       platformRole: isAdmin ? 'platform_admin' : 'user',
       isSandbox: false,
@@ -288,9 +303,17 @@ export async function requireAuth(
           eq(s.organizationMembers.userId, userRow.id),
         ),
       );
+    if (userRow.status === 'deactivated') {
+      res.status(403).json({ error: 'This account has been deactivated.' });
+      return;
+    }
     const platformAdminRow = userRow.platformRole === 'platform_admin';
-    if (!membership[0] && !platformAdminRow) {
-      res.status(401).json({ error: 'Your account is no longer a member of this workspace.' });
+    if ((!membership[0] || membership[0].status !== 'active') && !platformAdminRow) {
+      res.status(403).json({
+        error: membership[0]
+          ? 'Your membership in this workspace is not active. Contact your workspace administrator.'
+          : 'Your account is no longer a member of this workspace.',
+      });
       return;
     }
     const roleKey = (membership[0]?.roleKey as RoleKey) || (platformAdminRow ? 'platform_admin' : 'member');

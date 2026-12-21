@@ -208,20 +208,28 @@ export function IntentionsPage() {
 
   const toggleStatus = async (intent: IntentRecord) => {
     const next = intent.status === 'active' ? 'paused' : 'active';
-    await apiJson(`/api/v1/intents/${intent.id}`, {
-      method: 'PATCH',
-      body: JSON.stringify({ status: next }),
-    });
-    pushToast(`Intention ${next}.`);
-    await load();
-    if (selected?.id === intent.id) setSelected({ ...intent, status: next });
+    try {
+      await apiJson(`/api/v1/intents/${intent.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status: next }),
+      });
+      pushToast(`Intention ${next}.`);
+      await load();
+      if (selected?.id === intent.id) setSelected({ ...intent, status: next });
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Unable to update intention status.', 'danger');
+    }
   };
 
   const deleteIntent = async (id: string) => {
-    await apiJson(`/api/v1/intents/${id}`, { method: 'DELETE' });
-    pushToast('Intention deleted.', 'info');
-    if (selected?.id === id) setSelected(null);
-    await load();
+    try {
+      await apiJson(`/api/v1/intents/${id}`, { method: 'DELETE' });
+      pushToast('Intention deleted.', 'info');
+      if (selected?.id === id) setSelected(null);
+      await load();
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Unable to delete intention.', 'danger');
+    }
   };
 
   const handleRunDiscovery = async (intentId: string) => {

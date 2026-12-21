@@ -45,7 +45,15 @@ export function MatchesPage() {
       setMatches(res.matches);
       if (paramId) {
         const found = res.matches.find((m) => m.id === paramId);
-        if (found) setSelected(found);
+        if (found) {
+          setSelected(found);
+          // Ensure the linked match is visible behind its detail drawer.
+          if (found.status === 'proposed') setFilter('proposed');
+          else if (found.status === 'dismissed' || found.status === 'suppressed') setFilter('dismissed');
+          else if (found.status !== 'new' && found.status !== 'saved') setFilter('all');
+        } else {
+          setError('That match is not available in this workspace. It may have been removed.');
+        }
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load matches.');

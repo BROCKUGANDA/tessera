@@ -21,6 +21,7 @@ import {
 import { encryptWebhookSecret, decryptWebhookSecret } from '../services/webhookSecrets.ts';
 import { requireRole, type AuthedRequest } from '../middleware/auth.ts';
 import { appendAuditEvent } from '../services/audit.ts';
+import { sendInvitationEmail } from '../services/email.ts';
 import { featureGate, seatRoom, usageGate } from '../services/entitlements.ts';
 import { roleConsumesSeat } from '../../domain/entitlements.ts';
 
@@ -415,6 +416,16 @@ export function createEnterpriseRouter(): Router {
         correlationId: req.correlationId,
         isDemo: actor.isSandbox,
       });
+      if (!actor.isSandbox) {
+        const [orgRow] = await db
+          .select({ name: s.organizations.name })
+          .from(s.organizations)
+          .where(eq(s.organizations.id, actor.organizationId))
+          .limit(1);
+        void sendInvitationEmail(created.email, orgRow?.name || 'Tessera Workspace', inviteUrl).catch((e) =>
+          console.error('Invitation email failed:', e instanceof Error ? e.message : e),
+        );
+      }
       res.status(201).json({ invitation: created, inviteUrl });
     } catch {
       res.status(500).json({ error: 'Unable to create invitation.' });
@@ -508,6 +519,27 @@ export function createEnterpriseRouter(): Router {
       if (before) {
         const nextRole = parsed.data.roleKey ?? before.roleKey;
         const nextStatus = parsed.data.status ?? before.status;
+        // Never allow the last active organization administrator to be demoted or suspended.
+        if (
+          before.roleKey === 'org_admin' &&
+          before.status === 'active' &&
+          (nextRole !== 'org_admin' || nextStatus !== 'active')
+        ) {
+          const admins = await db
+            .select({ id: s.organizationMembers.id })
+            .from(s.organizationMembers)
+            .where(
+              and(
+                eq(s.organizationMembers.organizationId, actor.organizationId),
+                eq(s.organizationMembers.roleKey, 'org_admin'),
+                eq(s.organizationMembers.status, 'active'),
+              ),
+            );
+          if (admins.length <= 1) {
+            res.status(400).json({ error: 'At least one active organization administrator is required.' });
+            return;
+          }
+        }
         const wasSeat = before.status === 'active' && roleConsumesSeat(before.roleKey);
         const willSeat = nextStatus === 'active' && roleConsumesSeat(nextRole);
         if (!wasSeat && willSeat && !(await seatRoom(res, actor.organizationId, 1))) return;
@@ -551,20 +583,32 @@ export function createEnterpriseRouter(): Router {
         return;
       }
       const hash = hashSecretToken(String(req.params.token || ''));
-      const [inv] = await db
-        .select()
-        .from(s.workspaceInvitations)
-        .where(eq(s.workspaceInvitations.tokenHash, hash));
+      const [inv] = await bypassScope(() =>
+        db
+          .select()
+          .from(s.workspaceInvitations)
+          .where(eq(s.workspaceInvitations.tokenHash, hash)),
+      );
       if (!inv || inv.status !== 'pending' || inv.isDemo) {
         res.status(404).json({ error: 'Invitation is invalid or no longer pending.' });
         return;
       }
       if (inv.expiresAt.getTime() < Date.now()) {
-        await db.update(s.workspaceInvitations).set({ status: 'expired' }).where(eq(s.workspaceInvitations.id, inv.id));
+        await bypassScope(() =>
+          db.update(s.workspaceInvitations).set({ status: 'expired' }).where(eq(s.workspaceInvitations.id, inv.id)),
+        );
         res.status(410).json({ error: 'Invitation has expired.' });
         return;
       }
+      if (actor.email.toLowerCase() !== inv.email.toLowerCase()) {
+        res.status(403).json({
+          error: `This invitation was issued for ${inv.email}. Sign in with that email address to accept it.`,
+        });
+        return;
+      }
       // Entitlement: accepting a seat-consuming invitation must fit the plan's seats.
+      // Re-scope the request client to the inviting tenant before seat/membership writes.
+      await scopeRequestTenant(inv.organizationId);
       if (roleConsumesSeat(inv.roleKey)) {
         const [already] = await bypassScope(() =>
           db
@@ -599,6 +643,17 @@ export function createEnterpriseRouter(): Router {
         .update(s.workspaceInvitations)
         .set({ status: 'accepted', acceptedAt: new Date() })
         .where(eq(s.workspaceInvitations.id, inv.id));
+      await appendAuditEvent({
+        organizationId: inv.organizationId,
+        actorUserId: actor.userId,
+        actorLabel: actor.displayName,
+        action: 'org.invitation_accepted',
+        resourceType: 'workspace_invitation',
+        resourceId: inv.id,
+        summary: `Accepted workspace invitation as ${inv.roleKey}.`,
+        correlationId: req.correlationId,
+        isDemo: inv.isDemo,
+      });
 
       res.json({ ok: true, organizationId: inv.organizationId, roleKey: inv.roleKey });
     } catch {
