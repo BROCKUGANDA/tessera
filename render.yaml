@@ -5,6 +5,7 @@ services:
     region: frankfurt
     plan: starter
     buildCommand: npm ci --legacy-peer-deps && npm run build
+    preDeployCommand: node scripts/db-pre-deploy.mjs
     startCommand: npm start
     healthCheckPath: /api/health
     customDomains:
@@ -47,6 +48,10 @@ services:
         sync: false
       - key: FIREBASE_PROJECT_ID
         sync: false
+      - key: WEBAUTHN_RP_ID
+        value: tessera.aiazimara.com
+      - key: WEBAUTHN_ORIGIN
+        value: https://tessera.aiazimara.com
       - key: ENABLE_LIFECYCLE_JOBS
         value: "false"
       - key: PRIVACY_DELETION_GRACE_DAYS

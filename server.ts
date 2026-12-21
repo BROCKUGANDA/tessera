@@ -544,10 +544,12 @@ async function start() {
     if (!sessionSecret || sessionSecret.length < 32) problems.push('SESSION_SECRET must be set to 32+ random characters in production.');
     const rpId = (process.env['WEBAUTHN_RP_ID'] || '').trim();
     if (!rpId || rpId === 'localhost') problems.push('WEBAUTHN_RP_ID must be set to the production relying-party domain in production.');
-    if (!(process.env['MFA_SECRET_ENCRYPTION_KEY'] || '').trim()) problems.push('MFA_SECRET_ENCRYPTION_KEY must be set in production (TOTP seeds fail closed without it).');
     if (problems.length > 0) {
       console.error('Production environment validation failed:\n' + problems.map((p) => ' - ' + p).join('\n'));
       process.exit(1);
+    }
+    if (!(process.env['MFA_SECRET_ENCRYPTION_KEY'] || '').trim()) {
+      console.error('[config] WARNING: MFA_SECRET_ENCRYPTION_KEY not set in production. TOTP enrollment fails closed (configured:false) until the key is configured; the service continues.');
     }
   }
 

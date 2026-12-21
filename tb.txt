@@ -1,0 +1,988 @@
+# https://render.com/docs/blueprint-spec
+
+# Blueprint YAML Reference
+
+Every [Render Blueprint](https://render.com/docs/infrastructure-as-code) is backed by a YAML file that defines a set of interconnected services, databases, and environment groups. By default, this file has the name `render.yaml` and resides in your Git repository's root directory (you can customize this during [setup](https://render.com/docs/infrastructure-as-code#setup)).
+
+This reference page provides an [example Blueprint file](#example-blueprint-file), along with documentation for supported fields.
+
+## Example Blueprint file
+
+The following `render.yaml` file demonstrates usage for *most* supported fields. These fields are documented in further detail below.
+
+### **Show example Blueprint file**
+
+## Validating Blueprints
+
+You can validate the structure of your Blueprint file directly from your IDE. Additionally, the Render CLI and API both provide Blueprint validation capabilities for programmatic use.
+
+#### IDE validation
+
+The Render Blueprint specification is served from [SchemaStore.org](https://www.schemastore.org/), which many popular IDEs use to provide live validation and autocompletion for JSON and YAML files.
+
+For VS Code / Cursor, install the [YAML extension by Red Hat](https://marketplace.visualstudio.com/items?itemName=redhat.vscode-yaml) to enable validation of your Blueprint file:
+
+![render.yaml validation in VS Code](https://render.com/docs-assets/1f8b16610e4e46f9cae396a629185be2573d4b05a2ace7c06f8fc1f63188dd18/blueprint-validation-vscode.png)
+
+If your IDE *doesn't* integrate with SchemaStore.org, the Blueprint specification is also hosted in JSON Schema format at the following URL:
+
+Consult your IDE's documentation to learn how to use this schema for validation.
+
+#### Render CLI
+
+**Requires v2.7.0 or later of the Render CLI.**
+
+See [upgrade instructions](https://render.com/docs/cli#1-install-or-upgrade).
+
+Validate your Blueprint file with the following Render CLI command (substitute your file's name if it differs):
+
+This command exits with a non-zero status if the file fails validation.
+
+#### Render API
+
+**Get started with the [Render API](https://render.com/docs/api).**
+
+Validate your Blueprint file with the Render API's [Validate Blueprint endpoint](https://api-docs.render.com/reference/validate-blueprint).
+
+The `valid` field in the response body is `true` if the file passes validation and `false` if it fails. The response code is `200` in either case.
+
+## Root-level fields
+
+The following fields are valid at the root level of a Blueprint file:
+
+FieldDescription
+
+###### `services`
+
+A list of *non-Postgres* services to manage with the Blueprint. Each entry is an object that represents a single service. See all [service fields](#service-fields).
+
+Services in this top-level list keep their currently assigned environment (if any) after each sync.
+
+**Do not define the same service in more than one location.**
+
+###### `databases`
+
+A list of Postgres databases to manage with the Blueprint. Each entry is an object that represents a single database. See all [database fields](#database-fields).
+
+Databases in this top-level list keep their currently assigned environment (if any) after each sync.
+
+**Do not define the same database in more than one location.**
+
+###### `envVarGroups`
+
+A list of [environment groups](https://render.com/docs/configure-environment-variables#environment-groups) to manage with the Blueprint. Each entry is an object that represents a single environment group. See [supported fields](#environment-groups).
+
+Environment groups in this top-level list keep their currently assigned environment (if any) after each sync.
+
+**Do not define the same environment group in more than one location.**
+
+###### `projects`
+
+A list of [projects](https://render.com/docs/projects) to manage with the Blueprint. A project defines one or more `environments`, each of which lists the services and environment groups that belong to it.
+
+For details, see [Projects and environments](#projects-and-environments).
+
+###### `ungrouped`
+
+An object for defining resources that should not belong to any [environment](#projects-and-environments). Can contain optional fields `services`, `databases`, and `envVarGroups`, each of which matches the format of its root-level counterpart.
+
+Moving a resource definition into this object removes it from its current [environment](#projects-and-environments), guaranteeing that it is "ungrouped". In contrast, root-level definitions keep their currently assigned environment (if any).
+
+**Do not define the same resource in more than one location.**
+
+###### `previews.generation`
+
+The generation mode to use for [preview environments](https://render.com/docs/preview-environments).
+
+Supported values include:
+
+For details on each, see [Manual vs. automatic preview environments](https://render.com/docs/preview-environments#manual-vs-automatic-preview-environments).
+
+If you omit this field, preview environments are disabled for any linked Blueprints.
+
+Setting the deprecated field `previewsEnabled: true` is equivalent to setting this field to `automatic`.
+
+This field does not affect configuration for individual [service previews](https://render.com/docs/service-previews).
+
+###### `previews.expireAfterDays`
+
+The number of days to retain a [preview environment](https://render.com/docs/preview-environments) that receives no updates. After this period, Render automatically deprovisions the preview environment to help reduce your compute costs.
+
+By default, preview environments are retained indefinitely until their associated pull request is closed.
+
+For details, see [Automatic expiration](https://render.com/docs/preview-environments#automatic-expiration).
+
+## Service fields
+
+Each entry in a Blueprint file's `services` list is an object that represents a single, *non-Postgres* service. (You define Postgres databases in the [`databases` list](#database-fields).)
+
+See below for supported fields.
+
+### Essential fields
+
+These fields pertain to a service's core configuration (name, runtime, region, and so on).
+
+FieldDescription
+
+###### `name`
+
+**Required.** The service's name. Provide a unique name for each resource in your Blueprint file.
+
+If you add the name of an *existing* service to your Blueprint file, Render attempts to apply the Blueprint's configuration to that existing service.
+
+###### `type`
+
+**Required.** The type of service. One of the following:
+
+You can't modify this value after creation.
+
+You define Render Postgres databases separately, in the [`databases`](#database-fields) list.
+
+###### `runtime`
+
+**Required** unless [`type`](#type) is `keyvalue` or `redis`. The service's runtime.
+
+Supported values include:
+
+**Native language runtimes**
+
+**Special-case runtimes**
+
+You can [change a service's runtime](https://render.com/docs/native-runtimes#changing-a-services-runtime) after creation (except for static sites).
+
+Workflow services currently only support `node` and `python`.
+
+This field replaces the deprecated `env` field.
+
+###### `plan`
+
+The service's compute plan, such as `free` or `1c-2g`. Sets the service's available compute resources.
+
+### **Show service compute plans**
+
+###### `previews`
+
+An object for configuring this service's [pull request previews](https://render.com/docs/service-previews) and [preview environments](https://render.com/docs/preview-environments).
+
+Not supported for workflows.
+
+**Supported subfields**
+
+The preview generation mode to use for this service's [pull request previews](https://render.com/docs/service-previews).
+
+Supported values include:
+
+For details on each, see [Manual vs. automatic PR previews](https://render.com/docs/service-previews#manual-vs-automatic-pr-previews).
+
+If you omit this subfield, pull request previews are disabled for the service.
+
+Setting the deprecated field `pullRequestPreviewsEnabled: true` is equivalent to setting this subfield to `automatic`.
+
+This subfield does not affect configuration for [preview environments](https://render.com/docs/preview-environments).
+
+The number of instances to use for this service in [preview environments](https://render.com/docs/preview-environments).
+
+If you omit this subfield, preview instances use the same number of instances as the base service. If the base service uses autoscaling, preview instances use the minimum number of instances for the base service.
+
+The compute plan to use for this service in [preview environments](https://render.com/docs/preview-environments). Sets the preview instance's available compute resources.
+
+If you omit this subfield, preview instances use the same compute plan as the base service.
+
+###### `ipAllowList`
+
+**Web services and static sites only. Requires a Scale or Enterprise [plan](https://render.com/pricing).** A list of the IP address ranges allowed to connect to your service over the public internet.
+
+**If you omit this field:**
+
+For details, see [Inbound IP rules](#inbound-ip-rules).
+
+###### `buildCommand`
+
+**Required** for non-Docker-based services. The command that Render runs to [build your service](https://render.com/docs/deploys#build-command).
+
+Basic examples include:
+
+###### `startCommand`
+
+The command that Render runs to [start your service](https://render.com/docs/deploys#start-command).
+
+Basic examples include:
+
+**Required** for most services.
+
+**Unsupported** for static sites (which instead set [`staticPublishPath`](#staticpublishpath)).
+
+###### `schedule`
+
+**Required** for cron jobs, omit otherwise. The schedule for running the cron job, as a [cron expression](https://render.com/docs/cronjobs#setup).
+
+###### `preDeployCommand`
+
+Available for paid web services, private services, and background workers. If specified, this command runs *after* the service’s [`buildCommand`](#buildcommand) but *before* its [`startCommand`](#startcommand). Recommended for running database migrations and other pre-deploy tasks.
+
+Learn more about the [pre-deploy command](https://render.com/docs/deploys#pre-deploy-command).
+
+###### `region`
+
+The region to deploy the service to. One of the following:
+
+You can't modify this value after creation.
+
+**Required** for workflows.
+
+**Unsupported** for static sites (which are hosted on a global CDN).
+
+If omitted for other service types, the default value is `oregon`.
+
+###### `repo`
+
+For Git-based services, the URL of the Git provider repo to use. Your Git provider account must have access to the repo.
+
+If omitted, Render uses the repo that contains the Blueprint file.
+
+For services that pull a prebuilt Docker image, set [`image`](#image) instead of this field.
+
+###### `branch`
+
+For Git-based services, the branch of the linked [`repo`](#repo) to use.
+
+**If you omit this field:**
+
+**If you're using [preview environments](https://render.com/docs/preview-environments), you probably *don't* want to set this field.** If you *do* set it, Render uses the specified branch in all preview environments, *instead of* your pull request's associated branch. This prevents you from testing code changes in the preview environment.
+
+###### `autoDeployTrigger`
+
+Sets the [automatic deploy](https://render.com/docs/deploys#configuring-auto-deploys) behavior for a Git-based service.
+
+One of the following:
+
+This field replaces the deprecated `autoDeploy` field. If you include both, `autoDeployTrigger` takes precedence.
+
+This field has no effect for services that [deploy a prebuilt Docker image](https://render.com/docs/deploying-an-image).
+
+**If you omit this field:**
+
+###### `domains`
+
+Web services and static sites only. A list of [custom domains](https://render.com/docs/custom-domains) for the service. Internet-accessible services are always reachable at their `onrender.com` subdomain.
+
+For each root domain in the list, Render automatically adds a `www.` subdomain that redirects to the root domain.
+
+For each `www.` subdomain in the list, Render automatically adds the corresponding root domain and redirects it to the `www.` subdomain.
+
+###### `renderSubdomainPolicy`
+
+Web services and static sites only. Controls whether the service is reachable at its `onrender.com` subdomain.
+
+One of the following:
+
+Disabling a service's `onrender.com` subdomain requires the service to have at least one custom domain. [Learn more](https://render.com/docs/custom-domains#disabling-your-onrendercom-subdomain).
+
+**If you omit this field:**
+
+###### `healthCheckPath`
+
+Web services only. The path of the service's [health check endpoint](https://render.com/docs/health-checks).
+
+This value always starts with a `/` character.
+
+###### `maxShutdownDelaySeconds`
+
+Web services, private services, and background workers only. The maximum amount of time (in seconds) that Render waits for your application process to exit gracefully after sending it a `SIGTERM` signal. For details, see [Zero-downtime deploys](https://render.com/docs/deploys#zero-downtime-deploys).
+
+After this delay, Render terminates the process with a `SIGKILL` signal if it's still running.
+
+Render most commonly shuts down instances as part of redeploying your service or scaling it down. Set this field to give instances more time to finish any existing work before termination.
+
+This value must be an integer between `1` and `300`, inclusive.
+
+If omitted, the default value is `30`.
+
+###### `maintenanceMode`
+
+Web services only. Requires a [**paid compute plan**](https://render.com/pricing#compute). Use this field to enable [maintenance mode](https://render.com/docs/maintenance-mode) for a service and temporarily disable public traffic.
+
+Set `enabled` to `true` to enable maintenance mode or `false` to disable it. Optionally, set `uri` to an absolute URL for a custom maintenance page. The URL must *not* point to the same service. If you omit `uri`, Render displays its [default maintenance page](https://maintenance-mode-example.onrender.com/).
+
+###### `initialDeployHook`
+
+Web services, private services, and background workers only. Render runs this command after a service's *first* successful deploy. Useful for one-time initialization tasks such as seeding a database or downloading files to a persistent disk.
+
+This command runs only once per service instance (including in [preview environments](https://render.com/docs/preview-environments#preview-environment-initialization)). For commands that should run before *every* deploy, use [`preDeployCommand`](#predeploycommand) instead.
+
+`afterFirstDeployCommand` is a deprecated alias for this field.
+
+| CPU | RAM | Plan ID |
+|---|---|---|
+| 0.1 CPU | 512 MB | `free` |
+| 0.5 CPU | 512 MB | `0.5c-512mb` |
+| 1 CPU | 2 GB | `1c-2g` |
+| 2 CPU | 4 GB | `2c-4g` |
+| 2 CPU | 8 GB | `2c-8g` |
+| 2 CPU | 16 GB | `2c-16g` |
+| 4 CPU | 8 GB | `4c-8g` |
+| 4 CPU | 16 GB | `4c-16g` |
+| 4 CPU | 32 GB | `4c-32g` |
+| 8 CPU | 16 GB | `8c-16g` |
+| 8 CPU | 32 GB | `8c-32g` |
+| 8 CPU | 64 GB | `8c-64g` |
+| 12 CPU | 24 GB | `12c-24g` |
+| 12 CPU | 48 GB | `12c-48g` |
+| 12 CPU | 96 GB | `12c-96g` |
+
+| CPU | RAM | Plan ID |
+|---|---|---|
+| 0.5 CPU | 512 MB | `0.5c-512mb` |
+| 1 CPU | 2 GB | `1c-2g` |
+| 2 CPU | 4 GB | `2c-4g` |
+| 2 CPU | 8 GB | `2c-8g` |
+| 2 CPU | 16 GB | `2c-16g` |
+| 4 CPU | 8 GB | `4c-8g` |
+| 4 CPU | 16 GB | `4c-16g` |
+| 4 CPU | 32 GB | `4c-32g` |
+| 8 CPU | 16 GB | `8c-16g` |
+| 8 CPU | 32 GB | `8c-32g` |
+| 8 CPU | 64 GB | `8c-64g` |
+| 12 CPU | 24 GB | `12c-24g` |
+| 12 CPU | 48 GB | `12c-48g` |
+| 12 CPU | 96 GB | `12c-96g` |
+
+| CPU | RAM | Plan ID |
+|---|---|---|
+| 0.5 CPU | 512 MB | `0.5c-512mb` |
+| 1 CPU | 2 GB | `1c-2g` |
+| 2 CPU | 4 GB | `2c-4g` |
+| 2 CPU | 8 GB | `2c-8g` |
+| 2 CPU | 16 GB | `2c-16g` |
+| 4 CPU | 8 GB | `4c-8g` |
+| 4 CPU | 16 GB | `4c-16g` |
+| 4 CPU | 32 GB | `4c-32g` |
+| 8 CPU | 16 GB | `8c-16g` |
+| 8 CPU | 32 GB | `8c-32g` |
+| 8 CPU | 64 GB | `8c-64g` |
+
+| RAM | Plan ID | Connection Limit |
+|---|---|---|
+| 25 MB | `free` | 50 connections |
+| 256 MB | `256mb` | 250 connections |
+| 1 GB | `1g` | 1,000 connections |
+| 3 GB | `3g` | 3,000 connections |
+| 5 GB | `5g` | 5,000 connections |
+| 10 GB | `10g` | 10,000 connections |
+| 20 GB | `20g` | 20,000 connections |
+| 40 GB | `40g` | 40,000 connections |
+| 50 GB | `50g` | 50,000 connections |
+
+**If you omit this field:**
+
+- Render uses `0.5c-512mb` for a new web service, private service, background worker, or cron job.
+- Render uses `256mb` for a new Key Value instance.
+- Render retains the current compute plan for an existing service.
+
+**Not supported for:**
+
+- Static sites (which don't have a compute plan)
+- Workflows (which instead set per-task compute plans [in code](https://render.com/docs/workflows-defining#compute-plan))
+
+### Docker
+
+The following fields are specific to [Docker-based services](https://render.com/docs/docker). This includes both services that build an image with a `Dockerfile` ([`runtime: docker`](#runtime)) and services that pull a prebuilt image from a registry ([`runtime: image`](#runtime)).
+
+Workflow services do not currently support these Docker-specific fields.
+
+#### Building from a `Dockerfile`
+
+FieldDescription
+
+###### `dockerCommand`
+
+The command to run when starting the Docker-based service.
+
+If omitted, Render uses the `CMD` defined in the `Dockerfile`.
+
+Not supported for workflows.
+
+###### `dockerfilePath`
+
+The path to the service's `Dockerfile`, relative to the service's [`rootDir`](#rootdir). Typically used for services in a [monorepo](https://render.com/docs/monorepo-support).
+
+If omitted, Render uses `./Dockerfile`.
+
+Not supported for workflows.
+
+###### `dockerContext`
+
+The path to the service's Docker build context, relative to the service's [`rootDir`](#rootdir). Typically used for services in a [monorepo](https://render.com/docs/monorepo-support).
+
+If omitted, Render uses `rootDir`.
+
+Not supported for workflows.
+
+###### `registryCredential`
+
+If your `Dockerfile` references any private images, you must specify a valid credential that can access those images.
+
+This field uses the following format:
+
+Add registry credentials in the [Render Dashboard](https://dashboard.render.com) under **Container Registry Credentials** on your **Workspace Settings** page, or via the [Render API](https://api-docs.render.com/reference/create-registry-credential).
+
+Not supported for workflows.
+
+#### Pulling a prebuilt image
+
+FieldDescription
+
+###### `image`
+
+Details for the Docker image to pull from a registry.
+
+This field uses the following format:
+
+Provide `creds` only if you're pulling a private image. Add registry credentials in the [Render Dashboard](https://dashboard.render.com) under **Container Registry Credentials** on your **Workspace Settings** page, or via the [Render API](https://api-docs.render.com/reference/create-registry-credential).
+
+Not supported for workflows.
+
+For more information, see [Deploy a Prebuilt Docker Image](https://render.com/docs/deploying-an-image).
+
+### Scaling
+
+These fields apply [scaling](https://render.com/docs/scaling) settings for the following service types:
+
+- Web services
+- Private services
+- Background workers
+
+Other service types do not support these fields.
+
+**Note the following about [scaling](https://render.com/docs/scaling):**
+
+- You can't scale a service with an attached persistent disk.
+- Autoscaling requires a [**Pro** workspace](https://render.com/docs/platform-features-by-plan) or higher.
+  
+  - Manual scaling is available for all workspaces.
+- If you add an existing service to a Blueprint, that service retains any existing autoscaling settings unless you add the [`scaling`](#scaling) field in your Blueprint.
+- Autoscaling is disabled in [preview environments](https://render.com/docs/preview-environments).
+  
+  - Instead, autoscaled services run a fixed number of instances equal to their [`minInstances`](#scaling-1) (unless you override by setting [`previews.numInstances`](https://render.com/docs/preview-environments#override-number-of-preview-instances)).
+- Instead, autoscaled services run a fixed number of instances equal to their
+
+FieldDescription
+
+###### `numInstances`
+
+For a [manually scaled](https://render.com/docs/scaling#manual-scaling) service, the number of instances to scale the service to.
+
+**If you omit this field:**
+
+**This value has no effect for services with autoscaling enabled.** Configure autoscaling behavior with the [`scaling`](#scaling-1) field.
+
+###### `scaling`
+
+For an [autoscaled](https://render.com/docs/scaling#autoscaling) service, configuration details for the service's autoscaling behavior.
+
+Example:
+
+### Build
+
+FieldDescription
+
+###### `buildFilter`
+
+File paths in the service's repo to include or ignore when determining whether to trigger an automatic build. Especially useful for [monorepos](https://render.com/docs/monorepo-support#setting-build-filters).
+
+Build filter paths use [glob syntax](https://render.com/docs/monorepo-support#filter-syntax). They are always relative to the repo's root directory.
+
+When synced, this value *fully replaces* an existing service's build filter settings. If you *omit* this field for a service with existing build filter settings, Render *replaces* those settings with empty lists.
+
+###### `rootDir`
+
+The service's root directory within its repo. Changes to files *outside* the root directory do not trigger a build for the service. Set this when working in a [monorepo](https://render.com/docs/monorepo-support#setting-a-root-directory).
+
+If omitted, Render uses the repo's root directory.
+
+### Disks
+
+Attach a [persistent disk](https://render.com/docs/disks) to a compatible service with the `disk` field:
+
+You can modify the `name` and `mountPath` of an existing disk. You can *increase* the `sizeGB` of an existing disk, but you can't reduce it.
+
+The `name` field can be any string value, including `disk`. This value is not currently displayed in the Render Dashboard.
+
+### Static sites
+
+The following fields are specific to static sites:
+
+FieldDescription
+
+###### `staticPublishPath`
+
+**Required.** The path to the directory that contains the static files to publish, relative to the service's [`rootDir`](#rootdir). Common examples include `./build` and `./dist`.
+
+###### `headers`
+
+Configuration details for a static site's [HTTP response headers](https://render.com/docs/static-site-headers).
+
+Example:
+
+You can modify existing header rules and add new ones. Render *preserves* any existing header rules that are not included in the Blueprint file.
+
+###### `routes`
+
+Configuration details for a static site's [redirect and rewrite routes](https://render.com/docs/redirects-rewrites).
+
+Example:
+
+You can modify existing routing rules and add new ones. Render *preserves* any existing routing rules that are not included in the Blueprint file.
+
+### Render Key Value
+
+You define Render Key Value instances in the `services` field of `render.yaml` alongside your other non-Postgres services. A Key Value instance has the `typekeyvalue` (or its deprecated alias `redis`).
+
+#### Example definitions
+
+### **Show example Key Value definitions**
+
+#### Key-Value-specific fields
+
+FieldDescription
+
+###### `ipAllowList`
+
+**Required.** A list of the IP address ranges allowed to connect to your Key Value instance over the public internet.
+
+For details, see [Inbound IP rules](#inbound-ip-rules).
+
+###### `maxmemoryPolicy`
+
+The Key Value instance's eviction policy for when it reaches its maximum memory limit. One of the following:
+
+For details on these policies, see the [Render Key Value documentation](https://render.com/docs/key-value#maxmemory-policy).
+
+###### `persistenceMode`
+
+The Key Value instance's data persistence behavior. One of the following:
+
+**If you omit this field:**
+
+For details on persistence modes, see the [Render Key Value documentation](https://render.com/docs/key-value#data-persistence).
+
+### Environment variables
+
+See [Setting environment variables](#setting-environment-variables).
+
+## Database fields
+
+Each entry in a Blueprint file's `databases` list is an object that represents a Render Postgres instance.
+
+See below for supported fields.
+
+### Example definitions
+
+### **Show example database definitions**
+
+### Essential fields
+
+FieldDescription
+
+###### `name`
+
+**Required.** The Postgres instance's name. Provide a unique name for each resource in your Blueprint file.
+
+If you add the name of an *existing* instance to your Blueprint file, Render attempts to apply the Blueprint's configuration to that existing instance.
+
+You can't modify this value after creation.
+
+###### `plan`
+
+The database's compute plan, such as `0.5c-1g` or `2c-8g`. Sets the database's available compute resources.
+
+### **Show Render Postgres compute plans**
+
+###### `previewPlan`
+
+The compute plan to use for this database in [preview environments](https://render.com/docs/preview-environments). Sets the preview database's available compute resources.
+
+[See all Render Postgres compute plans](https://render.com/docs/compute-plans?tab=postgres#all-plans).
+
+If you omit this field, preview instances use the same compute plan as the primary database (specified by [`plan`](#plan-1)).
+
+###### `diskSizeGB`
+
+The database's disk size, in GB. Not valid for [legacy instance types](https://render.com/docs/postgresql-legacy-instance-types), which have a fixed disk size.
+
+This value must be either `1` or a multiple of `5`.
+
+You can increase disk size, but you can't *decrease* it.
+
+**If you omit this field:**
+
+###### `previewDiskSizeGB`
+
+The disk size to use for this database in [preview environments](https://render.com/docs/preview-environments).
+
+If you omit this field, preview instances use the same disk size as the primary database (specified by [`diskSizeGB`](#disksizegb)).
+
+###### `storageAutoscalingEnabled`
+
+If `true`, enables [storage autoscaling](https://render.com/docs/postgresql-creating-connecting#storage-autoscaling) for the database. If `false`, disables storage autoscaling.
+
+Not valid for [legacy instance types](https://render.com/docs/postgresql-legacy-instance-types), which have a fixed disk size.
+
+**If you omit this field:**
+
+###### `region`
+
+The region to deploy the instance to. One of the following:
+
+You can't modify this value after creation.
+
+If omitted, the default value is `oregon`.
+
+###### `ipAllowList`
+
+A list of the IP address ranges allowed to connect to your database over the public internet.
+
+**If you omit this field:**
+
+For details, see [Inbound IP rules](#inbound-ip-rules).
+
+###### `connectionPool`
+
+The type of connection pool to operate in front of the database, if any. One of the following:
+
+**If you omit this field:**
+
+For details, see [Connection Pooling for Render Postgres](https://render.com/docs/postgresql-connection-pooling).
+
+| CPU | RAM | Plan ID |
+|---|---|---|
+| **Max 100 connections:** |  |  |
+| 0.1 CPU | 256 MB | `free` |
+| 0.1 CPU | 256 MB | `0.1c-256mb` |
+| 0.5 CPU | 1 GB | `0.5c-1g` |
+| 1 CPU | 2 GB | `1c-2g` |
+| 1 CPU | 4 GB | `1c-4g` |
+| 2 CPU | 4 GB | `2c-4g` |
+| **Max 200 connections:** |  |  |
+| 2 CPU | 8 GB | `2c-8g` |
+| **Max 400 connections:** |  |  |
+| 2 CPU | 16 GB | `2c-16g` |
+| 4 CPU | 16 GB | `4c-16g` |
+| **Max 500 connections:** |  |  |
+| 4 CPU | 32 GB | `4c-32g` |
+| 8 CPU | 32 GB | `8c-32g` |
+| 8 CPU | 64 GB | `8c-64g` |
+| 16 CPU | 64 GB | `16c-64g` |
+| 16 CPU | 128 GB | `16c-128g` |
+| 32 CPU | 128 GB | `32c-128g` |
+| 32 CPU | 256 GB | `32c-256g` |
+| 48 CPU | 192 GB | `48c-192g` |
+| 48 CPU | 384 GB | `48c-384g` |
+| 64 CPU | 256 GB | `64c-256g` |
+| 64 CPU | 512 GB | `64c-512g` |
+| 96 CPU | 384 GB | `96c-384g` |
+| 96 CPU | 768 GB | `96c-768g` |
+| 128 CPU | 512 GB | `128c-512g` |
+| 128 CPU | 1024 GB | `128c-1024g` |
+
+If your database uses a [legacy instance type](https://render.com/docs/postgresql-legacy-instance-types), you cannot move it back if you move it to a current compute plan.
+
+**If you omit this field:**
+
+- Render uses `0.1c-256mb` for a new database.
+- Render retains the current compute plan for an existing database.
+
+### PostgreSQL settings
+
+FieldDescription
+
+###### `postgresMajorVersion`
+
+The major version number of PostgreSQL to use, as a string (e.g., `"17"`).
+
+If omitted, Render uses the default version (currently 18).
+
+You can't modify this value after creation.
+
+###### `databaseName`
+
+The name of your database in the PostgreSQL instance. This is different from the [`name`](#name-2) of the Render Postgres instance itself.
+
+If omitted, Render automatically generates a name for the database based on [`name`](#name-2).
+
+You can't modify this value after creation.
+
+###### `user`
+
+The name of the PostgreSQL user to create for your instance.
+
+If omitted, Render automatically generates a name for the database based on [`name`](#name-2).
+
+You can't modify this value after creation.
+
+### Database replicas
+
+You can add two types of replica to a Render Postgres instance:
+
+- [Read replicas](#readreplicas) for increased query throughput
+- A [high availability standby](#highavailability) for rapid recovery from primary instance failures
+
+FieldDescription
+
+###### `readReplicas`
+
+Add one or more read replicas to a Render Postgres instance with the following syntax:
+
+Note the following:
+
+For more information, see [Read Replicas for Render Postgres](https://render.com/docs/postgresql-read-replicas).
+
+###### `highAvailability`
+
+Add a high availability **standby** to a Render Postgres instance with the following syntax:
+
+**For your database to support high availability, it *must*:**
+
+For more information, see [High Availability for Render Postgres](https://render.com/docs/postgresql-high-availability).
+
+## Inbound IP rules
+
+Configure which IP addresses can access your Render resources over the public internet using the `ipAllowList` field:
+
+Different resources have different requirements for setting `ipAllowList`:
+
+| Service type | Workspace plan | Required |
+|---|---|---|
+| Render Postgres | Any | Optional (defaults to allow all) |
+| Render Key Value | Any | **Required** |
+| Web services and static sites | **Scale** or **Enterprise** [plan](https://render.com/pricing) | Optional (defaults to allow all) |
+
+If you omit the `ipAllowList` field from a web service, static site, or Render Postgres instance, the resource allows connections from any IP. The `ipAllowList` field is **required** for Render Key Value instances.
+
+Each `ipAllowList` entry supports the following fields:
+
+FieldDescription
+
+###### `source`
+
+**Required.** The IP address or range in [CIDR notation](https://en.wikipedia.org/wiki/Classless_Inter-Domain_Routing#CIDR_blocks), such as `203.0.113.4/30`.
+
+###### `description`
+
+A label for this IP address or range (e.g., `office`, `home`, `VPN`).
+
+To block *all* external connections, set `ipAllowList` to an empty list:
+
+To *allow* all external connections, provide the following CIDR block:
+
+For more details, see [Inbound IP Rules](https://render.com/docs/inbound-ip-rules).
+
+## Projects and environments
+
+Learn more about [projects and environments](https://render.com/docs/projects).
+
+### **Show an example project definition**
+
+### Project fields
+
+FieldDescription
+
+###### `name`
+
+**Required.** The project's name.
+
+###### `environments`
+
+**Required.** A list of the project's [environments](#environment-fields). Each project must have at least one environment.
+
+### Environment fields
+
+FieldDescription
+
+###### `name`
+
+**Required.** The environment's name.
+
+###### `services`
+
+A list of the [services](#services) that belong to the environment.
+
+Matches the format of the root-level [`services`](#services) field.
+
+**Do not define the same service in more than one location.**
+
+###### `databases`
+
+A list of the Render Postgres databases that belong to the environment.
+
+Matches the format of the root-level [`databases`](#databases) field.
+
+**Do not define the same database in more than one location.**
+
+###### `envVarGroups`
+
+A list of the environment groups that belong to the environment.
+
+Matches the format of the root-level [`envVarGroups`](#environment-groups) field.
+
+**Do not define the same environment group in more than one location.**
+
+###### `networking.isolation`
+
+Controls [private network isolation](https://render.com/docs/projects#blocking-cross-environment-traffic) for the environment.
+
+Supported values include:
+
+If omitted, the default value is `disabled`.
+
+###### `permissions.protection`
+
+Controls whether the environment is [protected](https://render.com/docs/projects#protected-environments), which prevents destructive actions by non-admin workspace members.
+
+Supported values include:
+
+If omitted, the default value is `disabled`.
+
+## Setting environment variables
+
+Set names and values for a service's environment variables in the `envVars` field:
+
+A Blueprint can create new environment variables or modify the values of existing ones. Render *preserves* existing environment variables, even if you omit them from the Blueprint file.
+
+### Referencing service properties
+
+Environment variables can dynamically reference properties from services in your workspace (including the current service).
+
+These environment variables update to match the current value of the referenced property on each Blueprint sync. They do *not* update immediately whenever that property changes.
+
+- **To reference a value from *most* service types,** use the `fromService` field.
+- **To reference from Render Postgres,** use `fromDatabase`.
+
+See example definitions below. All fields shown in each example are required.
+
+You *can* reference a service that is not defined in your Blueprint file, but that service *must* exist in your workspace. Otherwise, your Blueprint fails to sync.
+
+You can also make a [service reference itself](#self-referencing-environment-variables) to expose a default environment variable (such as `RENDER_EXTERNAL_HOSTNAME`) under another key.
+
+#### Self-referencing environment variables
+
+To self-reference, provide the service's own `name`:
+
+Self-referencing can be useful for exposing one of Render's built-in environment variables at an additional key that your framework expects. The example above duplicates `RENDER_EXTERNAL_HOSTNAME` as `APP_HOST`.
+
+A service can self-reference most [default environment variables](https://render.com/docs/environment-variables), depending on its service type and deploy method, except for the following:
+
+- `RENDER_CPU_COUNT`
+- `RENDER_GIT_COMMIT`
+- `RENDER_INSTANCE_ID`
+- `RENDER_WEB_CONCURRENCY`
+- `WEB_CONCURRENCY`
+
+#### Supported properties
+
+In addition to referencing other environment variables, you can reference the following properties of your services. As indicated, most properties are only available for specific service types.
+
+PropertyDescription
+
+###### `host`
+
+Web services and private services only. The service's hostname on the private network.
+
+###### `port`
+
+Web services and private services only. The port of the service's HTTP server.
+
+###### `hostport`
+
+Web services and private services only. The service's [host](#host) and [port](#port), separated by a colon. Use this value to connect to the service over the private network.
+
+Example: `my-service:10000`
+
+###### `slug`
+
+Workflow services only. The workflow's slug, such as `my-workflow`.
+
+Each of your workflow's defined tasks has a slug that starts with this value. For example, if the workflow's slug is `my-workflow`, task slugs might include `my-workflow/run-agent` and `my-workflow/extract-data`.
+
+You provide a task's slug when [triggering runs](https://render.com/docs/workflows-running).
+
+###### `connectionString`
+
+Render Postgres and Key Value only. The URL for connecting to the datastore over the private network.
+
+###### `connectionPoolString`
+
+Render Postgres only. The URL for connecting to the database through its managed [connection pool](https://render.com/docs/postgresql-connection-pooling) (if enabled).
+
+Has the format `postgresql://user:password@host:port/database`
+
+###### `user`
+
+Render Postgres only. The name of the user for your PostgreSQL database.
+
+Included as a component of [`connectionString`](#connectionstring).
+
+###### `password`
+
+Render Postgres only. The password for your PostgreSQL database.
+
+Included as a component of [`connectionString`](#connectionstring).
+
+###### `database`
+
+Render Postgres only. The name of your database within the PostgreSQL instance (*not* the `name` of the PostgreSQL instance itself).
+
+Included as a component of [`connectionString`](#connectionstring).
+
+### Prompting for secret values
+
+Some environment variables contain secret credentials, such as an API key or access token. **Do not hardcode these values in your Blueprint file!**
+
+Instead, you can define these environment variables with `sync: false`, like so:
+
+During the initial Blueprint creation flow in the [Render Dashboard](https://dashboard.render.com), you're prompted to provide a value for each environment variable with `sync: false`:
+
+![render.yaml sync false](https://render.com/docs-assets/c8ca3be1bf2cdabdee82649d6fb50bed14bd9e4455a26277bc74160dfe08dc55/syncfalse.png)
+
+**Note the following limitations:**
+
+- Render prompts you for these values *only during the initial Blueprint creation*.
+  
+  - When you update an existing Blueprint, Render *ignores* any environment variables with `sync: false`.
+  - Add any new secret credentials to your existing services [manually](https://render.com/docs/configure-environment-variables#setting-environment-variables).
+- When you update an existing Blueprint, Render
+- Render does not include `sync: false` environment variables in [preview environments](https://render.com/docs/preview-environments).
+  
+  - As a workaround, you can *also* manually define the environment variable in an environment group that you apply to the service. For details, see [this page](https://render.com/docs/preview-environments#placeholder-environment-variables).
+- As a workaround, you can
+- You can't apply `sync: false` to environment variables defined in an [environment group](#environment-groups).
+  
+  - If you do this, Render ignores the environment variable.
+
+### Generating random secrets
+
+You can generate a random value for an environment variable by setting `generateValue: true`:
+
+If the environment variable doesn't already exist, Render adds it and sets its value to a randomized, base64-encoded, 256-bit value (looks like this: `B0jrphAPOY7pg92AN0c9MN4yecczLMdwnx4OkA1KFUk=`).
+
+### Environment groups
+
+You can define [environment groups](https://render.com/docs/configure-environment-variables#environment-groups) in the root-level `envVarGroups` field of your Blueprint file:
+
+Each environment group has a `name` and a list of zero or more `envVars`. Definitions in the `envVars` list can use some (*but not all*) of the same formats as [`envVars` for a service](#setting-environment-variables):
+
+- An environment group can't [reference values](#referencing-service-properties) from your services, or from other environment groups.
+- You can't define an environment variable with `sync: false` in an environment group.
+
+### Variable interpolation
+
+Render does not support variable interpolation in Blueprint files.
+
+To achieve a similar behavior, pair environment variables with a build or start script that performs the interpolation for you.
+
+### Preview environments
+
+Use the `previewValue` field to override environment variable values for web and private services in preview environments:
+
+To learn more, see [Preview environments](https://render.com/docs/preview-environments#environment-variables).
+

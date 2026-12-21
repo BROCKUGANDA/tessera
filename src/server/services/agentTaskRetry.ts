@@ -439,10 +439,20 @@ function noopHandle(): RetryConsumerHandle {
  * platform_admin bypass role, reset and released afterwards so no pooled borrower
  * inherits it.
  */
+let platformRoleWarned = false;
+
 async function runBypassRetryPass(opts: RetryConsumerOptions = {}): Promise<void> {
   const client = await pool.connect();
   try {
-    await client.query('SET ROLE platform_admin');
+    try {
+      await client.query('SET ROLE platform_admin');
+    } catch (roleErr) {
+      if (!platformRoleWarned) {
+        platformRoleWarned = true;
+        console.error('[retry-consumer] platform_admin role missing on this database; retry pass skipped until scripts/apply-rls.mjs (preDeployCommand) creates it. Run scripts/db-pre-deploy.mjs or apply-rls.mjs as database admin.');
+      }
+      return;
+    }
     const bypassDb = drizzle(client, { schema: s });
     await runRetryPass({
       ...opts,
