@@ -1,0 +1,3 @@
+# Data Deletion Procedure
+
+Full procedure in `retention_schedule.md`. Summary: Privacy Center request → `pending_deletion` + immediate session/consent revocation + write lock + audit + email; 30-day default grace with cancel endpoint; lifecycle worker purges expired accounts with last-admin safeguard and cascades sole-member orgs; org offboarding requires confirmation of organization name, locks writes, revokes API keys, pauses webhooks/invites, supports org export and cancel, then cascades deletion after grace. Already-disclosed introduction data cannot be recalled from other participants; backup/provider deletion propagation requires confirmation (CR-007/PG-03).

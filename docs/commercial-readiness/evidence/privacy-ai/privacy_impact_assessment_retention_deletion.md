@@ -1,0 +1,7 @@
+# Privacy Impact Assessment, Retention Schedule and Deletion Procedure (Draft — legal/DPO sign-off required)
+## PIA
+Processing purpose limited to relationship intelligence/mutual-consent introductions. Mitigations: visibility tiers, private notes, blocks/suppression, blind projection, version-locked approvals, separate contact sharing, human-only identity release, explainable matching/feedback, server-side AI with store=false status. Risks: inference/probing (adversarial tests pending), non-member contact imports (attestation gap PG-01), provider processing/transfer mapping, over-retention/backup propagation, bias/model evaluation. Legal basis/controller-processor mapping per Uganda PDPA/GDPR/UK/US pending counsel.
+## Retention schedule
+Operational data 90/365/730/3650 days by plan (min 30) cleaned by lifecycle (notifications, webhook events, terminal agent tasks, sessions, nonces); pending-deletion account/org grace default 30 days; audit ledger retained for hash-chain integrity unless org deletion; billing/support retained with org subject to finance/legal review; backups/provider retention unverified.
+## Deletion procedure
+Request from Privacy Center or admin org offboarding with exact-name confirmation → `pending_deletion`, revoke sessions/consents or API keys/webhooks/invites, write lock, audit/email, export/read + cancel available → lifecycle purge after grace; last active org admin blocks institutional deletion with security event; sole non-demo orgs cascade; already-disclosed introduction info cannot be recalled from another participant.

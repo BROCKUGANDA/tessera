@@ -1,30 +1,62 @@
-# CURRENT_STATE_AUDIT.md — Tessera commercial readiness baseline
+# Tessera — Current State Audit
 
-Date: 2026-12-21. Repo: D:/AI AZIMARA(AAA)/TESSERA @ b19b2ca (clean tree). Live: https://tessera.aiazimara.com.
-Method: repository inspection, prior AUDIT_*.md records (previous hardening passes, cited), live read-only probes,
-local test run (47/47 pass, `npm test`), `tsc --noEmit` clean, `npm run build` exit 0. No certification claimed.
+**Date:** 2026-12-21  
+**Repository:** `D:/AI AZIMARA(AAA)/TESSERA` (`BROCKUGANDA/tessera`)  
+**Live service:** https://tessera.aiazimara.com  
+**Scope:** Existing implementation, tests, deployment, commercial controls, security, privacy, AI governance, support, billing and external dependencies. Evidence in this audit was collected from repository inspection and local/live probes; no certification or independent assessment is claimed.
 
-## Implementation classification by functional area
+## 1. What was inspected
 
-| # | Area | Classification | Basis |
-|---|------|----------------|-------|
-| 1 | Public marketing/legal/contact intake | Fully implemented and verified (SPA routes; prior AUDIT_E2E browser sweep 19 public routes 0 errors; live GET /pricing,/trust,/security 200) |
-| 2 | Identity: WorkOS SSO email/password+Google | Implemented, partially tested (credential-gated journeys untested without provider keys per AUDIT_E2E; MFA challenge login verified in AUDIT_COMMERCIAL_READINESS §3) |
-| 3 | Firebase ID-token fallback JIT provisioning | Implemented; provider-controlled; JIT user creation on first valid token (middleware/auth.ts Path 2) — requires independent verification |
-| 4 | Session JWTs (HS256 SESSION_SECRET) | Implemented; refreshMe restore fixed per AUDIT_COMMERCIAL_READINESS §1 |
-| 5 | TOTP MFA + WebAuthn passkeys | Implemented server-side; passkey browser management UI missing (AUDIT_COMMERCIAL_READINESS §4.5); WEBAUTHN_RP_ID/ORIGIN default localhost, absent from .env.render (prod misconfiguration risk) |
-| 6 | Authorization/tenant isolation | Partially verified: tenantScope per-request client wrapper + RLS policies exist (AUDIT_RLS 200 smoke); tenantGate wiring coverage across all routes unverified in this pass |
-| 7 | Billing/Paystack | Implemented; live mode keys present; prior audits verified webhook signature/parse-before-signature, plan-switch restrictions, receipt email wiring; silent `.catch(()=>{})` swallow sites remain (billing.ts 113/143, enterprise.ts 1591, workosSso.ts 269, a2aGateway.ts 84, paystack.ts 346) |
-| 8 | Entitlements | Implemented backend enforcement (AUDIT_ENTITLEMENTS); usage_records increment writers missing (rows seed-static, best-effort guard) |
-| 9 | Consent/introductions 18-state | Implemented + prevention tests (AUDIT_EDGE 10 tests pass); background expiry sweep missing (lazy resolution only) |
-| 10 | Agents/AI | Partially verified: policyEngine gates on a2a_outbound, introductions approve, mcpLayer; full every-sensitive-tool coverage unverified |
-| 11 | A2A/MCP | Implemented (AUDIT_A2AOAUTH suite 47 tests incl. A2A OAuth); replay nonce, HMAC auth present; local test agent mount is a test seam |
-| 12 | Privacy/deletion | Request path implemented (pending_deletion grace, consent revoked immediately); deletion EXECUTION after grace missing (no sweeper/hard-delete code found) |
-| 13 | Compliance requests | Public flow emails wired; authenticated org_admin POST /api/v1/compliance/requests inserts row, sends NO emails (enterprise.ts ~860) |
-| 14 | Referral analytics | clicks incremented server-side; signups never incremented; link owner never notified (server.ts /api/public/referral/:code) |
-| 15 | Support | Case surfaces exist (org + platform pages); attachments/upload storage missing (no S3/GCS/bucket code); internal support console purpose-bound PAM unverified |
-| 16 | Monitoring/metrics | /api/v1/platform/metrics exists read-only counts (AUDIT_MONITORING); alerting absent (SENTRY_DSN empty, OTEL empty); no status page found |
-| 17 | Backups/DR | No backup policy/restore drill evidence in repo; render.yaml starter plan; production DB Cloud SQL per live /api/public/status — backup config unverifiable from repo |
-| 18 | CI/CD | ci.yml lint+test+build and npm audit with `|| true` (non-blocking vuln gate); deploy.yml self-hosted runner systemctl restart; no migration-check or rollback job |
-| 19 | Frontend onboarding/enterprise wizard | Partially implemented; enterprise onboarding 17-step checklist not found as UI workflow (spot-check pending) |
-| 20 | File/object storage | Missing (no upload endpoints/storage integration) — support attachments, logo uploads absent |
+- Express + TypeScript API (`server.ts`, `src/server/routes/*`, `src/server/services/*`) with **174 route registrations**.
+- PostgreSQL + Drizzle schema (`src/db/schema.ts`) with **80 defined tables**, per-request tenant-scoped client wrapper and optional RLS policies.
+- React 19/Vite SPA (`src/pages/*`, `src/components/*`) with public, `/app`, `/org` and `/platform` surfaces.
+- Domain logic and automated tests (`src/domain/*`, `src/server/services/*.test.ts`): **50 tests passing** after this pass.
+- Deployment (`render.yaml`, `.github/workflows/*.yml`), live `/api/health` and `/api/public/status` endpoints.
+- Existing audit records (`AUDIT_*.md`, `docs/*`) and provider configuration keys (values never copied into documentation).
+
+## 2. Implementation classification
+
+| Area | Classification | Evidence |
+|---|---|---|
+| Public marketing, legal and contact intake | Fully implemented and verified | Static SPA routes, `/api/public/contact`, `/api/public/compliance-request`, live server probes; public inquiry emails configured via Resend |
+| Authentication (WorkOS password/SSO/magic, Firebase fallback, sandbox) | Implemented but incompletely tested for all provider permutations | Code paths, live health, local sandbox session, existing MFA/passkey tests; production WorkOS live login not re-exercised in this pass |
+| Sessions, password reset, MFA, passkeys | Implemented and tested | Signed JWT, MFA challenge and TOTP replay tests, passkey endpoints, account status gating added |
+| Authorization and tenant isolation | Implemented with important residual dependency | Server-side actor/org resolution, role gates, tenant per-request client, membership checks; production runtime database role still needs least-privilege verification |
+| PostgreSQL schema and relationships | Implemented | 80 tables, FKs, unique constraints, indexes; RLS deployment script now tracked in repository |
+| RLS policies | Partially implemented | Script applies tenant policies to 50 tables with `organization_id`; child tables without `organization_id` remain protected only by application-level filters; production application role must be confirmed non-superuser |
+| Privacy export, consent revocation, blocks, deletion request/cancel | Implemented; purge verified locally | Privacy Center + API, export expanded, deletion grace + cancellation + write lock + lifecycle purge tested locally |
+| Organization offboarding | Implemented; purge path verified locally | `POST /api/v1/org/deletion/request`, `/cancel`, `GET /org/export`, `packages/lifecycle` purge |
+| Agent runtime and governance | Implemented; requires live evaluation evidence | Agent permissions, autonomy clamp, tool policies, task retries/dead letter, A2A/MCP controls and domain tests |
+| A2A and MCP interoperability | Implemented; adversarial testing incomplete | Signed requests, nonce replay table, SSRF/DNS guard, OAuth token cache tests; no independently operated adversarial agent test |
+| Discovery and explainable matching | Implemented | Deterministic match engine, constraints/exclusions, explanation records, feedback loop, matching tests |
+| Mutual-consent introduction protocol | Fully implemented in code and tested at domain + API smoke level | 18-state machine, version-locked approvals, independent approvals, connector gate, transactional reveal, contact-sharing separation, decline/withdraw non-leak tests, sandbox API flows |
+| Connected integrations | Partially implemented / provider-dependent | Local adapters, OAuth configuration/readiness, import/export, webhook signing; live customer CRM/OAuth synchronization requires provider credentials and per-customer validation |
+| Billing and subscriptions | Implemented and locally verified with signed webhook simulation; live money not tested | Paystack checkout, recurring plan creation, signed webhook verification, idempotent settlement, subscription lifecycle, renewals, payment failure, cancel/resume, invoices; sandbox checkout and signed local webhook integration passed |
+| Support | Implemented with SLA calculation and category/priority intake | `/org/support` list/create, platform case updates, SLA targets, audit events, confirmation/ops email; no attachment storage or full threaded case comments |
+| Observability | Partially implemented | `/api/health`, `/api/public/status`, protected Prometheus metrics, audit/security events, structured logs; no external APM/Sentry wiring or alert routing verified in production |
+| CI/CD | Implemented with hardened checks | GitHub Actions lint/test/build, secret scan, `npm audit --audit-level=high`, SBOM generation; Render deployment exists for production |
+| Monitoring and incident operations | Partially implemented | Runbooks/status endpoint/event tables exist; external incident paging, status page history and on-call escalation are documented dependencies, not fully operational |
+| Backups / DR | Blocked by external verification | Managed database backup settings and restore drill are not evidenced in this repository; RPO/RTO and restore test remain launch dependency |
+| Legal/commercial documents | Draft templates prepared | `docs/commercial-readiness/legal/*` are templates requiring qualified review; no legal approval claimed |
+| Penetration test | Not assessed / missing | No independent pen-test report exists; required before enterprise GA |
+| SOC 2 / ISO 27001 | Not certified | Readiness matrices only; independent examination/certification not started or claimed |
+
+## 3. Live verification performed in this pass
+
+- `npm run security:scan`: **PASS** after narrow public Firebase web config allowlist.
+- `npm run lint`: **PASS** (`tsc --noEmit`).
+- `npm test`: **50/50 PASS**.
+- `npm run build`: **PASS**.
+- `npm run db:apply-rls` against local staging: **PASS** (`50` tenant tables, `5` public tables, no data change).
+- Local lifecycle purge test: temporary `pending_deletion` user older than grace period created and purged; organization cascade cleanup verified.
+- Local signed Paystack webhook test (controlled local secret):
+  - sandbox checkout initialize `201`;
+  - `charge.success` `200`, duplicate replay `200 {duplicate:true}`;
+  - `subscription.create` linked `SUB_local_test|tok_local`;
+  - renewal `charge.success` accepted; wrong-amount renewal rejected;
+  - billing overview showed `active` Professional, 4 transactions/invoices.
+- Live probes before this code deployment: `/api/health` `200` with database connected and AI configured; `/api/public/status` reported Paystack live configured.
+
+## 4. Honest conclusion
+
+Tessera is a substantial modular application with real consent, matching, agent-policy and billing surfaces. It is **not yet enterprise general availability ready**. The repository now contains stronger production seams for recurring billing, privacy deletion/offboarding, retention and lifecycle operations, support SLA handling, RLS deployment and supply-chain checks. Independent security testing, production IAM/RLS verification, restore testing, legal review, live provider/credential verification and real-customer pilot evidence remain external gates.

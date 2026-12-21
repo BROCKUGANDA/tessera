@@ -1,0 +1,3 @@
+# DRAFT Security Incident Response Policy
+
+AI Azimara maintains a documented incident response lifecycle: detection (health/status/metrics/alerts/reports), triage and severity classification (SEV1–SEV3), containment (session/key revocation, tenant suspension, feature disable), investigation preserving audit/security evidence, affected-customer and regulatory/data-subject notification as required by law and counsel, service restoration/rollback, and post-incident review/remediation tracking. Incident details are shared only with affected parties and need-to-know personnel; other tenants' data is never disclosed.

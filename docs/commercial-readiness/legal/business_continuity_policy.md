@@ -1,0 +1,3 @@
+# DRAFT Business Continuity Policy
+
+Current deployment is single-region (Render Frankfurt) with managed PostgreSQL and graceful shutdown/fail-closed optional providers. Continuity relies on provider availability, infrastructure-as-config repository, and documented rollback/restore runbooks. Proposed recovery targets: RPO ≤24h (or PITR if available), RTO ≤4h; neither is verified. Restore drill, offsite/cross-region backup, alerting/on-call and tested rollback are required before contractual commitments. Owners must maintain provider contacts, secret recovery procedure and communication templates.

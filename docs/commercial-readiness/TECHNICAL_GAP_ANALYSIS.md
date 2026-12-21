@@ -1,18 +1,34 @@
-# TECHNICAL_GAP_ANALYSIS.md
-Basis: CURRENT_STATE_AUDIT.md classifications @ b19b2ca; prior AUDIT_*.md hardening passes already applied.
+# Tessera — Technical Gap Analysis
 
-Open technical gaps (non-security) prioritized for Phase 2:
-1. Deletion execution engine (P0) — see RISK-P0-01.
-2. Background expiry sweep for proposals/approvals (P1-03).
-3. tenantGate wiring coverage (P1-04).
-4. MFA/passkey challenge stores -> shared store (P1-02).
-5. Passkey browser UI + prod RP/origin env (P1-06).
-6. Referral signups attribution (P1-05).
-7. Compliance request workflow emails (P0-02).
-8. Silent `.catch(()=>{})` remediation (P1-01).
-9. API lifecycle policy: versioning exists (/api/v1) but deprecation/backward-compat policy doc missing; error structures centralized JSON error handler exists (AUDIT_COMMERCIAL_READINESS §2) — normalize remaining handlers with bare catch->500 (grep `catch {` patterns).
-10. Migration safety: drizzle push drops RLS policies (AUDIT_COMMERCIAL_READINESS §4.2) — apply-rls seam + CI migration check missing (scripts absent after revert; note prior pass created scripts/apply-rls.mjs untracked then reverted — rebuild deliberately in Phase 2).
-11. Queue reliability: retry consumer DB-poll exists (agentTaskRetry); no broker; Temporal absent (AUDIT_INFRA) — acceptable for pilot; document.
-12. Connection pooling: per-request pg.Client checkout serialized (AUDIT_COMMERCIAL_READINESS §2 concurrency) — verify pool sizing prod; PgBouncer seam unverified.
-13. Object storage missing (support attachments) P1-09.
-14. Enterprise onboarding 17-step checklist UI (P1-10).
+## Architecture assessment
+
+Tessera is a modular monolith: React/Vite 8 SPA, Express 4 TypeScript API, PostgreSQL with Drizzle ORM, per-request tenant-scoped pg client, and background workers for agent task retries and commercial lifecycle maintenance. This is appropriate for an early commercial service and avoids premature distributed-system cost. Service boundaries are clear at the route/service/domain layers; extraction is possible later without rewriting domain logic.
+
+## Implemented hardening in this pass
+
+- **Atomic billing settlement:** `activateSubscriptionFromTransaction` uses a row lock and transaction, preventing concurrent webhook/verify races and duplicate invoices.
+- **Paystack recurring billing:** checkout creates/reuses deterministic Paystack plans (`TESSERA:<org>:<plan>:<cycle>:<seats>:<addonHash>:<currency>`), subscription creation stores `subscription_code|email_token` in the existing column, renewal `charge.success` materialises a ledger transaction and reuses settlement after amount/currency verification, payment failure sets `past_due`, and cancellation-at-period-end is enforced by the lifecycle worker.
+- **Webhook idempotency:** deterministic `webhook_events` claim keyed by event type and provider id/reference; duplicate processed events return `200 {duplicate:true}`; failed events can be reclaimed.
+- **Lifecycle operations:** `src/server/services/lifecycle.ts` runs privacy purge, org offboarding purge, retention cleanup and billing dunning/cancellation; exposed as scheduled worker (`ENABLE_LIFECYCLE_JOBS=true`) and `npm run lifecycle:run`.
+- **Privacy rights:** account deletion request immediately locks writes and revokes sessions/consents, schedules grace-period purge, supports cancellation, and exports expanded personal records. Organization offboarding locks writes, revokes API keys, pauses webhooks and exports org config/audit.
+- **Support operations:** support case list/create for workspace members, expanded category taxonomy, priority SLA targets/breach state, audit + confirmation/ops email.
+- **Migrations/RLS deployment:** `scripts/apply-rls.mjs` idempotently enables tenant RLS on 50 organization-scoped tables, public policies on 5 global tables, creates wrapper-only `platform_admin`, and optionally grants a least-privilege app role. Drizzle schema remains the source of table definitions; a baseline SQL migration folder is still not generated.
+- **Production config validation:** production startup fails if SQL credentials or `SESSION_SECRET` are missing/weak.
+- **Supply chain CI:** active secret scan, blocking high/critical `npm audit`, CycloneDX SBOM generation, lint/test/build.
+
+## Remaining technical gaps
+
+| Gap | Severity | Impact | Recommended action |
+|---|---|---|---|
+| Production runtime role not verified as non-superuser | P0 | RLS not enforced for app traffic | Create least-privilege `tessera_app`, run `APP_DB_USER=tessera_app npm run db:apply-rls`, rotate `SQL_USER/PASSWORD` in Render and run isolation checks |
+| No generated SQL migration history for schema evolution | P1 | Deploy/drift risk | Baseline existing schema, adopt forward-only migrations and pre-deploy migration gate; never run destructive `drizzle-kit push` on customer data |
+| Child tables lack direct RLS policies | P2 | Defense-in-depth gap | Add parent-join policies and negative tests for `introduction_messages`, `intent_constraints`, etc. |
+| Rate limits/MFA/passkey challenge stores are in-memory | P2 | Multi-instance inconsistency | Shared Redis/managed store when scaling beyond one instance |
+| Background lifecycle depends on in-process scheduler/cron | P2 | Missed runs if service restarts/downtime | Add Render cron/worker or external scheduler calling `npm run lifecycle:run`; monitor exit codes |
+| No outbox queue for email/webhooks | P2 | Lost notifications on failure, retries absent | Persist outbox and worker with retry/dead-letter; add delivery status |
+| Support attachments/threaded comments absent | P2 | Enterprise support experience incomplete | Add controlled encrypted object storage, malware scanning, comment thread and RBAC |
+| Finance reconciliation/dispute ledger partial | P2 | Manual finance operations | Add settlement/reconciliation export, refund/dispute event handlers and finance runbook |
+| No OpenAPI update for new routes | P2 | Integration docs drift | Update `src/server/services/openapi.ts` for privacy deletion cancel, support, org offboarding/export, billing lifecycle events |
+| Webhook WorkOS event reconciliation incomplete | P1 | SSO deprovision latency | Confirm live WorkOS event schema and process user/membership/session revocation |
+| Datastore backup/PITR verification absent | P1 | Unverified recovery | Restore drill with row-count evidence and RPO/RTO sign-off |
+| Real-time/queue scaling & pgvector absent | P3 | Feature limitations, not blockers | Size architecture on real customer load before adding Redis/Temporal/pgvector |

@@ -1,0 +1,9 @@
+# Enterprise Onboarding Checklist, Sales Collateral and Customer Training
+## Onboarding checklist
+1 Signed commercial/pilot agreement; 2 tenant/billing profile/plan; 3 domain DNS TXT + SSO metadata/test login + SCIM if Enterprise; 4 admins/role mapping and seats; 5 policies (retention, connector approval, blind consent, autonomy, metadata email, separate contact consent); 6 approved integrations scopes + test sync; 7 import lawful-basis attestation + minimization; 8 security/privacy procurement review; 9 pilot cohort training/consent walkthrough/agent review; 10 acceptance tests (discovery/explainable match/blind proposal/independent approvals/decline non-leak/contact share/meeting/audit/export); 11 activation + support/SLA/status contact; 12 ongoing access/retention/incident reviews.
+
+## Sales collateral
+Brief: private relationship discovery + explainable matching + mutual-consent introductions for investment/founder/partnership networks. Deck outline: problem/solution/ demo script (sandbox→profile/intent→discovery→match→proposal→approve/decline→reveal/contact→audit); trust controls; plans/entitlements; onboarding/pilot metrics. Pricing guide/pilot proposal: 30–60d 1–3 networks, participant scope, workflows/data/agent actions, privacy conditions, success metrics (valid intros, time-to-first-useful-intro, consent completion, feedback quality, adoption), support, exit/deletion, conversion; no auto-charge, no market-validation claim.
+
+## Training library outline
+Member essentials (visibility, intents, explainable match/feedback, blocks, privacy export), consent protocol (blind/version/connector/non-leak/contact share), agent controls/permissions/human-only/budgets/revocation, org admin (members/seats/policies/SSO/SCIM/API/webhooks/billing/audit/export/offboarding/support), security/privacy/admin boundaries/incident contact. Formal deck/video production pending.

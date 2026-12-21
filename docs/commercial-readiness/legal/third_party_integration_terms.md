@@ -1,0 +1,3 @@
+# DRAFT Third-Party Integration Terms
+
+Customer authorizes integrations and remains responsible for rights/consent to connect data sources. Integrations operate under customer instructions and applicable provider terms; credentials/secrets must be stored/rotated securely. Disconnecting stops future sync; historical audit records follow retention policy. Provider outages may degrade or pause sync; no fake sync results are produced. OAuth/webhook secrets are encrypted at rest when `WEBHOOK_SECRET_ENCRYPTION_KEY` is configured; without it, startup warns and operational use must be restricted until configured.

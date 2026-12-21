@@ -1,0 +1,3 @@
+# DRAFT Data Retention and Deletion Policy
+
+Retention follows organization settings within plan caps (Professional 90, Team 365, Network 730, Enterprise up to 3650 days; minimum 30). Lifecycle cleanup removes expired notifications, webhook events, terminal agent tasks, expired/revoked sessions and old nonces. Account/org deletion requests lock writes immediately, retain export/read during a 30-day default grace period (configurable) with cancellation, and purge via lifecycle worker with last-admin safeguard. Audit ledger is retained for integrity unless organization deletion; backup/provider retention must be confirmed and documented. Data already disclosed to another participant in a completed introduction cannot be recalled from that participant.

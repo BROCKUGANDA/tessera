@@ -1,0 +1,3 @@
+# DRAFT Information Security Overview
+
+Tessera applies security-by-design controls: TLS in transit, provider-managed encryption at rest, application AES-256-GCM for configured secrets/TOTP seeds, MFA TOTP and passkeys, server-side RBAC and tenant resolution, per-request tenant DB scoping, RLS deployment script, audit hash chain, security events, rate limits, SSRF/DNS guard, HMAC-signed webhooks with idempotency, and incident/backup runbooks. Production least-privilege DB role, backup restore drill, encryption-key production presence and independent penetration testing are not yet evidenced. **No ISO 27001, SOC 2, pen-test pass or certification is claimed.**

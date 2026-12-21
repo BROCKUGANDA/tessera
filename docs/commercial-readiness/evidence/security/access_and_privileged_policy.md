@@ -1,0 +1,4 @@
+# Access Control Matrix & Privileged Access Policy
+Roles: member, relationship_manager, org_admin, platform_admin; external participants cannot admin. Org admins manage teams/members/policies/SSO/SCIM/API keys/webhooks/billing/audit/export/offboarding. Members manage own profile/intents/privacy and can open support cases. Platform admin sees aggregates, explicit inbound requests, support/flag controls, metrics; sandbox platform_admin sees demo only. API keys read-only GET/HEAD pinned member/org; SCIM bearer/JWT hashed/gated. Last active org admin cannot be demoted/suspended.
+
+Privileged policy: platform_admin requires verified email + explicit DB role; prefix + route gates; DB platform bypass wrapper-only with role detection + forced reset; production runtime must use least-privilege `tessera_app`; support access must be purpose-bound/approved/logged (workflow gap); quarterly access review and immediate rotation on departure/incident; no shared credentials.

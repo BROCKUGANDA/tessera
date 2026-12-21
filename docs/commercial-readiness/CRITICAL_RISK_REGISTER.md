@@ -1,96 +1,31 @@
-# CRITICAL_RISK_REGISTER.md — Tessera commercial readiness (P0/P1)
+# Tessera — Critical Risk Register
 
-Severity: P0 must block launch; P1 must block general commercial release. Evidence cited file:line @ b19b2ca.
-Status: OPEN = identified, remediation planned in Phase 1/2 of IMPLEMENTATION_BACKLOG.md.
+Updated 2026-12-21. Status values: Open, Mitigated in code (needs operational verification), Closed with evidence. This register is the single source for P0/P1 launch blockers.
 
-## P0
+| ID | Severity | Area | Finding / risk | Evidence | Commercial impact | Security / privacy impact | Remediation / status | Verification |
+|---|---|---|---|---|---|---|---|---|
+| CR-001 | P0 | Security / tenancy | Production runtime may connect as superuser role `tessera`, bypassing PostgreSQL RLS policies. Local `.env` target uses `SQL_USER=tessera` (superuser); Render secret value not independently verified in this pass. | `AUDIT_RLS*.md`; local env key inspection; `scripts/apply-rls.mjs` | Enterprise procurement blocker | Cross-tenant isolation defense-in-depth weakened if application bug exists | **Mitigated in code, Open operationally**: tracked idempotent RLS script; verify/create least-privilege `tessera_app` and rotate production DB credentials; re-run isolation proof | Must run production role query (`rolsuper`, `rolbypassrls`) and staging negative tests before pilot |
+| CR-002 | P0 | Privacy / deletion | Account deletion previously only set `pending_deletion`; no purge scheduler, no cancellation, and pending users could still write. | `src/server/routes/agents.ts`, prior audit | Privacy rights failure | Retained personal data indefinitely; confused UX | **Mitigated**: pending write gate, cancel endpoint, lifecycle purge with last-admin safeguard, org offboarding/export; local purge test passed | Production lifecycle worker enabled in `render.yaml`; monitor first run and backup restoration |
+| CR-003 | P0 | Billing integrity | Subscription settlement was non-transactional and could double-invoice on concurrent webhooks; recurring renewals and Paystack subscription codes were not implemented; currency was not checked on verify. | `src/server/services/paystack.ts`, `src/server/routes/billing.ts` | Revenue leakage / double charge / broken renewals | Incorrect entitlement activation | **Mitigated**: transactional row lock settlement, deterministic webhook idempotency, materialised renewal ledger, plan creation + subscription linking, currency checks, dunning/cancel scheduling | Local signed webhook simulation passed (initial, duplicate, renewal, mismatch); live provider low-value test still required |
+| CR-004 | P1 | Support / SLA | Support cases had no SLA tracking/comments and limited category taxonomy; support ops had no email routing on creation. | `src/server/routes/admin.ts` | Poor enterprise support experience | None direct | **Mitigated in code**: SLA targets, expanded categories, audit, notification/email routing, UI priority/category; comment thread/attachments remain P2 | API smoke passed |
+| CR-005 | P1 | Auth revoke / provider events | WorkOS webhook endpoint currently verifies signature and stores received event but does not reconcile user/session lifecycle events; no full WorkOS User Management event processor. | `server.ts` WorkOS webhook handler | Enterprise SSO offboarding may lag | Deprovisioned provider user could retain short-lived JWT until expiry | **Open (P1)**: document max token lifetime and provisioning ownership; implement provider-specific reconciliation after confirming WorkOS event schema with live credentials | Provider event fixture test and live WorkOS verification |
+| CR-006 | P0 | Security assurance | No independent penetration test or DAST report; no adversarial A2A/MCP security exercise. | Evidence room gap | Enterprise/regulated procurement blocks | Unknown exploitable vulnerabilities | **Open (P0 for enterprise GA)**: commission scoped external web app/API + tenant isolation pen test; remediate critical/high and retest | Report and retest evidence required |
+| CR-007 | P1 | Reliability / DR | No documented, executed database restore drill; production backup retention/PITR and RPO/RTO not evidenced. | No restore evidence file beyond runbook template | Customer trust / contractual SLAs unsupported | Data loss risk | **Open (P1)**: perform and record encrypted backup restore drill into isolated environment; define RPO 24h / RTO 4h target pending provider capability confirmation | Restore-test result with timestamp and row-count verification |
+| CR-008 | P1 | Observability / SLO | Metrics endpoint and audit/security events exist, but no measured SLO window, alert routing, paging or external APM/tracing verification. | `AUDIT_MONITORING.md`, `docs/OPERATIONS_RUNBOOK.md` | Can’t support customer SLA claims | Incident detection delay | **Open (P1)**: wire alerting and on-call; start 30-day SLO measurement before customer-facing SLA | Dashboard screenshots/alert test log |
+| CR-009 | P1 | Legal / procurement | Terms, Privacy Policy, DPA, MSA, SLA and pilot agreement are draft templates and have not been legally reviewed; controller/processor mapping by jurisdiction not finalized. | `docs/commercial-readiness/legal/*` | Cannot contract with enterprises in target jurisdictions | Regulatory exposure | **Open (P1)**: qualified counsel review for Uganda PDPA plus target markets, finalize subprocessor list and DPA annexes | Signed legal approval record |
+| CR-010 | P1 | Privacy / non-member data | Address book/contact import can contain third-party personal data; data minimization and lawful-basis workflow is documented but not fully productized in every import path. | Privacy gap analysis; import routes | Customer compliance friction | Unlawful processing risk if customers import without rights | **Open (P1)**: add import attestation/step, retention and suppression checks, non-member discoverability controls; legal review | Product test + customer attestation in onboarding |
+| CR-011 | P1 | AI governance | Model/prompt registry is present as code defaults but no externally evidenced provider data-retention/training contract verification; no formal model change evaluation approval log in repo. | `AUDIT_AGENT*` docs, AI services | Enterprise AI procurement questions | Sensitive data sent to model provider without documented data terms | **Open (P1)**: complete provider DPA/config inventory (Gemini store=false verified in public status), formalize model/prompt release checklist and evaluation dataset | Signed provider terms + evaluation run record |
+| CR-012 | P2 | Multi-instance state | Rate limiting, MFA challenge store and passkey challenge store are process-memory; horizontal scaling would split counters/challenges. | Code inspection (`rateLimit.ts`, `mfaChallenge.ts`, passkey route) | Scaling limitation | Slight abuse-control dilution across replicas | **Open (P2)**: move to shared store (Redis/managed) when scaling beyond one instance; Render currently single instance starter | Load test multi-instance |
+| CR-013 | P2 | Child-table RLS | Tables without `organization_id` rely on application joins and are not directly covered by RLS script. | `scripts/apply-rls.mjs`, `AUDIT_RLS.md` | Defense-in-depth gap | Potential cross-tenant leakage if a query bug occurs | **Open (P2)**: add parent-join RLS policies for child tables and tests | Policy test matrix |
+| CR-014 | P2 | Financial operations | No finance reconciliation job/export with actual Paystack settlement payouts, refunds/dispute ledger handling and tax configuration. | Billing routes; no finance report file | Finance operations manual | Revenue leakage / tax risk | **Open (P2)**: implement monthly reconciliation export + finance runbook; verify Paystack webhook events for refunds/disputes to ledger | Finance test against Paystack test ledger |
+| CR-015 | P2 | Session state / email | Detached promise emails after request close may run with no tenant GUC under least-privilege runtime; email failures are logged only. | `AUDIT_RLS*` §5 risk #6; email service logs status | Delivery reliability | Low | **Open (P2)**: queue outbox in DB/worker with retry, run under system role | Failure-injection queue test |
+| CR-016 | P3 | Product metrics | No consolidated commercial dashboard for MRR/ARR/churn/trial conversion/CAC; platform overview only aggregates current subscriptions. | `admin.ts` | Sales operations less efficient | None | **Open (P3)**: define finance/product analytics queries and read-only dashboard | Dashboard review |
 
-### RISK-P0-01 Account deletion requested but never executed (privacy erasure failure)
-- Area: Privacy/data deletion.
-- Evidence: src/server/routes/agents.ts:744-778 `POST /privacy/account/deletion-request` sets users.status='pending_deletion', revokes consents, disables suppressions, audits `privacy.account_deletion_requested` — and returns. Repo-wide grep finds no deletion-execution sweeper, cron, or hard-delete/anonymize cascade (only demo seed deletes). Compliance workbench `dsar_delete` (enterprise.ts compliance/requests requestType enum) likewise only inserts a `complianceRequests` row.
-- Impact: A customer who requests erasure has data retained indefinitely after grace. GDPR Art.17 / Uganda DPPA erasure failure; enterprise DSAR SLA breach; trust failure in the core privacy promise ("Privacy is not a settings toggle. It is the data model.").
-- Remediation: grace-period sweeper (scheduled, idempotent) executing per-tenant deletion workflow: revoke credentials, disconnect integrations, export/retain per policy, anonymize-or-delete cascades, audit completion, notify. Backup retention conflict documented with expiry.
-- Acceptance: seeded pending_deletion user older than grace is erased/anonymized end-to-end in staging test; audit event `privacy.account_deleted`; no residual rows in member-visible tables.
+## Immediate launch blockers (must close before paid general availability)
 
-### RISK-P0-02 DSAR/compliance requests carry no workflow (access/delete requests unanswered)
-- Area: Privacy operations.
-- Evidence: enterprise.ts `router.post('/compliance/requests', ...)` inserts complianceRequests row (requestType dpa|security_pack|dsar_export|dsar_delete) and returns 201 — no email to requester, no ops notification, no SLA timer. Public /api/public/compliance-request counterpart emails wired (server.ts) but authenticated org_admin flow silent.
-- Impact: Data-subject access/delete requests can sit unanswered indefinitely; statutory response deadlines missed; no evidence trail for DSAR SLA.
-- Remediation: wire confirmation to requester + secure ops notification; status workflow received->in_review->completed with SLA; audit events; customer-visible request status.
-- Acceptance: POST /api/v1/compliance/requests (org_admin) sends confirmation email, creates audit event, exposes status; test asserts.
-
-### RISK-P0-03 Production signing/secret hygiene: static long-lived secrets in .env.render + throwaway MFA key
-- Area: Secret management.
-- Evidence: .env.render (gitignored but on disk, pushed via scripts/push-env-to-render.sh) carries static JWT_SECRET/SESSION_SECRET/HMAC_SECRET hex values, live Paystack keys, WORKOS_API_KEY, FIREBASE_PRIVATE_KEY, provider OAuth client secrets. MFA_SECRET_ENCRYPTION_KEY=tessera-mfa-staging-throwaway-9f3a (staging throwaway label) in .env; .env.render lacks WEBAUTHN_* (passkeys default localhost in prod) and MFA_SECRET_ENCRYPTION_KEY handling unverified in prod env.
-- Impact: leaked session-signing key = forgeable sessions for all users (P0 if leak); MFA TOTP secrets encrypted with throwaway key = decryptable/weak; passkey RP misbinding breaks MFA in production.
-- Remediation: rotate SESSION_SECRET/JWT_SECRET/HMAC_SECRET with coordinated invalidation notice; vault/secret-manager seams (env validation fail-safe); WEBAUTHN_RP_ID=tessera.aiazimara.com + ORIGIN https://tessera.aiazimara.com in production env; MFA encryption key from vault per environment; remove secrets from dev machine copies where feasible; document rotation runbook.
-- Acceptance: production env re-read shows rotated keys; passkey registration round-trip against production origin in staging; `npm start` with missing security env fails safely (no insecure fallback).
-- Note: rotation of live production secrets requires owner approval + rollback plan per execution rule 15 — seam + runbook delivered here; execution flagged as owner action.
-
-### RISK-P0-04 No backup/restore evidence and no DR drill (recovery unverified)
-- Area: Reliability/DR.
-- Evidence: repo contains no backup policy doc, no restore-test script, render.yaml starter plan web service; production DB is Cloud SQL per live /api/public/status ("PostgreSQL (Cloud SQL)") whose backup config is outside repo — unverifiable from repository; no RPO/RTO defined anywhere.
-- Impact: cannot promise or support recovery; Gate A requires backup and recovery tested.
-- Remediation: document provider backup config + retention; write restore-test procedure; run restore drill in staging; capture evidence in docs/commercial-readiness/evidence.
-- Acceptance: restore drill output saved; RPO/RTO recorded; rollback/forward-recovery procedure for deploy failures exists.
-
-## P1
-
-### RISK-P1-01 Silent failure swallows (audit/webhook/notification inserts `.catch(() => {})`)
-- Evidence: billing.ts:113 webhookEvents rejected-signature insert; billing.ts:143 currency-mismatch insert; enterprise.ts:1591 failed-import audit; workosSso.ts:269 security event on SSO failure; a2aGateway.ts:84 nonce prune delete; paystack.ts:346 subscription notification insert — all `.catch(() => {})`.
-- Impact: security-relevant audit events and billing webhook dispositions can vanish silently; ops blind; audit-completeness dashboard would under-report.
-- Remediation: replace with failure logging (no body/PII) + metric counter; keep non-blocking.
-- Acceptance: grep zero `catch(() => {})` outside intentional demo paths; test injects insert failure -> logged, response unaffected.
-
-### RISK-P1-02 MFA/passkey challenge stores single-process in-memory (multi-instance breakage)
-- Evidence: AUDIT_COMMERCIAL_READINESS §4.3; mfaChallenge.ts in-memory map; passkeys CHALLENGE_ store in-memory.
-- Impact: second instance or restart drops challenges; MFA logins fail under scale; no Redis wiring in prod despite local Redis available (AUDIT_INFRA).
-- Remediation: Redis-backed challenge store with TTL (REDIS_URL seam; local Redis present 127.0.0.1:6379) or DB-backed; fall back fail-safe.
-- Acceptance: two-process test shares challenge; restart preserves until TTL.
-
-### RISK-P1-03 Background expiry sweep missing (awaiting approvals never expire server-side)
-- Evidence: AUDIT_EDGE known gap 1; lazy read-only resolution only; `sweepExpiredProposals` absent.
-- Impact: proposals past expiry remain `awaiting` in listings; consent expiry not enforced proactively; audit trails inaccurate.
-- Remediation: scheduled idempotent sweeper transitioning expired proposals server-side with audit events; rate-safe.
-- Acceptance: seeded expired proposal transitions to expired within sweep interval in staging; no partial states.
-
-### RISK-P1-04 Tenant suspend/pending-deletion gate not wired to every route
-- Evidence: AUDIT_EDGE known gap 3 (gate prevention-tested, wiring follow-up PR pending); tenantGate exists in edgeFallbacks.ts.
-- Impact: suspended/offboarding tenants may still write via unwired routes (tenant lock bypass).
-- Remediation: wire tenantGate to every /api/v1 write route systematically (middleware-level default where possible).
-- Acceptance: automated route-coverage test enumerates routes; locked-tenant write probes 423 on all listed routes.
-
-### RISK-P1-05 Referral attribution analytics gap (signups never counted; owner never notified)
-- Evidence: server.ts /api/public/referral/:code increments clicks only; signups column seed-static (schema.ts referral_links.signups); workspace.ts:641 UI reads l.signups; ownerUserId notify absent; sign-in page refCode validated by calling click tracker (inflates clicks per page view).
-- Impact: marketing ROI blind; referral program commercially inert; click counts misleading (every sign-in page view counts a click).
-- Remediation: attribute signups server-side at registration completion to the referral code param; notify owner on signup (opt-out per preferences); count click once per session/cookie instead of per pageview.
-- Acceptance: test: signup with refCode increments signups once; owner notification queued; repeated page views do not inflate clicks.
-
-### RISK-P1-06 Passkey management UI missing; WEBAUTHN prod env absent
-- Evidence: AUDIT_COMMERCIAL_READINESS §4.5; passkeys.ts defaults localhost; .env.render lacks WEBAUTHN_*.
-- Impact: passkeys unusable/misbound in production; MFA completeness gap for enterprise SSO narratives.
-- Remediation: browser registration/login/revoke UI in Settings; production env RP_ID/ORIGIN; tests server-level exist.
-- Acceptance: browser round-trip registration+login+revoke in staging against prod origin.
-
-### RISK-P1-07 CSP and clickjacking headers absent
-- Evidence: securityHeaders (src/server/middleware/rateLimit.ts:10) sets nosniff/referrer/permissions-policy/HSTS-prod only; no CSP; X-Frame-Options intentionally omitted for AI Studio iframe embeds.
-- Impact: XSS impact amplification (sessionStorage bearer theft); clickjacking on embeddable routes.
-- Remediation: CSP nonce/hash policy for SPA; frame-ancestors allowlist for embed routes only; COOP/CORP defaults.
-- Acceptance: security headers test asserts CSP present on HTML routes; iframe embed route still works via allowlist.
-
-### RISK-P1-08 npm audit non-blocking in CI (`|| true`)
-- Evidence: .github/workflows/ci.yml security-scan job `npm audit --audit-level=moderate || true`.
-- Impact: vulnerable dependencies ship; no vulnerability remediation deadline process (directive 5.4).
-- Remediation: block on critical/high with triage override file; dependency update procedure; SCA/SBOM job (evidence/engineering/sbom.cdx.json exists from prior pass).
-- Acceptance: CI fails on new high/critical audit finding; override documented.
-
-### RISK-P1-09 Support attachments/object storage missing; support PAM unverified
-- Evidence: no upload/storage code (grep bucket/s3/gcs empty); directive 13 requires attachments with controls + purpose-bound privileged access for support staff.
-- Impact: support cannot receive attachments; staff access to customer data unrestricted-by-design risk.
-- Remediation: attachment seam (signed upload to object storage with virus scanning seam) or documented limitation; support console role-scoped views with audit.
-- Acceptance: attach flow or explicit documented limitation with owner; support console access logged per case.
-
-### RISK-P1-10 Enterprise onboarding 17-step workflow not implemented as UI
-- Evidence: directive 10.2 checklist steps; individual onboarding wizard exists (src/pages/auth/OnboardingPage.tsx STEPS Profile/First intention/Agent autonomy/Integrations/Confirm); enterprise 17-step guided checklist + readiness dashboard not found.
-- Remediation: readiness checklist dashboard + guided flow per Gate B requirements (Customer administration exists per 10.3 partially).
-- Acceptance: org_admin can walk 17-step checklist with statuses.
+1. **CR-001** production least-privilege DB role verification.
+2. **CR-006** independent penetration test and remediation.
+3. **CR-007** backup restore drill evidence.
+4. **CR-009** legal review and final contracts/privacy mapping.
+5. **CR-008** measured SLO/alert operations before publishing any SLA.
+6. Live verification of Paystack recurring billing and WorkOS/SSO provisioning path with real provider credentials.
