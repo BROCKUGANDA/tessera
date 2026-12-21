@@ -88,14 +88,23 @@ export async function scopeRequestTenant(orgId: string | null): Promise<void> {
 export async function bypassScope<T>(fn: () => Promise<T>): Promise<T> {
   const ctx = tenantAls.getStore();
   if (!ctx) return fn();
-  await ctx.client.query('SET ROLE platform_admin');
+  let elevated = false;
+  try {
+    const roleCheck = await ctx.client.query("SELECT 1 FROM pg_roles WHERE rolname = 'platform_admin'");
+    elevated = (roleCheck.rowCount ?? 0) > 0;
+    if (elevated) await ctx.client.query('SET ROLE platform_admin');
+  } catch {
+    elevated = false;
+  }
   try {
     return await fn();
   } finally {
-    try {
-      await ctx.client.query('RESET ROLE');
-    } catch {
-      /* client already gone */
+    if (elevated) {
+      try {
+        await ctx.client.query('RESET ROLE');
+      } catch {
+        /* client already gone */
+      }
     }
   }
 }
