@@ -316,6 +316,7 @@ export function createWorkosSsoRouter(): Router {
         displayName,
         result.user.id,
         typeof result.user.email_verified === 'boolean' ? result.user.email_verified : undefined,
+        String(req.body?.ref || '').trim().slice(0, 40) || undefined,
       );
       if (session.mfaRequired) {
         res.json({ mfaRequired: true, challengeToken: session.challengeToken });

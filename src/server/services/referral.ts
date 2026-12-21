@@ -1,6 +1,6 @@
 import { eq, sql } from 'drizzle-orm';
-import { db, bypassScope } from '../db/index.ts';
-import * as s from '../db/schema.ts';
+import { db, bypassScope } from '../../db/index.ts';
+import * as s from '../../db/schema.ts';
 
 function normalizeRefCode(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;

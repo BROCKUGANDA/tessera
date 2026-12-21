@@ -173,7 +173,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   // WorkOS User Management is the primary email/password provider.
   // Firebase is only used when WorkOS is not configured (503).
-  const signInEmail = useCallback(async (email: string, password: string): Promise<MeResponse | null> => {
+  const signInEmail = useCallback(async (email: string, password: string, refCode?: string): Promise<MeResponse | null> => {
     setAuthenticating(true);
     setError(null);
     try {
@@ -207,7 +207,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, [refreshMe]);
 
-  const signUpEmail = useCallback(async (displayName: string, email: string, password: string): Promise<MeResponse | null> => {
+  const signUpEmail = useCallback(async (displayName: string, email: string, password: string, refCode?: string): Promise<MeResponse | null> => {
     setAuthenticating(true);
     setError(null);
     try {
@@ -218,7 +218,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       try {
         const data = await apiJson<{ token?: string; mfaRequired?: boolean; challengeToken?: string }>('/api/v1/auth/workos/password/sign-up', {
           method: 'POST',
-          body: JSON.stringify({ email, password, firstName, lastName: rest.join(' ') }),
+          body: JSON.stringify({ email, password, firstName, lastName: rest.join(' '), ref: refCode || '' }),
         });
         if (data.mfaRequired && data.challengeToken) {
           if (mountedRef.current) setMfaChallenge(data.challengeToken);

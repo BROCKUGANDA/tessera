@@ -202,7 +202,7 @@ export function AuthPage({ variant }: { variant: AuthVariant }) {
       }
       setPendingAction('email');
       try {
-        const loaded = await signUpEmail(fullName, email, password);
+        const loaded = await signUpEmail(fullName, email, password, refCode || undefined);
         routeAfterAuth(loaded);
       } finally {
         setPendingAction(null);
@@ -211,7 +211,7 @@ export function AuthPage({ variant }: { variant: AuthVariant }) {
     }
     setPendingAction('email');
     try {
-      const loaded = await signInEmail(email, password);
+      const loaded = await signInEmail(email, password, refCode || undefined);
       routeAfterAuth(loaded);
     } finally {
       setPendingAction(null);
