@@ -9,6 +9,7 @@ import { rateLimit } from '../middleware/rateLimit.ts';
 import { appendAuditEvent } from '../services/audit.ts';
 import { generateTotpSecret, otpauthUri, verifyTotp } from '../../domain/mfaTotp.ts';
 import { encryptMfaSecret, decryptMfaSecret, mfaEncryptionConfigured } from '../services/mfaSecrets.ts';
+import { consumeTotpStep } from '../services/mfaChallenge.ts';
 
 const ISSUER = (process.env['APP_NAME'] || 'Tessera').trim() || 'Tessera';
 const MFA_WINDOW_STEPS = 1;
@@ -158,6 +159,10 @@ export function createMfaRouter(): Router {
             isDemo: actor.isSandbox,
           });
           res.status(400).json({ error: 'Invalid authenticator code.' });
+          return;
+        }
+        if (typeof result.matchedStep === 'number' && !consumeTotpStep(actor.userId, result.matchedStep)) {
+          res.status(400).json({ error: 'This authenticator code was already used. Wait for the next code.' });
           return;
         }
         res.json({ mfaEnabled: true, valid: true });

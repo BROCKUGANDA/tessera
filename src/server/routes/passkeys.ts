@@ -1,7 +1,7 @@
 
 import crypto from 'node:crypto';
 import { Router, type Response, type NextFunction } from 'express';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, lt } from 'drizzle-orm';
 import { db, scopeRequestTenant, bypassScope } from '../../db/index.ts';
 import * as s from '../../db/schema.ts';
 import type { AuthedRequest } from '../middleware/auth.ts';
@@ -36,14 +36,52 @@ interface StoredChallenge {
   exp: number;
 }
 
-// In-memory challenge store (single-process deployment; restart drops pending flows,
-// which fail closed with a new options call). Keyed by email for login, userId for registration.
-const challenges = new Map<string, StoredChallenge>();
+// Challenge state is PostgreSQL-backed (webauthn_challenges) so multi-instance deployments
+// share pending flows; a store failure fails closed with a new options call.
+// Keyed by email for login, userId for registration.
 
-function pruneChallenges(): void {
-  const now = Date.now();
-  for (const [k, v] of challenges) if (v.exp < now) challenges.delete(k);
+
+// PostgreSQL-backed challenge store shared across instances (multi-instance safe).
+async function storeChallenge(key: string, stored: StoredChallenge): Promise<void> {
+  try {
+    await db
+      .insert(s.webauthnChallenges)
+      .values({
+        key,
+        challenge: JSON.stringify(stored),
+        email: stored.email || '',
+        userId: stored.userId ?? null,
+        orgId: stored.orgId ?? null,
+        expiresAt: new Date(stored.exp),
+      })
+      .onConflictDoUpdate({ target: s.webauthnChallenges.key, set: { challenge: JSON.stringify(stored), email: stored.email || '', userId: stored.userId ?? null, orgId: stored.orgId ?? null, expiresAt: new Date(stored.exp) } });
+  } catch (err) {
+    console.error('Passkey challenge store write failed:', err instanceof Error ? err.message : err);
+  }
 }
+
+async function readChallenge(key: string): Promise<StoredChallenge | null> {
+  try {
+    await db.delete(s.webauthnChallenges).where(lt(s.webauthnChallenges.expiresAt, new Date()));
+    const [row] = await db.select({ challenge: s.webauthnChallenges.challenge }).from(s.webauthnChallenges).where(eq(s.webauthnChallenges.key, key)).limit(1);
+    if (!row) return null;
+    const parsed = JSON.parse(row.challenge) as StoredChallenge;
+    return parsed && typeof parsed.challenge === 'string' ? parsed : null;
+  } catch (err) {
+    console.error('Passkey challenge store read failed:', err instanceof Error ? err.message : err);
+    return null;
+  }
+}
+
+async function dropChallenge(key: string): Promise<void> {
+  try {
+    await db.delete(s.webauthnChallenges).where(eq(s.webauthnChallenges.key, key));
+  } catch (err) {
+    console.error('Passkey challenge store delete failed:', err instanceof Error ? err.message : err);
+  }
+}
+
+
 
 function base64urlToBytes(value: string): Uint8Array<ArrayBuffer> {
   return new Uint8Array(Buffer.from(value, 'base64url'));
@@ -76,6 +114,47 @@ export function createPasskeysRouter(): Router {
     });
   };
 
+  router.get('/me/passkeys', registerAuth, async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      const rows = await db
+        .select({ id: s.webauthnCredentials.id, deviceLabel: s.webauthnCredentials.deviceLabel, deviceType: s.webauthnCredentials.deviceType, backedUp: s.webauthnCredentials.backedUp, createdAt: s.webauthnCredentials.createdAt, lastUsedAt: s.webauthnCredentials.lastUsedAt })
+        .from(s.webauthnCredentials)
+        .where(eq(s.webauthnCredentials.userId, actor.userId))
+        .orderBy(s.webauthnCredentials.createdAt);
+      res.json({ passkeys: rows });
+    } catch {
+      res.status(500).json({ error: 'Unable to list passkeys.' });
+    }
+  });
+
+  router.delete('/me/passkeys/:id', registerAuth, async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      const [row] = await db.select({ id: s.webauthnCredentials.id }).from(s.webauthnCredentials).where(and(eq(s.webauthnCredentials.id, String(req.params.id)), eq(s.webauthnCredentials.userId, actor.userId))).limit(1);
+      if (!row) {
+        res.status(404).json({ error: 'Passkey not found.' });
+        return;
+      }
+      await db.delete(s.webauthnCredentials).where(eq(s.webauthnCredentials.id, row.id));
+      await appendAuditEvent({
+        organizationId: actor.organizationId,
+        actorUserId: actor.userId,
+        actorLabel: actor.displayName,
+        action: 'auth.passkey_revoked',
+        resourceType: 'passkey',
+        resourceId: row.id,
+        outcome: 'allowed',
+        summary: 'Passkey credential revoked from Settings.',
+        correlationId: req.correlationId,
+        isDemo: actor.isSandbox,
+      }).catch((e) => console.error('Passkey revoke audit failed:', e instanceof Error ? e.message : e));
+      res.json({ ok: true });
+    } catch {
+      res.status(500).json({ error: 'Unable to revoke passkey.' });
+    }
+  });
+
   router.post('/me/passkeys/register/options', rateLimit({ capacity: 20, refillPerSecond: 0.5 }), registerAuth, async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
@@ -94,7 +173,7 @@ export function createPasskeysRouter(): Router {
         authenticatorSelection: { residentKey: 'preferred', userVerification: 'preferred' },
         timeout: 60000,
       });
-      challenges.set(`reg:${actor.userId}`, {
+      await storeChallenge(`reg:${actor.userId}`, {
         challenge: options.challenge,
         email: actor.email,
         userId: actor.userId,
@@ -116,7 +195,7 @@ export function createPasskeysRouter(): Router {
         res.status(400).json({ error: 'attestationResponse is required.' });
         return;
       }
-      const stored = challenges.get(`reg:${actor.userId}`);
+      const stored = await readChallenge(`reg:${actor.userId}`);
       if (!stored || stored.exp < Date.now()) {
         res.status(400).json({ error: 'Registration challenge expired or missing. Start again.' });
         return;
@@ -163,7 +242,7 @@ export function createPasskeysRouter(): Router {
         deviceLabel: (body.deviceLabel || 'Passkey').slice(0, 80),
         isDemo: actor.isSandbox,
       });
-      challenges.delete(`reg:${actor.userId}`);
+      await dropChallenge(`reg:${actor.userId}`);
       await appendAuditEvent({
         organizationId: actor.organizationId,
         actorUserId: actor.userId,
@@ -212,7 +291,7 @@ export function createPasskeysRouter(): Router {
         userVerification: 'preferred',
         timeout: 60000,
       });
-      challenges.set(`login:${email}`, {
+      await storeChallenge(`login:${email}`, {
         challenge: options.challenge,
         email,
         userId,
@@ -234,12 +313,12 @@ export function createPasskeysRouter(): Router {
         res.status(400).json({ error: 'email and assertion are required.' });
         return;
       }
-      const stored = challenges.get(`login:${email}`);
+      const stored = await readChallenge(`login:${email}`);
       if (!stored || stored.exp < Date.now()) {
         res.status(400).json({ error: 'Sign-in challenge expired or missing. Start again.' });
         return;
       }
-      challenges.delete(`login:${email}`);
+      await dropChallenge(`login:${email}`);
       const user = await findUserByEmail(email);
       if (!user || !stored.userId || stored.userId !== user.id) {
         res.status(401).json({ error: 'Unknown account for this passkey sign-in.' });

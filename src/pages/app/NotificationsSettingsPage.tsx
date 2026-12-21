@@ -47,6 +47,7 @@ export function NotificationsPage() {
     void load();
   }, [load]);
 
+
   const markRead = async (id: string) => {
     try {
       await apiJson(`/api/v1/notifications/${id}/read`, { method: 'POST' });
@@ -181,6 +182,9 @@ export function SettingsPage() {
   const [sendingReset, setSendingReset] = useState(false);
   const [mfaStatus, setMfaStatus] = useState<{ mfaEnabled: boolean; pendingEnrollment: boolean; issuer: string } | null>(null);
   const [mfaLoading, setMfaLoading] = useState(true);
+  const [passkeys, setPasskeys] = useState<Array<{ id: string; deviceLabel: string; deviceType: string }>>([]);
+  const [passkeysLoading, setPasskeysLoading] = useState(true);
+  const [revoking, setRevoking] = useState<string | null>(null);
   const [mfaEnroll, setMfaEnroll] = useState<{ secret: string; otpauthUri: string } | null>(null);
   const [mfaCode, setMfaCode] = useState('');
   const [mfaBusy, setMfaBusy] = useState(false);
@@ -202,6 +206,34 @@ export function SettingsPage() {
   useEffect(() => {
     void loadMfa();
   }, [loadMfa]);
+
+  useEffect(() => {
+    let dead = false;
+    void (async () => {
+      try {
+        const res = await apiJson<{ passkeys: Array<{ id: string; deviceLabel: string; deviceType: string }> }>('/api/v1/me/passkeys');
+        if (!dead) setPasskeys(res.passkeys || []);
+      } catch {
+        pushToast('Unable to load passkeys.');
+      } finally {
+        if (!dead) setPasskeysLoading(false);
+      }
+    })();
+    return () => { dead = true; };
+  }, []);
+
+  const revokePasskey = async (id: string) => {
+    setRevoking(id);
+    try {
+      await apiJson(`/api/v1/me/passkeys/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      setPasskeys((prev) => prev.filter((p) => p.id !== id));
+      pushToast('Passkey revoked.');
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Unable to revoke passkey.');
+    } finally {
+      setRevoking(null);
+    }
+  };
 
   const handleEnrollMfa = async () => {
     setMfaBusy(true);
@@ -530,6 +562,27 @@ export function SettingsPage() {
                 Set up authenticator
               </Button>
             </div>
+          )}
+        </Surface>
+
+        <Surface className="space-y-3 lg:col-span-2">
+          <div className="flex items-center gap-2">
+            <KeyRound className="h-4 w-4 text-warm" />
+            <h2 className="text-sm font-semibold text-ink">Passkeys</h2>
+          </div>
+          <p className="text-xs text-ink-muted">Security-key sign-in credentials registered to this account.</p>
+          {passkeysLoading ? (
+            <p className="text-xs text-ink-muted">Loading passkeys…</p>
+          ) : (
+            <ul className="space-y-2">
+              {passkeys.map((pk) => (
+                <li key={pk.id} className="flex items-center justify-between gap-2 rounded border border-salon-ivory/10 px-2 py-1.5">
+                  <span className="text-xs text-ink">{pk.deviceLabel || 'Passkey'} ({pk.deviceType})</span>
+                  <Button size="sm" variant="danger" onClick={() => void revokePasskey(pk.id)} loading={revoking === pk.id}>Revoke</Button>
+                </li>
+              ))}
+              {passkeys.length === 0 && <p className="text-xs text-ink-muted">No passkeys registered.</p>}
+            </ul>
           )}
         </Surface>
 

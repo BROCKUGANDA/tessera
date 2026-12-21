@@ -51,8 +51,9 @@ export function verifyMfaChallenge(token: string): MfaChallengeClaims | null {
   }
 }
 
-// Single-process consumed-challenge registry (same deployment assumption as the
-// passkey challenge store). Prevents replay of one successful challenge token.
+// Single-process consumed-challenge registry (single-instance deployment today;
+// before any multi-instance rollout this must move to a shared store - see
+// docs/commercial-readiness/LAUNCH_DEPENDENCIES.md CHALLENGE_STORE seam).
 const consumed = new Map<string, number>();
 
 export function consumeMfaChallenge(claims: MfaChallengeClaims): boolean {

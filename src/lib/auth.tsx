@@ -58,8 +58,8 @@ interface AuthContextValue {
   error: string | null;
   refreshMe: () => Promise<MeResponse | null>;
   signInGoogle: () => Promise<MeResponse | null>;
-  signInEmail: (email: string, password: string) => Promise<MeResponse | null>;
-  signUpEmail: (displayName: string, email: string, password: string) => Promise<MeResponse | null>;
+  signInEmail: (email: string, password: string, refCode?: string) => Promise<MeResponse | null>;
+  signUpEmail: (displayName: string, email: string, password: string, refCode?: string) => Promise<MeResponse | null>;
   sendResetEmail: (email: string) => Promise<boolean>;
   resendVerification: () => Promise<boolean>;
   startSandbox: (persona?: RoleKey) => Promise<MeResponse | null>;
@@ -183,7 +183,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       try {
         const data = await apiJson<{ token?: string; mfaRequired?: boolean; challengeToken?: string }>('/api/v1/auth/workos/password/sign-in', {
           method: 'POST',
-          body: JSON.stringify({ email, password }),
+          body: JSON.stringify({ email, password, ref: refCode || '' }),
         });
         if (data.mfaRequired && data.challengeToken) {
           if (mountedRef.current) setMfaChallenge(data.challengeToken);

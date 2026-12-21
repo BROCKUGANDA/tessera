@@ -326,9 +326,14 @@ async function start() {
         res.status(404).json({ valid: false });
         return;
       }
-      await bypassScope(() =>
-        db.update(s.referralLinks).set({ clicks: sql`${s.referralLinks.clicks} + 1` }).where(eq(s.referralLinks.id, row.id)),
-      );
+      const cookieName = `refc_${row.id}`;
+      const alreadyCounted = String(req.headers.cookie || '').split(';').some((c) => c.trim().startsWith(`${cookieName}=`));
+      if (!alreadyCounted) {
+        await bypassScope(() =>
+          db.update(s.referralLinks).set({ clicks: sql`${s.referralLinks.clicks} + 1` }).where(eq(s.referralLinks.id, row.id)),
+        );
+        res.setHeader('Set-Cookie', `${cookieName}=1; Path=/; Max-Age=86400; SameSite=Lax`);
+      }
       res.json({ valid: true, code: row.code, label: row.label });
     } catch {
       res.status(500).json({ valid: false });
@@ -530,6 +535,21 @@ async function start() {
   // Bounded retry + dead-letter consumer over agent_task_retries (opt out via env).
   startRetryConsumer();
   startLifecycleScheduler();
+
+  // Production environment validation: fail fast instead of silently running with
+  // insecure or misbound security configuration (rule: no insecure fallbacks).
+  if (process.env['NODE_ENV'] === 'production') {
+    const problems: string[] = [];
+    const sessionSecret = (process.env['SESSION_SECRET'] || '').trim();
+    if (!sessionSecret || sessionSecret.length < 32) problems.push('SESSION_SECRET must be set to 32+ random characters in production.');
+    const rpId = (process.env['WEBAUTHN_RP_ID'] || '').trim();
+    if (!rpId || rpId === 'localhost') problems.push('WEBAUTHN_RP_ID must be set to the production relying-party domain in production.');
+    if (!(process.env['MFA_SECRET_ENCRYPTION_KEY'] || '').trim()) problems.push('MFA_SECRET_ENCRYPTION_KEY must be set in production (TOTP seeds fail closed without it).');
+    if (problems.length > 0) {
+      console.error('Production environment validation failed:\n' + problems.map((p) => ' - ' + p).join('\n'));
+      process.exit(1);
+    }
+  }
 
   const server = app.listen(PORT, '0.0.0.0', () => {
     console.log(`Tessera server listening on http://0.0.0.0:${PORT}`);

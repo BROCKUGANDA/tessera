@@ -1690,3 +1690,18 @@ export const savedViews = pgTable(
   },
   (t) => [index('idx_saved_views_user').on(t.userId, t.module)],
 );
+
+
+export const webauthnChallenges = pgTable(
+  'webauthn_challenges',
+  {
+    key: text('key').primaryKey(),
+    challenge: text('challenge').notNull(),
+    email: text('email').notNull().default(''),
+    userId: text('user_id'),
+    orgId: text('org_id'),
+    expiresAt: timestamp('expires_at').notNull(),
+    createdAt: timestamp('created_at').notNull().defaultNow(),
+  },
+  (t) => [index('idx_wa_challenges_expires').on(t.expiresAt)],
+);

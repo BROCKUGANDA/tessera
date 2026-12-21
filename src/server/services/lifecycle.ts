@@ -1,4 +1,4 @@
-import { and, eq, inArray, lt, ne, or } from 'drizzle-orm';
+import { and, eq, inArray, lt, ne, or, sql } from 'drizzle-orm';
 import { withSystemDb } from '../../db/index.ts';
 import * as s from '../../db/schema.ts';
 import { appendAuditEvent } from './audit.ts';
@@ -13,7 +13,7 @@ export function dunningGraceDays(): number { return positiveDays(process.env['BI
 export function scheduledDeletionAt(from: Date = new Date(), graceDays: number = deletionGraceDays()): Date { return new Date(from.getTime() + graceDays * 86_400_000); }
 function splitCode(raw: string | null | undefined) { if (!raw) return null; const [code, token] = raw.split('|'); return code?.startsWith('SUB_') ? { code, token: token || null } : null; }
 
-export interface LifecycleResult { purgedAccounts: number; skippedAccounts: number; purgedOrganizations: number; retentionRowsDeleted: number; billingTransitions: number; errors: string[]; }
+export interface LifecycleResult { purgedAccounts: number; skippedAccounts: number; purgedOrganizations: number; retentionRowsDeleted: number; billingTransitions: number; expiredProposals?: number; expiredConsents?: number; errors: string[]; }
 type SystemDb = Parameters<Parameters<typeof withSystemDb>[0]>[0];
 
 async function notifyAdmins(sys: SystemDb, organizationId: string, title: string, body: string, actionUrl: string) {
@@ -21,6 +21,68 @@ async function notifyAdmins(sys: SystemDb, organizationId: string, title: string
   for (const admin of admins) {
     await sys.insert(s.notifications).values({ id: `not_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`, organizationId, userId: admin.userId, kind: 'governance', title, body, actionUrl, read: false, isDemo: false }).catch((e) => console.error('Admin notification insert failed:', e instanceof Error ? e.message : e));
   }
+}
+
+export async function sweepExpiredIntroductions(now: Date, sys: SystemDb): Promise<number> {
+  let swept = 0;
+  try {
+    const stale = await sys
+      .select({ id: s.introductionProposals.id, organizationId: s.introductionProposals.organizationId })
+      .from(s.introductionProposals)
+      .where(
+        and(
+          or(eq(s.introductionProposals.state, 'awaiting_participant_approvals'), eq(s.introductionProposals.state, 'awaiting_connector_approval')),
+          lt(s.introductionProposals.expiresAt, now),
+          eq(s.introductionProposals.isDemo, false),
+        ),
+      );
+    for (const p of stale) {
+      await sys
+        .update(s.introductionProposals)
+        .set({ state: 'expired', updatedAt: now, version: sql`${s.introductionProposals.version} + 1` })
+        .where(eq(s.introductionProposals.id, p.id));
+      await appendAuditEvent({
+        organizationId: p.organizationId,
+        actorUserId: null,
+        actorLabel: 'lifecycle-sweeper',
+        action: 'introductions.proposal_expired',
+        resourceType: 'introduction_proposal',
+        resourceId: p.id,
+        outcome: 'allowed',
+        summary: 'Proposal expired server-side after approval deadline passed.',
+        correlationId: `sweep_${Date.now()}`,
+        isDemo: false,
+      }, sys).catch((e) => console.error('Expiry sweep audit insert failed:', e instanceof Error ? e.message : e));
+      swept += 1;
+    }
+  } catch (err) {
+    console.error('Expiry sweep failed:', err instanceof Error ? err.message : err);
+  }
+  return swept;
+}
+
+
+export async function sweepExpiredConsents(now: Date, sys: SystemDb): Promise<number> {
+  let swept = 0;
+  try {
+    const stale = await sys
+      .select({ id: s.consentRecords.id, organizationId: s.consentRecords.organizationId })
+      .from(s.consentRecords)
+      .where(
+        and(
+          eq(s.consentRecords.revocationState, 'active'),
+          lt(s.consentRecords.expiresAt, now),
+          eq(s.consentRecords.isDemo, false),
+        ),
+      );
+    for (const c of stale) {
+      await sys.update(s.consentRecords).set({ revocationState: 'expired' }).where(eq(s.consentRecords.id, c.id));
+      swept += 1;
+    }
+  } catch (err) {
+    console.error('Consent expiry sweep failed:', err instanceof Error ? err.message : err);
+  }
+  return swept;
 }
 
 export async function runLifecycleJobs(now: Date = new Date()): Promise<LifecycleResult> {
@@ -99,6 +161,12 @@ export async function runLifecycleJobs(now: Date = new Date()): Promise<Lifecycl
           result.billingTransitions += 1;
         }
       } catch (err) { result.errors.push(`billing ${sub.organizationId}: ${err instanceof Error ? err.message : String(err)}`); }
+    }
+    try {
+      result.expiredProposals = await sweepExpiredIntroductions(now, sys);
+      result.expiredConsents = await sweepExpiredConsents(now, sys);
+    } catch (err) {
+      result.errors.push(`expiry sweep: ${err instanceof Error ? err.message : String(err)}`);
     }
     return result;
   });

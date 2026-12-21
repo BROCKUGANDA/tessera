@@ -14,9 +14,25 @@ export function securityHeaders(req: Request, res: Response, next: NextFunction)
   if ((req.path || req.originalUrl || '').startsWith('/api')) {
     res.setHeader('Cache-Control', 'no-store');
   }
-  // Intentionally omit X-Frame-Options so AI Studio preview iframe embeds cleanly.
+  // Intentionally omit X-Frame-Options so AI Studio preview iframe embeds cleanly;
+  // CSP frame-ancestors keeps the same embed working while closing clickjacking.
   if (process.env['NODE_ENV'] === 'production') {
     res.setHeader('Strict-Transport-Security', 'max-age=31536000');
+    res.setHeader(
+      'Content-Security-Policy',
+      [
+        "default-src 'self'",
+        "script-src 'self'",
+        "style-src 'self' 'unsafe-inline'",
+        "img-src 'self' data: https:",
+        "font-src 'self'",
+        "connect-src 'self' https://api.workos.com https://*.googleapis.com https://*.firebaseio.com wss:",
+        "frame-ancestors 'self' https://aistudio.google.com",
+        "base-uri 'self'",
+        "form-action 'self'",
+        "object-src 'none'",
+      ].join('; '),
+    );
   }
   next();
 }
