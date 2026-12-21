@@ -8,7 +8,9 @@ import type { AuthedRequest } from '../middleware/auth.ts';
 import { clampAutonomyLevel, evaluatePolicy } from '../../domain/policyEngine.ts';
 import { validateExternalUrl } from '../../domain/securityGuards.ts';
 import { appendAuditEvent } from '../services/audit.ts';
+import { sendAccountDeletionScheduledEmail } from '../services/email.ts';
 import { featureGate, usageGate } from '../services/entitlements.ts';
+import { deletionGraceDays, scheduledDeletionAt } from '../services/lifecycle.ts';
 import { encryptOauthClientSecret } from '../services/a2aOauth.ts';
 import { dispatchA2ADiscovery } from '../services/a2aGateway.ts';
 import { MCP_TOOL_CATALOG, executeMcpTool } from '../services/mcpLayer.ts';
@@ -741,56 +743,49 @@ export function createAgentsRouter(): Router {
     }
   });
 
-  // POST /privacy/account/deletion-request (grace-period deletion request; consent revoked immediately)
   router.post('/privacy/account/deletion-request', async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
+      if (actor.isSandbox) { res.status(403).json({ error: 'Account deletion is disabled in the shared demonstration sandbox.' }); return; }
       const reason = String((req.body as { reason?: string })?.reason || '').slice(0, 400);
-      const [updated] = await db
-        .update(s.users)
-        .set({ status: 'pending_deletion', updatedAt: new Date() })
-        .where(and(eq(s.users.id, actor.userId), eq(s.users.status, 'active')))
-        .returning({ id: s.users.id, status: s.users.status });
-      if (!updated) {
-        res.status(409).json({ error: 'Account deletion request could not be filed (account not active).' });
-        return;
-      }
-      await db
-        .update(s.consentRecords)
-        .set({ revocationState: 'revoked' })
-        .where(and(eq(s.consentRecords.userId, actor.userId), eq(s.consentRecords.revocationState, 'active')));
-      await db
-        .update(s.suppressionRules)
-        .set({ active: false })
-        .where(and(eq(s.suppressionRules.organizationId, actor.organizationId), eq(s.suppressionRules.subjectKey, actor.userId)));
-      await appendAuditEvent({
-        organizationId: actor.organizationId,
-        actorUserId: actor.userId,
-        actorLabel: actor.displayName,
-        action: 'privacy.account_deletion_requested',
-        resourceType: 'user',
-        resourceId: actor.userId,
-        outcome: 'allowed',
-        summary: `Account deletion requested (grace period pending_deletion). Linked consents revoked and suppression rules disabled.${reason ? ` Reason: ${reason}` : ''}`,
-        correlationId: req.correlationId,
-        isDemo: actor.isSandbox,
-      });
-      res.json({ ok: true, status: 'pending_deletion', consentRevoked: true });
-    } catch {
-      res.status(500).json({ error: 'Unable to file account deletion request.' });
-    }
+      const now = new Date();
+      const scheduledFor = scheduledDeletionAt(now);
+      const [updated] = await db.update(s.users).set({ status: 'pending_deletion', updatedAt: now }).where(and(eq(s.users.id, actor.userId), eq(s.users.status, 'active'))).returning({ id: s.users.id, email: s.users.email, displayName: s.users.displayName });
+      if (!updated) { res.status(409).json({ error: 'Account deletion request could not be filed (account not active).' }); return; }
+      await db.update(s.sessions).set({ revoked: true }).where(eq(s.sessions.userId, actor.userId));
+      await db.update(s.consentRecords).set({ revocationState: 'revoked' }).where(and(eq(s.consentRecords.userId, actor.userId), eq(s.consentRecords.revocationState, 'active')));
+      await db.update(s.suppressionRules).set({ active: false }).where(and(eq(s.suppressionRules.organizationId, actor.organizationId), eq(s.suppressionRules.subjectKey, actor.userId)));
+      await appendAuditEvent({ organizationId: actor.organizationId, actorUserId: actor.userId, actorLabel: actor.displayName, action: 'privacy.account_deletion_requested', resourceType: 'user', resourceId: actor.userId, outcome: 'allowed', summary: `Account deletion requested; writes disabled immediately, purge scheduled for ${scheduledFor.toISOString()}.${reason ? ` Reason: ${reason}` : ''}`, correlationId: req.correlationId, isDemo: false });
+      void sendAccountDeletionScheduledEmail(updated.email, updated.displayName, scheduledFor.toUTCString()).catch(() => {});
+      res.json({ ok: true, status: 'pending_deletion', consentRevoked: true, graceDays: deletionGraceDays(), scheduledDeletionAt: scheduledFor.toISOString() });
+    } catch { res.status(500).json({ error: 'Unable to file account deletion request.' }); }
+  });
+
+  router.post('/privacy/account/deletion-cancel', async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      const [updated] = await db.update(s.users).set({ status: 'active', updatedAt: new Date() }).where(and(eq(s.users.id, actor.userId), eq(s.users.status, 'pending_deletion'))).returning({ id: s.users.id });
+      if (!updated) { res.status(409).json({ error: 'No pending deletion request exists for this account.' }); return; }
+      await appendAuditEvent({ organizationId: actor.organizationId, actorUserId: actor.userId, actorLabel: actor.displayName, action: 'privacy.account_deletion_cancelled', resourceType: 'user', resourceId: actor.userId, summary: 'Cancelled scheduled account deletion before purge.', correlationId: req.correlationId, isDemo: false });
+      res.json({ ok: true, status: 'active' });
+    } catch { res.status(500).json({ error: 'Unable to cancel account deletion request.' }); }
   });
 
   router.get('/privacy/export', async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
-      const [profile, intents, offers, consents, blocks, memories] = await Promise.all([
+      const [profile, intents, offers, consents, blocks, memories, notes, tasks, meetings, savedViews, relationships] = await Promise.all([
         db.select().from(s.userProfiles).where(eq(s.userProfiles.userId, actor.userId)),
         db.select().from(s.intents).where(eq(s.intents.userId, actor.userId)),
         db.select().from(s.offers).where(eq(s.offers.userId, actor.userId)),
         db.select().from(s.consentRecords).where(eq(s.consentRecords.userId, actor.userId)),
         db.select().from(s.blocks).where(eq(s.blocks.userId, actor.userId)),
         db.select().from(s.agentMemories).where(eq(s.agentMemories.userId, actor.userId)),
+        db.select().from(s.relationshipNotes).where(eq(s.relationshipNotes.ownerUserId, actor.userId)),
+        db.select().from(s.followUpTasks).where(eq(s.followUpTasks.ownerUserId, actor.userId)),
+        db.select().from(s.meetings).where(eq(s.meetings.ownerUserId, actor.userId)),
+        db.select().from(s.savedViews).where(eq(s.savedViews.userId, actor.userId)),
+        db.select().from(s.relationships).where(eq(s.relationships.ownerUserId, actor.userId)),
       ]);
       await appendAuditEvent({
         organizationId: actor.organizationId,
@@ -814,6 +809,11 @@ export function createAgentsRouter(): Router {
         consentRecords: consents,
         blocks,
         agentMemories: memories,
+        relationshipNotes: notes,
+        relationships,
+        followUpTasks: tasks,
+        meetings,
+        savedViews,
       });
     } catch {
       res.status(500).json({ error: 'Unable to export data.' });

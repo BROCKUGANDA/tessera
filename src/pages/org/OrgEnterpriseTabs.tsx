@@ -817,6 +817,8 @@ export function SecuritySsoTab({
 
   const [caseSubject, setCaseSubject] = useState('');
   const [caseDesc, setCaseDesc] = useState('');
+  const [caseCategory, setCaseCategory] = useState('enterprise_admin');
+  const [casePriority, setCasePriority] = useState('normal');
   const [savingCase, setSavingCase] = useState(false);
 
   const load = useCallback(async () => {
@@ -919,7 +921,7 @@ export function SecuritySsoTab({
     try {
       await apiJson('/api/v1/org/support', {
         method: 'POST',
-        body: JSON.stringify({ subject: caseSubject, description: caseDesc, category: 'governance' }),
+        body: JSON.stringify({ subject: caseSubject, description: caseDesc, category: caseCategory, priority: casePriority }),
       });
       setCaseSubject('');
       setCaseDesc('');
@@ -1149,6 +1151,10 @@ export function SecuritySsoTab({
             <Field label="Subject" required>
               <Input required value={caseSubject} onChange={(e) => setCaseSubject(e.target.value)} placeholder="Request SAML SSO activation" />
             </Field>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field label="Category"><Select value={caseCategory} onChange={(e) => setCaseCategory(e.target.value)}><option value="enterprise_admin">Enterprise administration</option><option value="account_access">Account access</option><option value="billing">Billing</option><option value="agent_operation">Agent operation</option><option value="discovery">Discovery</option><option value="introductions">Introductions</option><option value="consent_privacy">Consent & privacy</option><option value="integrations">Integrations</option><option value="security">Security concern</option><option value="data_export_deletion">Data export & deletion</option></Select></Field>
+              <Field label="Priority"><Select value={casePriority} onChange={(e) => setCasePriority(e.target.value)}><option value="low">Low</option><option value="normal">Normal</option><option value="high">High</option><option value="urgent">Urgent / security</option></Select></Field>
+            </div>
             <Field label="Description" required>
               <Textarea required rows={3} value={caseDesc} onChange={(e) => setCaseDesc(e.target.value)} />
             </Field>

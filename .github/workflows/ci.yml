@@ -15,6 +15,7 @@ jobs:
         with:
           node-version: '22'
       - run: npm ci --legacy-peer-deps
+      - run: npm run security:scan
       - run: npx tsc --noEmit
       - run: npm test
       - run: npm run build
@@ -27,4 +28,5 @@ jobs:
         with:
           node-version: '22'
       - run: npm ci --legacy-peer-deps
-      - run: npm audit --audit-level=moderate || true
+      - run: npm audit --audit-level=high
+      - run: mkdir -p docs/commercial-readiness/evidence/engineering && npm run sbom

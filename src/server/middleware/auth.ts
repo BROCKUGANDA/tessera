@@ -32,6 +32,7 @@ export interface AuthActor {
   platformRole: 'user' | 'platform_admin';
   isSandbox: boolean;
   sandboxPersona?: RoleKey;
+  accountStatus?: 'active' | 'deactivated' | 'pending_deletion';
 }
 
 export interface AuthedRequest extends Request {
@@ -129,6 +130,7 @@ export async function requireAuth(
         role: 'member',
         platformRole: 'user',
         isSandbox: keyRow.isDemo,
+        accountStatus: 'active',
       };
       next();
       return;
@@ -168,6 +170,7 @@ export async function requireAuth(
         platformRole: verified.persona === 'platform_admin' ? 'platform_admin' : 'user',
         isSandbox: true,
         sandboxPersona: verified.persona,
+        accountStatus: 'active',
       };
       next();
       return;
@@ -236,6 +239,7 @@ export async function requireAuth(
       role: isAdmin ? 'platform_admin' : roleKey,
       platformRole: isAdmin ? 'platform_admin' : 'user',
       isSandbox: false,
+      accountStatus: (userRow.status as AuthActor['accountStatus']) || 'active',
     };
     next();
     return;
@@ -329,6 +333,7 @@ export async function requireAuth(
       role: platformRole === 'platform_admin' ? 'platform_admin' : roleKey,
       platformRole,
       isSandbox: false,
+      accountStatus: (userRow.status as AuthActor['accountStatus']) || 'active',
     };
     next();
   } catch (err) {

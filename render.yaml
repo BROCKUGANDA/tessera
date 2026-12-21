@@ -47,3 +47,9 @@ services:
         sync: false
       - key: FIREBASE_PROJECT_ID
         sync: false
+      - key: ENABLE_LIFECYCLE_JOBS
+        value: "true"
+      - key: PRIVACY_DELETION_GRACE_DAYS
+        value: "30"
+      - key: BILLING_DUNNING_GRACE_DAYS
+        value: "7"

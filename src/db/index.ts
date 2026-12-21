@@ -100,6 +100,17 @@ export async function bypassScope<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
+export async function withSystemDb<T>(fn: (database: NodePgDatabase<typeof schema>) => Promise<T>): Promise<T> {
+  const client = await pool.connect();
+  try {
+    try { await client.query('SET ROLE platform_admin'); } catch { /* role missing */ }
+    return await fn(drizzle(client, { schema }));
+  } finally {
+    try { await client.query('RESET ROLE'); } catch { /* gone */ }
+    client.release();
+  }
+}
+
 /** The tenant-scoped context of the request currently being served, if any. */
 export function getTenantContext(): TenantRequestContext | undefined {
   return tenantAls.getStore();

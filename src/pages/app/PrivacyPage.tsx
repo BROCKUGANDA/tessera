@@ -42,6 +42,7 @@ export function PrivacyPage() {
   const [blockReason, setBlockReason] = useState('');
   const [addingBlock, setAddingBlock] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [deletionBusy, setDeletionBusy] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -102,6 +103,22 @@ export function PrivacyPage() {
     }
   };
 
+  const handleRequestDeletion = async () => {
+    if (!window.confirm('Schedule your account for deletion? Writes stop immediately and you have a grace period to cancel.')) return;
+    setDeletionBusy(true);
+    try {
+      const res = await apiJson<{ scheduledDeletionAt: string }>('/api/v1/privacy/account/deletion-request', { method: 'POST', body: JSON.stringify({ reason: 'Requested from Privacy Center' }) });
+      pushToast(`Deletion scheduled for ${new Date(res.scheduledDeletionAt).toLocaleDateString()}.`, 'ok');
+      await load();
+    } catch (err) { pushToast(err instanceof Error ? err.message : 'Unable to request account deletion.', 'danger'); }
+    finally { setDeletionBusy(false); }
+  };
+  const handleCancelDeletion = async () => {
+    setDeletionBusy(true);
+    try { await apiJson('/api/v1/privacy/account/deletion-cancel', { method: 'POST', body: JSON.stringify({}) }); pushToast('Account deletion cancelled.', 'ok'); await load(); }
+    catch (err) { pushToast(err instanceof Error ? err.message : 'No pending deletion request.', 'danger'); }
+    finally { setDeletionBusy(false); }
+  };
   const handleExport = async () => {
     setExporting(true);
     try {
@@ -304,10 +321,12 @@ export function PrivacyPage() {
             </ol>
           </Surface>
 
-          <Alert tone="info" title="Account deletion & data retention">
-            {me?.actor.isSandbox
-              ? 'This is a synthetic demonstration sandbox. Use the reset control in the top bar to restore its initial state.'
-              : 'To request permanent tenant or account deletion, export your archive first and submit a case via the Contact page.'}
+          <Alert tone={me?.actor.accountStatus === 'pending_deletion' ? 'warn' : 'info'} title="Account deletion & data retention">
+            {me?.actor.isSandbox ? 'This is a synthetic demonstration sandbox. Use the reset control in the top bar to restore its initial state.' : me?.actor.accountStatus === 'pending_deletion' ? (
+              <div className="space-y-3"><p>Your account is pending deletion. Writes are disabled; export and cancellation remain available during the grace period.</p><Button size="sm" variant="secondary" loading={deletionBusy} onClick={handleCancelDeletion}>Cancel deletion request</Button></div>
+            ) : (
+              <div className="space-y-3"><p>Export your archive first. Requesting deletion revokes active consents, blocks writes, and schedules purge after the grace period. Information already lawfully disclosed in a completed introduction cannot be recalled from the recipient.</p><Button size="sm" variant="secondary" loading={deletionBusy} onClick={handleRequestDeletion}>Request account deletion</Button></div>
+            )}
           </Alert>
         </div>
       )}

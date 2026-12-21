@@ -39,6 +39,7 @@ import { isAiConfigured } from './src/server/services/ai.ts';
 import { getPaystackMode, isPaystackConfigured } from './src/server/services/paystack.ts';
 import { webhookEncryptionConfigured } from './src/server/services/webhookSecrets.ts';
 import { startRetryConsumer } from './src/server/services/agentTaskRetry.ts';
+import { startLifecycleScheduler } from './src/server/services/lifecycle.ts';
 import { tenantLocked } from './src/domain/edgeFallbacks.ts';
 import type { RoleKey } from './src/domain/policyEngine.ts';
 
@@ -60,7 +61,16 @@ const requireAuthScoped = (req: AuthedRequest, res: Response, next: NextFunction
 };
 const IS_PROD = process.env['NODE_ENV'] === 'production';
 
+function validateProductionConfig(): void {
+  if (!IS_PROD) return;
+  const required = ['SQL_HOST', 'SQL_USER', 'SQL_PASSWORD', 'SQL_DB_NAME', 'SESSION_SECRET'] as const;
+  const missing = required.filter((key) => !(process.env[key] || '').trim());
+  if (missing.length > 0) throw new Error(`Missing required production configuration: ${missing.join(', ')}`);
+  if ((process.env['SESSION_SECRET'] || '').trim().length < 32) throw new Error('SESSION_SECRET must be at least 32 characters in production.');
+}
+
 async function start() {
+  validateProductionConfig();
   if (!webhookEncryptionConfigured()) {
     console.warn('WEBHOOK_SECRET_ENCRYPTION_KEY is not set: webhook signing secrets are stored raw at rest.');
   }
@@ -388,7 +398,7 @@ async function start() {
   // they can open a support case without an administrator account.
   const orgAdminRole = requireRole('org_admin', 'platform_admin');
   app.use('/api/v1/org', requireAuthScoped, (req, res, next) => {
-    if (req.method === 'POST' && req.path === '/support') {
+    if ((req.method === 'POST' || req.method === 'GET') && req.path === '/support') {
       next();
       return;
     }
@@ -402,10 +412,15 @@ async function start() {
     try {
       const actor = req.actor;
       const readOnly = req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS';
-      if (!actor || readOnly || actor.isSandbox || actor.platformRole === 'platform_admin') {
-        next();
-        return;
+      if (!actor) { next(); return; }
+      if (actor.accountStatus === 'pending_deletion' && !readOnly) {
+        const allowedWhilePending = req.path.startsWith('/privacy/account/deletion-cancel') || req.path.startsWith('/privacy/account/deletion-request');
+        if (!allowedWhilePending) {
+          res.status(423).json({ error: 'Your account is pending deletion. Only export and cancellation of deletion are available.', code: 'ACCOUNT_PENDING_DELETION' });
+          return;
+        }
       }
+      if (readOnly || actor.isSandbox || actor.platformRole === 'platform_admin') { next(); return; }
       const [org] = await db
         .select({ status: s.organizations.status })
         .from(s.organizations)
@@ -514,6 +529,7 @@ async function start() {
 
   // Bounded retry + dead-letter consumer over agent_task_retries (opt out via env).
   startRetryConsumer();
+  startLifecycleScheduler();
 
   const server = app.listen(PORT, '0.0.0.0', () => {
     console.log(`Tessera server listening on http://0.0.0.0:${PORT}`);

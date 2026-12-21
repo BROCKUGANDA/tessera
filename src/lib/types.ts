@@ -9,6 +9,7 @@ export interface ActorContext {
   role: RoleKey;
   platformRole: 'user' | 'platform_admin';
   isSandbox: boolean;
+  accountStatus?: 'active' | 'deactivated' | 'pending_deletion';
 }
 
 export interface UserRecord {

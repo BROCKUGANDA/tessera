@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { Router, type Request, type Response } from 'express';
-import { and, desc, eq } from 'drizzle-orm';
+import { and, desc, eq, like, ne, or } from 'drizzle-orm';
 import { z } from 'zod';
 import { db, bypassScope } from '../../db/index.ts';
 import * as s from '../../db/schema.ts';
@@ -15,15 +15,9 @@ import {
 } from '../../domain/billingAndTools.ts';
 import { verifyPaystackWebhookSignature } from '../../domain/securityGuards.ts';
 import { requireRole, type AuthedRequest } from '../middleware/auth.ts';
-import { appendAuditEvent } from '../services/audit.ts';
-import {
-  activateSubscriptionFromTransaction,
-  getPaystackMode,
-  getPaystackWebhookSecret,
-  initializePaystackTransaction,
-  isPaystackConfigured,
-  verifyPaystackTransaction,
-} from '../services/paystack.ts';
+import { appendAuditEvent, recordSecurityEvent } from '../services/audit.ts';
+import { sendPaymentFailedEmail } from '../services/email.ts';
+import { activateSubscriptionFromTransaction, ensurePaystackPlan, expectedRenewalCharge, getPaystackMode, getPaystackWebhookSecret, initializePaystackTransaction, isPaystackConfigured, parsePaystackPlanName, paystackPlanName, verifyPaystackTransaction } from '../services/paystack.ts';
 
 const quoteSchema = z.object({
   planKey: z.enum(['professional', 'team', 'network', 'enterprise']),
@@ -75,113 +69,85 @@ function getAppOrigin(req: Request): string {
 /**
  * Mounted BEFORE express.json() using express.raw({ type: 'application/json' }).
  */
+function webhookString(v: unknown): string { return typeof v === 'string' ? v : ''; }
 export function createPaystackWebhookHandler() {
   return async (req: Request, res: Response): Promise<void> => {
-    const rawBody = Buffer.isBuffer(req.body)
-      ? req.body
-      : Buffer.from(typeof req.body === 'string' ? req.body : JSON.stringify(req.body || ''), 'utf8');
+    const rawBody = Buffer.isBuffer(req.body) ? req.body : Buffer.from(typeof req.body === 'string' ? req.body : JSON.stringify(req.body || ''), 'utf8');
     const sig = req.headers['x-paystack-signature'] as string | undefined;
     const secret = getPaystackWebhookSecret();
-
-    if (!secret) {
-      res.status(503).json({ error: 'Paystack webhook secret is not configured.' });
-      return;
+    if (!secret) { res.status(503).json({ error: 'Paystack webhook secret is not configured.' }); return; }
+    if (!verifyPaystackWebhookSignature(rawBody, sig, secret)) {
+      await bypassScope(() => db.insert(s.webhookEvents).values({ id: `wev_${crypto.randomBytes(6).toString('hex')}`, organizationId: null, providerKey: 'paystack', eventType: 'invalid_signature', signatureVerified: false, status: 'rejected', payloadSummary: 'Rejected invalid Paystack signature.' }).catch(() => {}));
+      res.status(401).json({ error: 'Invalid webhook signature.' }); return;
     }
-
     let parsed: { event?: string; data?: Record<string, unknown> } = {};
-    try {
-      parsed = JSON.parse(rawBody.toString('utf8')) as { event?: string; data?: Record<string, unknown> };
-    } catch {
-      res.status(400).json({ error: 'Malformed webhook payload.' });
-      return;
-    }
-    const valid = verifyPaystackWebhookSignature(rawBody, sig, secret);
-
+    try { parsed = JSON.parse(rawBody.toString('utf8')); } catch { res.status(400).json({ error: 'Malformed webhook payload.' }); return; }
     const eventType = String(parsed.event || 'unknown');
-    const reference = String(parsed.data?.['reference'] || '');
-
-    if (!valid) {
-      await bypassScope(() =>
-        db.insert(s.webhookEvents).values({
-          id: `wev_${crypto.randomBytes(6).toString('hex')}`,
-          organizationId: null,
-          providerKey: 'paystack',
-          eventType,
-          signatureVerified: false,
-          status: 'rejected',
-          payloadSummary: `Rejected invalid signature for event ${eventType}.`,
-        }).catch(() => {}),
-      );
-      res.status(401).json({ error: 'Invalid webhook signature.' });
-      return;
-    }
-
-    await bypassScope(async () => {
-    try {
-      let orgId: string | null = null;
-      if (reference) {
-        const [tx] = await db
-          .select()
-          .from(s.paystackTransactions)
-          .where(eq(s.paystackTransactions.reference, reference));
-        if (tx) {
-          orgId = tx.organizationId;
-          if (eventType === 'charge.success') {
-            const paidAmount = Number(parsed.data?.['amount'] || 0);
-            const auth = (parsed.data?.['authorization'] || {}) as Record<string, string>;
-            const customer = (parsed.data?.['customer'] || {}) as Record<string, string>;
-            const eventCurrency = String(parsed.data?.['currency'] || tx.currency || '');
-            if (eventCurrency !== tx.currency) {
-              await db.insert(s.webhookEvents).values({
-                id: `wev_${crypto.randomBytes(6).toString('hex')}`,
-                organizationId: tx.organizationId,
-                providerKey: 'paystack',
-                eventType,
-                signatureVerified: true,
-                status: 'rejected',
-                payloadSummary: `Rejected charge.success with currency mismatch (${eventCurrency} vs ${tx.currency}).`,
-              }).catch(() => {});
-            } else if (paidAmount >= tx.amountMinor) {
-              await activateSubscriptionFromTransaction(tx.id, {
-                actorLabel: 'Paystack Webhook',
-                channel: String(parsed.data?.['channel'] || tx.channel),
-                gatewayResponse: String(parsed.data?.['gateway_response'] || 'Webhook charge.success'),
-                cardBrand: auth['brand'] || auth['card_type'] || null,
-                cardLast4: auth['last4'] || null,
-                cardBank: auth['bank'] || null,
-                customerCode: customer['customer_code'] || null,
-              });
-            }
-          } else if (eventType === 'invoice.payment_failed') {
-            await db
-              .update(s.subscriptions)
-              .set({ status: 'past_due', updatedAt: new Date() })
-              .where(eq(s.subscriptions.organizationId, tx.organizationId));
-          } else if (eventType === 'subscription.disable') {
-            await db
-              .update(s.subscriptions)
-              .set({ cancelAtPeriodEnd: true, updatedAt: new Date() })
-              .where(eq(s.subscriptions.organizationId, tx.organizationId));
-          }
-        }
-      }
-
-      await db.insert(s.webhookEvents).values({
-        id: `wev_${crypto.randomBytes(6).toString('hex')}`,
-        organizationId: orgId,
-        providerKey: 'paystack',
-        eventType,
-        signatureVerified: true,
-        status: 'processed',
-        payloadSummary: reference ? `${eventType} · ref ${reference}` : eventType,
-      });
-
-      res.status(200).json({ received: true });
-    } catch (err) {
-      console.error('Paystack webhook processing error:', err instanceof Error ? err.message : err);
-      res.status(500).json({ error: 'Webhook processing error.' });
-    }
+    const data = (parsed.data || {}) as Record<string, unknown>;
+    const reference = webhookString(data['reference']);
+    const customer = (data['customer'] && typeof data['customer'] === 'object' ? data['customer'] : {}) as Record<string, unknown>;
+    const planObj = (data['plan'] && typeof data['plan'] === 'object' ? data['plan'] : {}) as Record<string, unknown>;
+    const metadata = (data['metadata'] && typeof data['metadata'] === 'object' ? data['metadata'] : {}) as Record<string, unknown>;
+    const auth = (data['authorization'] && typeof data['authorization'] === 'object' ? data['authorization'] : {}) as Record<string, unknown>;
+    const fingerprint = `${eventType}:${webhookString(data['id']) || webhookString(data['invoice_code']) || reference || webhookString(data['subscription_code']) || webhookString(customer['customer_code'])}`;
+    const eventId = `wev_${crypto.createHash('sha256').update(fingerprint || rawBody.toString('utf8')).digest('hex').slice(0, 24)}`;
+    const claim = await bypassScope(async () => {
+      const ins = await db.insert(s.webhookEvents).values({ id: eventId, organizationId: null, providerKey: 'paystack', eventType, signatureVerified: true, status: 'processing', payloadSummary: reference ? `${eventType} · ref ${reference}` : eventType }).onConflictDoNothing().returning({ id: s.webhookEvents.id });
+      if (ins.length) return { duplicate: false };
+      const [existing] = await db.select().from(s.webhookEvents).where(eq(s.webhookEvents.id, eventId));
+      if (existing?.status === 'processed') return { duplicate: true };
+      const reclaimed = await db.update(s.webhookEvents).set({ status: 'processing' }).where(and(eq(s.webhookEvents.id, eventId), ne(s.webhookEvents.status, 'processing'))).returning({ id: s.webhookEvents.id });
+      return { duplicate: reclaimed.length === 0 };
     });
+    if (claim.duplicate) { res.status(200).json({ received: true, duplicate: true }); return; }
+    const result = await bypassScope(async () => {
+      let orgId: string | null = null;
+      try {
+        const parsedPlan = parsePaystackPlanName(webhookString(planObj['name']));
+        const resolveOrg = async () => {
+          const metaOrg = webhookString(metadata['organization_id']);
+          if (metaOrg) { const [sub] = await db.select().from(s.subscriptions).where(eq(s.subscriptions.organizationId, metaOrg)); if (sub) return { organizationId: metaOrg, subscription: sub }; }
+          if (parsedPlan?.organizationId) { const [sub] = await db.select().from(s.subscriptions).where(eq(s.subscriptions.organizationId, parsedPlan.organizationId)); if (sub) return { organizationId: parsedPlan.organizationId, subscription: sub }; }
+          if (reference) { const [tx] = await db.select().from(s.paystackTransactions).where(eq(s.paystackTransactions.reference, reference)); if (tx) { const [sub] = await db.select().from(s.subscriptions).where(eq(s.subscriptions.organizationId, tx.organizationId)); return { organizationId: tx.organizationId, subscription: sub ?? null }; } }
+          const subCode = webhookString(data['subscription_code']);
+          if (subCode) { const [sub] = await db.select().from(s.subscriptions).where(or(eq(s.subscriptions.paystackSubscriptionCode, subCode), like(s.subscriptions.paystackSubscriptionCode, `${subCode}|%`))); if (sub) return { organizationId: sub.organizationId, subscription: sub }; }
+          const custCode = webhookString(customer['customer_code']);
+          if (custCode) { const [sub] = await db.select().from(s.subscriptions).where(eq(s.subscriptions.paystackCustomerCode, custCode)); if (sub) return { organizationId: sub.organizationId, subscription: sub }; }
+          return { organizationId: null, subscription: null };
+        };
+        const resolved = await resolveOrg(); orgId = resolved.organizationId;
+        if (eventType === 'charge.success') {
+          const paid = Number(data['amount'] || 0); const currency = String(data['currency'] || '').toUpperCase();
+          let tx: typeof s.paystackTransactions.$inferSelect | null = null;
+          if (reference) { const [row] = await db.select().from(s.paystackTransactions).where(eq(s.paystackTransactions.reference, reference)); tx = row ?? null; }
+          if (!tx && resolved.organizationId && resolved.subscription && reference) {
+            const exp = expectedRenewalCharge(resolved.subscription);
+            if (currency !== exp.currency || paid < exp.amountMinor) { await db.update(s.webhookEvents).set({ status: 'rejected', organizationId: resolved.organizationId, payloadSummary: `Rejected renewal ${currency}/${paid}.` }).where(eq(s.webhookEvents.id, eventId)); await recordSecurityEvent({ organizationId: resolved.organizationId, severity: 'medium', eventType: 'billing.renewal_amount_mismatch', summary: `Rejected Paystack renewal ${reference} with unexpected amount/currency.` }); return { status: 200, body: { received: true, rejected: true } }; }
+            const [inserted] = await db.insert(s.paystackTransactions).values({ id: `ptx_${crypto.randomBytes(6).toString('hex')}`, organizationId: resolved.organizationId, userId: null, reference, planKey: resolved.subscription.planKey, billingCycle: resolved.subscription.billingCycle, currency: exp.currency, amountMinor: paid, amountUsd: exp.amountUsd, extraSeats: resolved.subscription.extraSeats, addons: Array.isArray(resolved.subscription.addons) ? resolved.subscription.addons : [], channel: String(data['channel'] || 'card'), status: 'initialized', mode: 'live', gatewayResponse: 'Renewal charge.success received', isDemo: false }).onConflictDoNothing().returning();
+            tx = inserted ?? (await db.select().from(s.paystackTransactions).where(eq(s.paystackTransactions.reference, reference)))[0] ?? null;
+          }
+          if (tx) {
+            orgId = tx.organizationId;
+            if (currency !== tx.currency.toUpperCase()) await recordSecurityEvent({ organizationId: tx.organizationId, severity: 'medium', eventType: 'billing.webhook_currency_mismatch', summary: `Rejected charge.success currency mismatch (${currency} vs ${tx.currency}).` });
+            else if (paid >= tx.amountMinor) await activateSubscriptionFromTransaction(tx.id, { actorLabel: 'Paystack Webhook', channel: String(data['channel'] || tx.channel), gatewayResponse: String(data['gateway_response'] || 'Webhook charge.success'), cardBrand: webhookString(auth['brand']) || webhookString(auth['card_type']) || null, cardLast4: webhookString(auth['last4']) || null, cardBank: webhookString(auth['bank']) || null, customerCode: webhookString(customer['customer_code']) || null });
+          }
+        } else if (eventType === 'subscription.create' && resolved.organizationId) {
+          const subCode = webhookString(data['subscription_code']); const token = webhookString(data['email_token']); const next = webhookString(data['next_payment_date']); const nextDate = next && !Number.isNaN(new Date(next).getTime()) ? new Date(next) : null;
+          if (subCode) await db.update(s.subscriptions).set({ paystackSubscriptionCode: token ? `${subCode}|${token}` : subCode, ...(webhookString(customer['customer_code']) ? { paystackCustomerCode: webhookString(customer['customer_code']) } : {}), ...(nextDate ? { renewsAt: nextDate } : {}), updatedAt: new Date() }).where(eq(s.subscriptions.organizationId, resolved.organizationId));
+        } else if (eventType === 'subscription.not_renew' && resolved.organizationId) await db.update(s.subscriptions).set({ cancelAtPeriodEnd: true, updatedAt: new Date() }).where(eq(s.subscriptions.organizationId, resolved.organizationId));
+        else if (eventType === 'subscription.enable' && resolved.organizationId) await db.update(s.subscriptions).set({ status: 'active', cancelAtPeriodEnd: false, cancelledReason: null, updatedAt: new Date() }).where(eq(s.subscriptions.organizationId, resolved.organizationId));
+        else if (eventType === 'subscription.disable' && resolved.organizationId) await db.update(s.subscriptions).set({ status: 'cancelled', cancelAtPeriodEnd: true, cancelledReason: 'Paystack subscription disabled', updatedAt: new Date() }).where(eq(s.subscriptions.organizationId, resolved.organizationId));
+        else if (eventType === 'invoice.payment_failed' && resolved.organizationId) {
+          await db.update(s.subscriptions).set({ status: 'past_due', updatedAt: new Date() }).where(eq(s.subscriptions.organizationId, resolved.organizationId));
+          await appendAuditEvent({ organizationId: resolved.organizationId, actorUserId: null, actorLabel: 'Paystack Webhook', action: 'billing.payment_failed', resourceType: 'subscription', resourceId: resolved.subscription?.id || resolved.organizationId, summary: 'Renewal payment failed; subscription marked past_due.' });
+          const [profile] = await db.select().from(s.billingProfiles).where(eq(s.billingProfiles.organizationId, resolved.organizationId));
+          if (profile?.billingEmail) void sendPaymentFailedEmail(profile.billingEmail, resolved.subscription?.planName || 'Tessera').catch(() => {});
+        } else if (eventType === 'charge.failed' && reference) await db.update(s.paystackTransactions).set({ status: 'failed', gatewayResponse: String(data['gateway_response'] || 'Charge failed') }).where(and(eq(s.paystackTransactions.reference, reference), eq(s.paystackTransactions.status, 'initialized')));
+        await db.update(s.webhookEvents).set({ organizationId: orgId, status: 'processed', payloadSummary: reference ? `${eventType} · ref ${reference}` : eventType }).where(eq(s.webhookEvents.id, eventId));
+        return { status: 200, body: { received: true } };
+      } catch (err) { console.error('Paystack webhook processing error:', err instanceof Error ? err.message : err); await db.update(s.webhookEvents).set({ organizationId: orgId, status: 'failed', payloadSummary: `${eventType} failed processing` }).where(eq(s.webhookEvents.id, eventId)).catch(() => {}); return { status: 500, body: { error: 'Webhook processing error.' } }; }
+    });
+    res.status(result.status).json(result.body);
   };
 }
 
@@ -428,12 +394,14 @@ export function createBillingRouter(): Router {
       }
 
       const callbackUrl = `${getAppOrigin(req)}/org/checkout?reference=${encodeURIComponent(reference)}`;
+      const planCode = await ensurePaystackPlan({ name: paystackPlanName({ organizationId: actor.organizationId, planKey: quote.planKey as PlanKey, billingCycle: quote.billingCycle, totalSeats: quote.totalSeats, addonKeys: quote.addonKeys, currency: settlementCurrency }), interval: quote.billingCycle === 'annual' ? 'annually' : 'monthly', amountMinor: settlementAmountMinor, currency: settlementCurrency });
       const init = await initializePaystackTransaction({
         email: customerEmail,
         amountMinor: settlementAmountMinor,
         currency: settlementCurrency,
         reference,
         callbackUrl,
+        planCode,
         channels: [d.channel, 'card', 'bank_transfer'].filter((v, i, arr) => arr.indexOf(v) === i),
         metadata: {
           organization_id: actor.organizationId,
@@ -590,7 +558,7 @@ export function createBillingRouter(): Router {
       }
 
       const verified = await verifyPaystackTransaction(reference);
-      if (verified.status === 'success' && verified.amount >= tx.amountMinor) {
+      if (verified.status === 'success' && verified.currency.toUpperCase() === tx.currency.toUpperCase() && verified.amount >= tx.amountMinor) {
         const result = await activateSubscriptionFromTransaction(tx.id, {
           actorUserId: actor.userId,
           actorLabel: actor.displayName,

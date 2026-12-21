@@ -137,6 +137,12 @@ export async function sendBillingReceiptEmail(to: string, amount: string, plan: 
   return send(to, `Payment received — ${escHtml(plan)}`, shell('Payment received', `<p>Thank you. Your payment of ${escHtml(amount)} for the ${escHtml(plan)} plan has been processed.</p><a class="btn" href="${escHtml(appUrl())}/org/billing">View billing</a>`));
 }
 
+export async function sendPaymentFailedEmail(to: string, plan: string): Promise<boolean> {
+  return send(to, `Action needed: payment failed for ${escHtml(plan)} — Tessera`, shell('Payment failed', `<p>We could not process the latest renewal for ${escHtml(plan)}. Your data is safe during the short grace period. Update billing to restore recurring billing.</p><a class="btn" href="${escHtml(appUrl())}/org/billing">Update billing</a>`));
+}
+export async function sendAccountDeletionScheduledEmail(to: string, name: string, scheduledFor: string): Promise<boolean> {
+  return send(to, 'Account deletion scheduled — Tessera', shell('Account deletion scheduled', `<p>Hello ${escHtml(name)},</p><p>Your Tessera account deletion is scheduled for <strong>${escHtml(scheduledFor)}</strong>. You can cancel from Settings before then.</p>`));
+}
 export async function sendSupportCaseEmail(to: string, subject: string, caseId: string): Promise<boolean> {
   return send(to, `Support case created: ${escHtml(subject)}`, shell('Support case created', `<p>Your support case has been logged.</p><p><strong>${escHtml(subject)}</strong></p><p>Case ID: ${escHtml(caseId)}</p><a class="btn" href="${escHtml(appUrl())}/app/settings">View case</a>`));
 }

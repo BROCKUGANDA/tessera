@@ -1,0 +1,8 @@
+import 'dotenv/config';
+import { runLifecycleJobs } from '../src/server/services/lifecycle.ts';
+import { pool } from '../src/db/index.ts';
+(async () => {
+  const result = await runLifecycleJobs();
+  console.log(JSON.stringify({ at: new Date().toISOString(), ...result }, null, 2));
+  if (result.errors.length) process.exitCode = 1;
+})().catch((err) => { console.error('Lifecycle run failed:', err instanceof Error ? err.message : err); process.exitCode = 1; }).finally(async () => { await pool.end().catch(() => undefined); });

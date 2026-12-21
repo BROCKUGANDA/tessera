@@ -17,7 +17,10 @@ import {
   type PlanKey,
 } from '../../domain/billingAndTools.ts';
 import { clampRetentionDays, usageMetricLabel } from '../../domain/entitlements.ts';
+import { SUPPORT_CATEGORIES, supportSla } from '../../domain/supportSla.ts';
+import { sendSupportCaseEmail } from '../services/email.ts';
 import { loadEntitlement, seatUsage as seatUsageService } from '../services/entitlements.ts';
+import { scheduledDeletionAt } from '../services/lifecycle.ts';
 
 export function createAdminRouter(): Router {
   const router = Router();
@@ -271,34 +274,75 @@ export function createAdminRouter(): Router {
     }
   });
 
+  router.get('/org/support', requireRole('org_admin', 'platform_admin', 'member', 'relationship_manager'), async (req: AuthedRequest, res) => {
+    try {
+      const rows = await db.select().from(s.supportCases).where(eq(s.supportCases.organizationId, req.actor!.organizationId)).orderBy(desc(s.supportCases.createdAt)).limit(100);
+      res.json({ supportCases: rows.map((r) => ({ ...r, sla: supportSla(r) })), categories: SUPPORT_CATEGORIES, priorities: ['low', 'normal', 'high', 'urgent'] });
+    } catch { res.status(500).json({ error: 'Unable to load support cases.' }); }
+  });
+
   router.post('/org/support', requireRole('org_admin', 'platform_admin', 'member', 'relationship_manager'), async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
-      const schema = z.object({
-        subject: z.string().min(4).max(160),
-        category: z.enum(['onboarding', 'integration', 'governance', 'security', 'billing', 'abuse']).default('governance'),
-        priority: z.enum(['low', 'normal', 'high', 'urgent']).default('normal'),
-        description: z.string().min(10).max(2000),
-      });
+      const schema = z.object({ subject: z.string().min(4).max(160), category: z.enum(SUPPORT_CATEGORIES).default('governance'), priority: z.enum(['low', 'normal', 'high', 'urgent']).default('normal'), description: z.string().min(10).max(2000) });
       const parsed = schema.safeParse(req.body);
-      if (!parsed.success) {
-        res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid support case.' });
-        return;
+      if (!parsed.success) { res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid support case.' }); return; }
+      const [created] = await db.insert(s.supportCases).values({ id: `supc_${crypto.randomBytes(6).toString('hex')}`, organizationId: actor.organizationId, createdByUserId: actor.userId, ...parsed.data, isDemo: actor.isSandbox }).returning();
+      const sla = supportSla(created);
+      await appendAuditEvent({ organizationId: actor.organizationId, actorUserId: actor.userId, actorLabel: actor.displayName, action: 'support.case_created', resourceType: 'support_case', resourceId: created.id, summary: `Opened support case "${created.subject}" (${created.category}, ${created.priority}); target ${sla.targetHours}h.`, correlationId: req.correlationId, isDemo: actor.isSandbox });
+      if (!actor.isSandbox) {
+        void sendSupportCaseEmail(actor.email, created.subject, created.id).catch(() => {});
+        void sendSupportCaseEmail((process.env['SUPPORT_OPS_EMAIL'] || 'founder@aiazimara.com').trim(), `${created.priority}: ${created.subject}`, created.id).catch(() => {});
       }
-      const [created] = await db
-        .insert(s.supportCases)
-        .values({
-          id: `supc_${crypto.randomBytes(6).toString('hex')}`,
-          organizationId: actor.organizationId,
-          createdByUserId: actor.userId,
-          ...parsed.data,
-          isDemo: actor.isSandbox,
-        })
-        .returning();
-      res.status(201).json({ supportCase: created });
-    } catch {
-      res.status(500).json({ error: 'Unable to create support case.' });
-    }
+      res.status(201).json({ supportCase: created, sla });
+    } catch { res.status(500).json({ error: 'Unable to create support case.' }); }
+  });
+
+  router.post('/org/deletion/request', requireRole('org_admin', 'platform_admin'), async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      if (actor.isSandbox) { res.status(403).json({ error: 'Organization deletion is disabled in the shared demonstration sandbox.' }); return; }
+      const parsed = z.object({ confirmName: z.string().min(2).max(160), reason: z.string().max(500).optional().default('') }).safeParse(req.body);
+      if (!parsed.success) { res.status(400).json({ error: 'Provide the organization name to confirm offboarding.' }); return; }
+      const [org] = await db.select().from(s.organizations).where(eq(s.organizations.id, actor.organizationId));
+      if (!org) { res.status(404).json({ error: 'Organization not found.' }); return; }
+      if (parsed.data.confirmName.trim() !== org.name.trim()) { res.status(400).json({ error: 'Organization name does not match. Offboarding cancelled.' }); return; }
+      const now = new Date();
+      const scheduledFor = scheduledDeletionAt(now);
+      const [updated] = await db.update(s.organizations).set({ status: 'pending_deletion', updatedAt: now }).where(eq(s.organizations.id, actor.organizationId)).returning();
+      await db.update(s.apiKeys).set({ revoked: true }).where(eq(s.apiKeys.organizationId, actor.organizationId));
+      await db.update(s.webhookEndpoints).set({ active: false }).where(eq(s.webhookEndpoints.organizationId, actor.organizationId));
+      await db.update(s.workspaceInvitations).set({ status: 'revoked' }).where(and(eq(s.workspaceInvitations.organizationId, actor.organizationId), eq(s.workspaceInvitations.status, 'pending')));
+      await appendAuditEvent({ organizationId: actor.organizationId, actorUserId: actor.userId, actorLabel: actor.displayName, action: 'organization.offboarding_requested', resourceType: 'organization', resourceId: actor.organizationId, outcome: 'allowed', summary: `Offboarding requested; writes locked, API keys revoked, webhooks paused. Purge scheduled for ${scheduledFor.toISOString()}.${parsed.data.reason ? ` Reason: ${parsed.data.reason}` : ''}`, correlationId: req.correlationId });
+      res.json({ organization: updated, scheduledDeletionAt: scheduledFor.toISOString() });
+    } catch { res.status(500).json({ error: 'Unable to request organization offboarding.' }); }
+  });
+
+  router.post('/org/deletion/cancel', requireRole('org_admin', 'platform_admin'), async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      const [updated] = await db.update(s.organizations).set({ status: 'active', updatedAt: new Date() }).where(and(eq(s.organizations.id, actor.organizationId), eq(s.organizations.status, 'pending_deletion'))).returning();
+      if (!updated) { res.status(409).json({ error: 'No pending offboarding request exists for this organization.' }); return; }
+      await appendAuditEvent({ organizationId: actor.organizationId, actorUserId: actor.userId, actorLabel: actor.displayName, action: 'organization.offboarding_cancelled', resourceType: 'organization', resourceId: actor.organizationId, summary: 'Cancelled pending organization offboarding before purge.', correlationId: req.correlationId });
+      res.json({ organization: updated });
+    } catch { res.status(500).json({ error: 'Unable to cancel organization offboarding.' }); }
+  });
+
+  router.get('/org/export', requireRole('org_admin', 'platform_admin'), async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      const [orgRows, teamRows, memberRows, subRows, invoiceRows, auditRows] = await Promise.all([
+        db.select().from(s.organizations).where(eq(s.organizations.id, actor.organizationId)),
+        db.select().from(s.teams).where(eq(s.teams.organizationId, actor.organizationId)),
+        db.select().from(s.organizationMembers).where(eq(s.organizationMembers.organizationId, actor.organizationId)),
+        db.select().from(s.subscriptions).where(eq(s.subscriptions.organizationId, actor.organizationId)),
+        db.select().from(s.invoices).where(eq(s.invoices.organizationId, actor.organizationId)),
+        db.select().from(s.auditEvents).where(eq(s.auditEvents.organizationId, actor.organizationId)).orderBy(desc(s.auditEvents.createdAt)).limit(500),
+      ]);
+      await appendAuditEvent({ organizationId: actor.organizationId, actorUserId: actor.userId, actorLabel: actor.displayName, action: 'organization.data_exported', resourceType: 'organization', resourceId: actor.organizationId, summary: 'Exported organization configuration, membership, billing and audit records.', correlationId: req.correlationId, isDemo: actor.isSandbox });
+      res.setHeader('Content-Disposition', 'attachment; filename="tessera-organization-export.json"');
+      res.json({ exportedAt: new Date().toISOString(), organization: orgRows[0] ? { id: orgRows[0].id, slug: orgRows[0].slug, name: orgRows[0].name, domain: orgRows[0].domain, planTier: orgRows[0].planTier, status: orgRows[0].status, retentionDays: orgRows[0].retentionDays, policies: orgRows[0].policies } : null, teams: teamRows, members: memberRows, subscription: subRows[0] ?? null, invoices: invoiceRows, auditEvents: auditRows });
+    } catch { res.status(500).json({ error: 'Unable to export organization data.' }); }
   });
 
   // ============================================================================
@@ -383,12 +427,10 @@ export function createAdminRouter(): Router {
       const whereClause = req.actor!.isSandbox
         ? and(eq(s.supportCases.id, id), eq(s.supportCases.isDemo, true))
         : eq(s.supportCases.id, id);
-      const [updated] = await db
-        .update(s.supportCases)
-        .set({ ...parsed.data, updatedAt: new Date() })
-        .where(whereClause)
-        .returning();
-      res.json({ supportCase: updated });
+      const [updated] = await db.update(s.supportCases).set({ ...parsed.data, updatedAt: new Date() }).where(whereClause).returning();
+      if (!updated) { res.status(404).json({ error: 'Support case not found.' }); return; }
+      await appendAuditEvent({ organizationId: updated.organizationId, actorUserId: req.actor!.userId, actorLabel: req.actor!.displayName, action: 'platform.support_case_updated', resourceType: 'support_case', resourceId: updated.id, summary: `Support case "${updated.subject}" moved to ${updated.status}.` });
+      res.json({ supportCase: updated, sla: supportSla(updated) });
     } catch {
       res.status(500).json({ error: 'Unable to update support case.' });
     }
