@@ -386,9 +386,31 @@ async function start() {
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
-    app.use(express.static(distDir));
+    // Hashed build assets (content-addressed names) cache forever at the edge and in the
+    // browser; versioned images (epoch-suffixed filenames) cache for a year; the HTML shell
+    // always revalidates so deploys propagate immediately.
+    app.use(
+      express.static(distDir, {
+        setHeaders(res, filePath) {
+          const seg = filePath.split(path.sep);
+          if (filePath.endsWith('.html')) {
+            res.setHeader('Cache-Control', 'no-cache, must-revalidate');
+          } else if (seg.includes('assets') && /\.(js|css)$/.test(filePath) && /-[0-9a-zA-Z_-]{8,}\.(js|css)$/.test(filePath)) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          } else if (seg.includes('src') && seg.includes('assets')) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          } else if (seg.includes('assets')) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000');
+          } else {
+            res.setHeader('Cache-Control', 'public, max-age=3600');
+          }
+        },
+      }),
+    );
     app.get('*', (_req, res) => {
-      res.sendFile(path.join(distDir, 'index.html'));
+      res.sendFile(path.join(distDir, 'index.html'), {
+        headers: { 'Cache-Control': 'no-cache, must-revalidate' },
+      });
     });
   }
 

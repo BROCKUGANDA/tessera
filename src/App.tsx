@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, useRef, type ReactNode } from 'react';
 import {
   BrowserRouter,
   Link,
@@ -14,39 +14,44 @@ import { Button, ErrorBoundary, Surface, ToastProvider } from './components/ui';
 import { WorkspaceShell } from './components/layout/WorkspaceShell';
 import { PublicShell } from './components/layout/PublicShell';
 import { HomePage } from './pages/public/HomePage';
-import {
-  AboutPage,
-  AudiencePage,
-  HowItWorksPage,
-  LegalPage,
-  PricingPage,
-  ProductPage,
-  PublicIntegrationsPage,
-  SecurityPage,
-  TrustPage,
-} from './pages/public/SubPages';
-import { ContactPage } from './pages/public/ContactPage';
-import { ChangelogPage, StatusPage } from './pages/public/PublicExtrasPage';
-import { AuthPage, SsoCompletePage } from './pages/auth/AuthPages';
-import { OnboardingPage } from './pages/auth/OnboardingPage';
-import { HomeDashboard } from './pages/app/HomeDashboard';
-import { IntentionsPage } from './pages/app/IntentionsPage';
-import { DiscoverPage } from './pages/app/DiscoverPage';
-import { MatchesPage } from './pages/app/MatchesPage';
-import { NetworkPage } from './pages/app/NetworkPage';
-import { IntroductionsPage } from './pages/app/IntroductionsPage';
-import { RelationshipsPage } from './pages/app/RelationshipsPage';
-import { AgentControlPage } from './pages/app/AgentControlPage';
-import { IntegrationsPage } from './pages/app/IntegrationsPage';
-import { AnalyticsPage } from './pages/app/AnalyticsPage';
-import { ExtensionsPage } from './pages/app/ExtensionsPage';
-import { ProfilePage } from './pages/app/ProfilePage';
-import { PrivacyPage } from './pages/app/PrivacyPage';
-import { NotificationsPage, SettingsPage } from './pages/app/NotificationsSettingsPage';
-import { EventsPage, MeetingsPage, ReferralsPage, TasksPage, TemplatesPage } from './pages/app/WorkspaceHubsPage';
-import { OrgWorkspacePage } from './pages/org/OrgWorkspacePage';
-import { CheckoutPage } from './pages/org/CheckoutPage';
-import { PlatformOpsPage } from './pages/platform/PlatformOpsPage';
+const AboutPage = lazy(() => import('./pages/public/SubPages').then((m) => ({ default: m.AboutPage })));
+const AudiencePage = lazy(() => import('./pages/public/SubPages').then((m) => ({ default: m.AudiencePage })));
+const HowItWorksPage = lazy(() => import('./pages/public/SubPages').then((m) => ({ default: m.HowItWorksPage })));
+const LegalPage = lazy(() => import('./pages/public/SubPages').then((m) => ({ default: m.LegalPage })));
+const PricingPage = lazy(() => import('./pages/public/SubPages').then((m) => ({ default: m.PricingPage })));
+const ProductPage = lazy(() => import('./pages/public/SubPages').then((m) => ({ default: m.ProductPage })));
+const PublicIntegrationsPage = lazy(() => import('./pages/public/SubPages').then((m) => ({ default: m.PublicIntegrationsPage })));
+const SecurityPage = lazy(() => import('./pages/public/SubPages').then((m) => ({ default: m.SecurityPage })));
+const TrustPage = lazy(() => import('./pages/public/SubPages').then((m) => ({ default: m.TrustPage })));
+const ContactPage = lazy(() => import('./pages/public/ContactPage').then((m) => ({ default: m.ContactPage })));
+const ChangelogPage = lazy(() => import('./pages/public/PublicExtrasPage').then((m) => ({ default: m.ChangelogPage })));
+const StatusPage = lazy(() => import('./pages/public/PublicExtrasPage').then((m) => ({ default: m.StatusPage })));
+const AuthPage = lazy(() => import('./pages/auth/AuthPages').then((m) => ({ default: m.AuthPage })));
+const SsoCompletePage = lazy(() => import('./pages/auth/AuthPages').then((m) => ({ default: m.SsoCompletePage })));
+const OnboardingPage = lazy(() => import('./pages/auth/OnboardingPage').then((m) => ({ default: m.OnboardingPage })));
+const HomeDashboard = lazy(() => import('./pages/app/HomeDashboard').then((m) => ({ default: m.HomeDashboard })));
+const IntentionsPage = lazy(() => import('./pages/app/IntentionsPage').then((m) => ({ default: m.IntentionsPage })));
+const DiscoverPage = lazy(() => import('./pages/app/DiscoverPage').then((m) => ({ default: m.DiscoverPage })));
+const MatchesPage = lazy(() => import('./pages/app/MatchesPage').then((m) => ({ default: m.MatchesPage })));
+const NetworkPage = lazy(() => import('./pages/app/NetworkPage').then((m) => ({ default: m.NetworkPage })));
+const IntroductionsPage = lazy(() => import('./pages/app/IntroductionsPage').then((m) => ({ default: m.IntroductionsPage })));
+const RelationshipsPage = lazy(() => import('./pages/app/RelationshipsPage').then((m) => ({ default: m.RelationshipsPage })));
+const AgentControlPage = lazy(() => import('./pages/app/AgentControlPage').then((m) => ({ default: m.AgentControlPage })));
+const IntegrationsPage = lazy(() => import('./pages/app/IntegrationsPage').then((m) => ({ default: m.IntegrationsPage })));
+const AnalyticsPage = lazy(() => import('./pages/app/AnalyticsPage').then((m) => ({ default: m.AnalyticsPage })));
+const ExtensionsPage = lazy(() => import('./pages/app/ExtensionsPage').then((m) => ({ default: m.ExtensionsPage })));
+const ProfilePage = lazy(() => import('./pages/app/ProfilePage').then((m) => ({ default: m.ProfilePage })));
+const PrivacyPage = lazy(() => import('./pages/app/PrivacyPage').then((m) => ({ default: m.PrivacyPage })));
+const NotificationsPage = lazy(() => import('./pages/app/NotificationsSettingsPage').then((m) => ({ default: m.NotificationsPage })));
+const SettingsPage = lazy(() => import('./pages/app/NotificationsSettingsPage').then((m) => ({ default: m.SettingsPage })));
+const EventsPage = lazy(() => import('./pages/app/WorkspaceHubsPage').then((m) => ({ default: m.EventsPage })));
+const MeetingsPage = lazy(() => import('./pages/app/WorkspaceHubsPage').then((m) => ({ default: m.MeetingsPage })));
+const ReferralsPage = lazy(() => import('./pages/app/WorkspaceHubsPage').then((m) => ({ default: m.ReferralsPage })));
+const TasksPage = lazy(() => import('./pages/app/WorkspaceHubsPage').then((m) => ({ default: m.TasksPage })));
+const TemplatesPage = lazy(() => import('./pages/app/WorkspaceHubsPage').then((m) => ({ default: m.TemplatesPage })));
+const OrgWorkspacePage = lazy(() => import('./pages/org/OrgWorkspacePage').then((m) => ({ default: m.OrgWorkspacePage })));
+const CheckoutPage = lazy(() => import('./pages/org/CheckoutPage').then((m) => ({ default: m.CheckoutPage })));
+const PlatformOpsPage = lazy(() => import('./pages/platform/PlatformOpsPage').then((m) => ({ default: m.PlatformOpsPage })));
 import type { RoleKey } from './domain/policyEngine';
 
 function LoadingScreen({ label = 'Preparing workspace…' }: { label?: string }) {
@@ -163,6 +168,7 @@ export default function App() {
           <AuthProvider>
             <BrowserRouter>
               <AutostartHandler />
+              <Suspense fallback={<LoadingScreen label="Loading room…" />}>
               <Routes>
                 {/* Public editorial website (20 routes) */}
                 <Route path="/" element={<HomePage />} />
@@ -275,6 +281,7 @@ export default function App() {
 
                 <Route path="*" element={<NotFoundPage />} />
               </Routes>
+              </Suspense>
             </BrowserRouter>
           </AuthProvider>
         </ToastProvider>
