@@ -13,12 +13,29 @@ const client = new Client({
   connectionTimeoutMillis: 15_000,
 });
 
+const CHILD_TENANT_TABLES = {
+  agent_authorizations: { parent: 'agents', fk: 'agent_id' },
+  agent_capabilities: { parent: 'agents', fk: 'agent_id' },
+  agent_versions: { parent: 'agents', fk: 'agent_id' },
+  agent_task_retries: { parent: 'agent_tasks', fk: 'task_id' },
+  agent_tool_calls: { parent: 'agents', fk: 'agent_id' },
+  consent_revocations: { parent: 'consent_records', fk: 'consent_record_id' },
+  integration_scopes: { parent: 'connected_integrations', fk: 'integration_id' },
+  sync_runs: { parent: 'connected_integrations', fk: 'integration_id' },
+  intent_constraints: { parent: 'intents', fk: 'intent_id' },
+  intent_exclusions: { parent: 'intents', fk: 'intent_id' },
+  introduction_approvals: { parent: 'introduction_proposals', fk: 'proposal_id' },
+  introduction_events: { parent: 'introduction_proposals', fk: 'proposal_id' },
+  introduction_messages: { parent: 'introduction_rooms', fk: 'room_id' },
+  introduction_participants: { parent: 'introduction_proposals', fk: 'proposal_id' },
+  match_explanations: { parent: 'match_candidates', fk: 'match_id' },
+  match_feedback: { parent: 'match_candidates', fk: 'match_id' },
+  relationship_evidence: { parent: 'relationships', fk: 'relationship_id' },
+  salon_event_rsvps: { parent: 'salon_events', fk: 'event_id' },
+};
+
 function quoteIdent(name) {
   return `"${String(name).replace(/"/g, '""')}"`;
-}
-
-function unionCounts(tables, builder) {
-  return tables.map((table) => builder(`public.${quoteIdent(table)}`, table)).join(' UNION ALL ');
 }
 
 async function main() {
@@ -39,6 +56,7 @@ async function main() {
       order by c.relname`,
   );
   const tableNames = tenantTables.rows.map((r) => r.relname);
+  const childEntries = Object.entries(CHILD_TENANT_TABLES);
   const orgs = await client.query('select id from organizations order by created_at limit 2');
   const failures = [];
   if (roleRow.rolsuper || roleRow.rolbypassrls) failures.push('app_role_has_superuser_or_bypassrls');
@@ -52,9 +70,10 @@ async function main() {
     await client.query('SET ROLE platform_admin');
     for (const org of orgs.rows) {
       const result = await client.query(
-        `select table_name, count::int as count from (${unionCounts(tableNames, (qTable, table) =>
-          `select '${table.replace(/'/g, "''")}' as table_name, count(*) as count from ${qTable} where organization_id = $1`,
-        )}) counts`,
+        `select table_name, count::int as count from (${[
+          ...tableNames.map((table) => `select '${table.replace(/'/g, "''")}' as table_name, count(*) as count from public.${quoteIdent(table)} where organization_id = $1`),
+          ...childEntries.map(([table, { parent, fk }]) => `select '${table.replace(/'/g, "''")}' as table_name, count(*) as count from public.${quoteIdent(table)} c join public.${quoteIdent(parent)} p on p.id = c.${quoteIdent(fk)} where p.organization_id = $1`),
+        ].join(' UNION ALL ')}) counts`,
         [org.id],
       );
       baseline.set(org.id, new Map(result.rows.map((r) => [r.table_name, Number(r.count)])));
@@ -62,29 +81,31 @@ async function main() {
     await client.query('RESET ROLE');
   }
 
+  const allNames = [...tableNames, ...childEntries.map(([table]) => table)];
   const enabled = await client.query(
     `select c.relname from pg_class c join pg_namespace n on n.oid=c.relnamespace
-      where n.nspname='public' and c.relkind='r'
-        and exists (select 1 from information_schema.columns col where col.table_schema='public' and col.table_name=c.relname and col.column_name='organization_id')
-        and not c.relrowsecurity
+      where n.nspname='public' and c.relkind='r' and c.relname = ANY($1::text[]) and not c.relrowsecurity
       order by c.relname`,
+    [allNames],
   );
   for (const row of enabled.rows) failures.push(`${row.relname}:rls_disabled`);
 
   await client.query('RESET app.tenant_id');
   const unscopedRows = await client.query(
-    `select table_name, count::int as count from (${unionCounts(tableNames, (qTable, table) =>
-      `select '${table.replace(/'/g, "''")}' as table_name, count(*) as count from ${qTable}`,
-    )}) counts where count > 0`,
+    `select table_name, count::int as count from (${[
+      ...tableNames.map((table) => `select '${table.replace(/'/g, "''")}' as table_name, count(*) as count from public.${quoteIdent(table)}`),
+      ...childEntries.map(([table]) => `select '${table.replace(/'/g, "''")}' as table_name, count(*) as count from public.${quoteIdent(table)}`),
+    ].join(' UNION ALL ')}) counts where count > 0`,
   );
   for (const row of unscopedRows.rows) failures.push(`${row.table_name}:unscoped_rows_visible:${row.count}`);
 
   for (const org of orgs.rows) {
     await client.query('select set_config($1, $2, false)', ['app.tenant_id', org.id]);
     const result = await client.query(
-      `select table_name, total::int as total, foreign_rows::int as foreign_rows from (${unionCounts(tableNames, (qTable, table) =>
-        `select '${table.replace(/'/g, "''")}' as table_name, count(*) as total, count(*) filter (where organization_id <> $1) as foreign_rows from ${qTable}`,
-      )}) counts`,
+      `select table_name, total::int as total, foreign_rows::int as foreign_rows from (${[
+        ...tableNames.map((table) => `select '${table.replace(/'/g, "''")}' as table_name, count(*) as total, count(*) filter (where organization_id <> $1) as foreign_rows from public.${quoteIdent(table)}`),
+        ...childEntries.map(([table, { parent, fk }]) => `select '${table.replace(/'/g, "''")}' as table_name, count(*) as total, count(*) filter (where p.organization_id <> $1) as foreign_rows from public.${quoteIdent(table)} c left join public.${quoteIdent(parent)} p on p.id = c.${quoteIdent(fk)}`),
+      ].join(' UNION ALL ')}) counts`,
       [org.id],
     );
     for (const row of result.rows) {
@@ -105,6 +126,7 @@ async function main() {
     rlsEnabled: Number(coverage.rows[0].rls_enabled),
     policies: Number(coverage.rows[0].policies),
     tenantTablesChecked: tableNames.length,
+    childTablesChecked: childEntries.length,
     organizationsTested: orgs.rows.length,
     passed: failures.length === 0,
     failures: failures.slice(0, 100),

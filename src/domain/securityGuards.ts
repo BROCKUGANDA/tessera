@@ -274,15 +274,46 @@ export function generatePrefixedToken(prefix: string, bytes = 24): {
   };
 }
 
+function timingSafeHexMatch(expectedHex: string, candidateHex: string): boolean {
+  if (!/^[0-9a-f]+$/i.test(candidateHex) || candidateHex.length !== expectedHex.length) return false;
+  const a = Buffer.from(candidateHex.toLowerCase(), 'utf8');
+  const b = Buffer.from(expectedHex.toLowerCase(), 'utf8');
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+/**
+ * Verify Paystack webhook signatures.
+ * Supports the current timestamped `Paystack-Signature: t=...,v1=<kid>:<hex>`
+ * format (HMAC-SHA512 over `${t}.${rawBody}` with a 300s replay window) and the
+ * legacy `X-Paystack-Signature` format (HMAC-SHA512 over rawBody).
+ */
 export function verifyPaystackWebhookSignature(
   rawBody: Buffer | string,
   signatureHeader: string | undefined,
   secret: string | undefined,
+  nowSeconds: number = Math.floor(Date.now() / 1000),
 ): boolean {
   if (!secret || !signatureHeader) return false;
-  const computed = crypto.createHmac('sha512', secret).update(rawBody).digest('hex');
-  const a = Buffer.from(signatureHeader.trim().toLowerCase(), 'utf8');
-  const b = Buffer.from(computed.toLowerCase(), 'utf8');
-  if (a.length !== b.length) return false;
-  return crypto.timingSafeEqual(a, b);
+  const raw = typeof rawBody === 'string' ? Buffer.from(rawBody, 'utf8') : rawBody;
+
+  const parts = signatureHeader.split(',').map((part) => part.trim()).filter(Boolean);
+  const timestampPart = parts.find((part) => part.startsWith('t='));
+  const v1Parts = parts.filter((part) => part.startsWith('v1='));
+  if (timestampPart && v1Parts.length > 0) {
+    const tValue = timestampPart.slice(2);
+    if (!/^\d+$/.test(tValue)) return false;
+    const timestamp = Number(tValue);
+    if (Math.abs(nowSeconds - timestamp) > 300) return false;
+    const expected = crypto.createHmac('sha512', secret).update(`${tValue}.`).update(raw).digest('hex');
+    for (const entry of v1Parts) {
+      const value = entry.slice(3);
+      const colon = value.indexOf(':');
+      const candidate = colon >= 0 ? value.slice(colon + 1) : value;
+      if (timingSafeHexMatch(expected, candidate)) return true;
+    }
+    return false;
+  }
+
+  const computed = crypto.createHmac('sha512', secret).update(raw).digest('hex');
+  return timingSafeHexMatch(computed, signatureHeader.trim());
 }

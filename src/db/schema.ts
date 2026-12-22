@@ -1705,3 +1705,37 @@ export const webauthnChallenges = pgTable(
   },
   (t) => [index('idx_wa_challenges_expires').on(t.expiresAt)],
 );
+
+export const billingAdjustments = pgTable(
+  'billing_adjustments',
+  {
+    id: text('id').primaryKey(),
+    organizationId: text('organization_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    reference: text('reference').notNull(),
+    kind: text('kind').notNull(), // refund | dispute
+    status: text('status').notNull(), // pending | processed | failed | created | resolved:<outcome>
+    amountMinor: bigint('amount_minor', { mode: 'number' }).notNull().default(0),
+    currency: text('currency').notNull().default('USD'),
+    paystackEventId: text('paystack_event_id'),
+    reason: text('reason').notNull().default(''),
+    gatewayResponse: text('gateway_response').notNull().default(''),
+    isDemo: boolean('is_demo').notNull().default(false),
+    createdAt: timestamp('created_at').notNull().defaultNow(),
+    updatedAt: timestamp('updated_at').notNull().defaultNow(),
+  },
+  (t) => [index('idx_billing_adjustments_org').on(t.organizationId), index('idx_billing_adjustments_ref').on(t.reference)],
+);
+
+export const serviceHealthSamples = pgTable(
+  'service_health_samples',
+  {
+    id: text('id').primaryKey(),
+    sampledAt: timestamp('sampled_at').notNull().defaultNow(),
+    healthy: boolean('healthy').notNull(),
+    latencyMs: integer('latency_ms').notNull(),
+    detail: text('detail').notNull().default(''),
+  },
+  (t) => [index('idx_service_health_sampled_at').on(t.sampledAt)],
+);

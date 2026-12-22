@@ -63,6 +63,8 @@ services:
         value: otemaach@gmail.com
       - key: ENABLE_HEALTH_ALERTS
         value: "true"
+      - key: ENABLE_SLO_SAMPLES
+        value: "true"
       - key: ENABLE_LIFECYCLE_JOBS
         value: "true"
       - key: LIFECYCLE_SCHEDULER_CONFIRMED

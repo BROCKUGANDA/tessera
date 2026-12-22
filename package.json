@@ -15,6 +15,8 @@
     "db:apply-rls": "node scripts/apply-rls.mjs",
     "db:verify-rls": "node scripts/verify-rls.mjs",
     "finance:reconcile": "npx --yes tsx scripts/reconcile-paystack.ts",
+    "finance:export": "npx --yes tsx scripts/finance-export.ts",
+    "slo:report": "node scripts/slo-report.mjs",
     "smoke:prod": "node scripts/smoke-prod.mjs",
     "security:scan": "node scripts/check-secrets.mjs",
     "sbom": "npm sbom --omit=dev --sbom-format=cyclonedx > docs/commercial-readiness/evidence/engineering/sbom.cdx.json",

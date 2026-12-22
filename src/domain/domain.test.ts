@@ -465,6 +465,18 @@ test('Paystack HMAC-SHA512 webhook verification rejects tampered payload and wro
   assert.equal(verifyPaystackWebhookSignature(raw, undefined, secret), false);
 });
 
+test('Paystack timestamped Paystack-Signature header verifies freshness and rejects replay/tamper', () => {
+  const secret = 'whsec_test_signing_secret';
+  const raw = JSON.stringify({ event: 'charge.success', data: { reference: 'tsr_456' } });
+  const t = 1760000000;
+  const hex = crypto.createHmac('sha512', secret).update(`${t}.`).update(raw).digest('hex');
+  const header = `t=${t},v1=whk_test_1:${hex}`;
+  assert.equal(verifyPaystackWebhookSignature(raw, header, secret, t + 30), true);
+  assert.equal(verifyPaystackWebhookSignature(raw, header, secret, t + 301), false);
+  assert.equal(verifyPaystackWebhookSignature(raw + ' ', header, secret, t + 30), false);
+  assert.equal(verifyPaystackWebhookSignature(raw, `t=${t},v1=whk_test_1:${'0'.repeat(128)}`, secret, t + 30), false);
+});
+
 test('CSV and vCard parsers extract contacts and CSV serializer neutralizes formula injection', () => {
   const csv = `Full Name,Email,Title,Company,Industry,Region
 "Amara Okafor",amara@helios.example,"Partner","Helios, Ltd",Climate Tech,Nigeria

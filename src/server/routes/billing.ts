@@ -73,7 +73,7 @@ function webhookString(v: unknown): string { return typeof v === 'string' ? v : 
 export function createPaystackWebhookHandler() {
   return async (req: Request, res: Response): Promise<void> => {
     const rawBody = Buffer.isBuffer(req.body) ? req.body : Buffer.from(typeof req.body === 'string' ? req.body : JSON.stringify(req.body || ''), 'utf8');
-    const sig = req.headers['x-paystack-signature'] as string | undefined;
+    const sig = (req.headers['paystack-signature'] as string | undefined) || (req.headers['x-paystack-signature'] as string | undefined);
     const secret = getPaystackWebhookSecret();
     if (!secret) { res.status(503).json({ error: 'Paystack webhook secret is not configured.' }); return; }
     if (!verifyPaystackWebhookSignature(rawBody, sig, secret)) {
@@ -84,7 +84,8 @@ export function createPaystackWebhookHandler() {
     try { parsed = JSON.parse(rawBody.toString('utf8')); } catch { res.status(400).json({ error: 'Malformed webhook payload.' }); return; }
     const eventType = String(parsed.event || 'unknown');
     const data = (parsed.data || {}) as Record<string, unknown>;
-    const reference = webhookString(data['reference']);
+    const nestedTransaction = (data['transaction'] && typeof data['transaction'] === 'object' ? data['transaction'] : {}) as Record<string, unknown>;
+    const reference = webhookString(data['reference']) || webhookString(nestedTransaction['reference']) || (typeof data['transaction'] === 'string' ? data['transaction'] : '');
     const customer = (data['customer'] && typeof data['customer'] === 'object' ? data['customer'] : {}) as Record<string, unknown>;
     const planObj = (data['plan'] && typeof data['plan'] === 'object' ? data['plan'] : {}) as Record<string, unknown>;
     const metadata = (data['metadata'] && typeof data['metadata'] === 'object' ? data['metadata'] : {}) as Record<string, unknown>;
@@ -142,6 +143,74 @@ export function createPaystackWebhookHandler() {
           await appendAuditEvent({ organizationId: resolved.organizationId, actorUserId: null, actorLabel: 'Paystack Webhook', action: 'billing.payment_failed', resourceType: 'subscription', resourceId: resolved.subscription?.id || resolved.organizationId, summary: 'Renewal payment failed; subscription marked past_due.' });
           const [profile] = await db.select().from(s.billingProfiles).where(eq(s.billingProfiles.organizationId, resolved.organizationId));
           if (profile?.billingEmail) void sendPaymentFailedEmail(profile.billingEmail, resolved.subscription?.planName || 'Tessera').catch((e) => console.error('Payment failed email send error:', e instanceof Error ? e.message : e));
+        } else if (eventType === 'refund.pending' || eventType === 'refund.processed' || eventType === 'refund.failed') {
+          if (reference) {
+            const [tx] = await db.select().from(s.paystackTransactions).where(eq(s.paystackTransactions.reference, reference));
+            if (tx) {
+              orgId = tx.organizationId;
+              const status = eventType === 'refund.processed' ? 'processed' : eventType === 'refund.failed' ? 'failed' : 'pending';
+              const amountMinor = Number(data['amount'] ?? tx.amountMinor);
+              const currency = (webhookString(data['currency']) || tx.currency).toUpperCase();
+              const [existingAdjustment] = await db.select({ id: s.billingAdjustments.id }).from(s.billingAdjustments).where(eq(s.billingAdjustments.paystackEventId, eventId)).limit(1);
+              if (!existingAdjustment) {
+                await db.insert(s.billingAdjustments).values({
+                  id: `badj_${crypto.randomBytes(6).toString('hex')}`,
+                  organizationId: tx.organizationId,
+                  reference,
+                  kind: 'refund',
+                  status,
+                  amountMinor,
+                  currency,
+                  paystackEventId: eventId,
+                  reason: webhookString(data['merchant_note']) || webhookString(data['customer_note']) || eventType,
+                  gatewayResponse: webhookString(data['gateway_response']) || eventType,
+                  isDemo: tx.isDemo,
+                });
+              }
+              if (eventType === 'refund.processed') {
+                await db.update(s.paystackTransactions).set({ status: 'refunded', gatewayResponse: 'Paystack refund processed' }).where(eq(s.paystackTransactions.id, tx.id));
+                await db.update(s.invoices).set({ status: 'void' }).where(eq(s.invoices.paystackReference, reference));
+              }
+              await appendAuditEvent({ organizationId: tx.organizationId, actorUserId: null, actorLabel: 'Paystack Webhook', action: `billing.${eventType}`, resourceType: 'paystack_transaction', resourceId: reference, summary: `${eventType} recorded for ${currency} ${(amountMinor / 100).toFixed(2)} (${status}).`, isDemo: tx.isDemo });
+            }
+          }
+        } else if (eventType === 'charge.dispute.create' || eventType === 'charge.dispute.remind' || eventType === 'charge.dispute.resolve') {
+          if (reference) {
+            const [tx] = await db.select().from(s.paystackTransactions).where(eq(s.paystackTransactions.reference, reference));
+            if (tx) {
+              orgId = tx.organizationId;
+              const resolution = webhookString(data['resolution']) || webhookString(data['status']);
+              const status = eventType === 'charge.dispute.resolve' ? `resolved:${resolution || 'unknown'}` : eventType === 'charge.dispute.remind' ? 'reminded' : 'created';
+              const amountMinor = Number(data['amount'] ?? tx.amountMinor);
+              const currency = (webhookString(data['currency']) || tx.currency).toUpperCase();
+              if (eventType !== 'charge.dispute.remind') {
+                const [existingAdjustment] = await db.select({ id: s.billingAdjustments.id }).from(s.billingAdjustments).where(eq(s.billingAdjustments.paystackEventId, eventId)).limit(1);
+                if (!existingAdjustment) {
+                  await db.insert(s.billingAdjustments).values({
+                    id: `badj_${crypto.randomBytes(6).toString('hex')}`,
+                    organizationId: tx.organizationId,
+                    reference,
+                    kind: 'dispute',
+                    status,
+                    amountMinor,
+                    currency,
+                    paystackEventId: eventId,
+                    reason: webhookString(data['reason']) || webhookString(data['merchant_note']) || eventType,
+                    gatewayResponse: resolution || eventType,
+                    isDemo: tx.isDemo,
+                  });
+                }
+              }
+              if (eventType === 'charge.dispute.create') {
+                await recordSecurityEvent({ organizationId: tx.organizationId, severity: 'high', eventType: 'billing.dispute_created', summary: `Paystack dispute created on transaction ${reference}.` });
+              }
+              if (eventType === 'charge.dispute.resolve' && /accept|lost|refund|chargeback/i.test(resolution)) {
+                await db.update(s.paystackTransactions).set({ status: 'refunded', gatewayResponse: `Dispute resolved: ${resolution}` }).where(eq(s.paystackTransactions.id, tx.id));
+                await db.update(s.invoices).set({ status: 'void' }).where(eq(s.invoices.paystackReference, reference));
+              }
+              await appendAuditEvent({ organizationId: tx.organizationId, actorUserId: null, actorLabel: 'Paystack Webhook', action: `billing.${eventType}`, resourceType: 'paystack_transaction', resourceId: reference, summary: `${eventType} recorded${resolution ? ` (${resolution})` : ''} for ${currency} ${(amountMinor / 100).toFixed(2)}.`, isDemo: tx.isDemo });
+            }
+          }
         } else if (eventType === 'charge.failed' && reference) await db.update(s.paystackTransactions).set({ status: 'failed', gatewayResponse: String(data['gateway_response'] || 'Charge failed') }).where(and(eq(s.paystackTransactions.reference, reference), eq(s.paystackTransactions.status, 'initialized')));
         await db.update(s.webhookEvents).set({ organizationId: orgId, status: 'processed', payloadSummary: reference ? `${eventType} · ref ${reference}` : eventType }).where(eq(s.webhookEvents.id, eventId));
         return { status: 200, body: { received: true } };

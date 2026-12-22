@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pool } from '../../db/index.ts';
 import { nextHealthAlertState, INITIAL_HEALTH_ALERT_STATE, type HealthAlertState } from '../../domain/healthAlert.ts';
@@ -6,17 +7,18 @@ import { sendOpsNotificationEmail, supportOpsEmail } from './email.ts';
 let monitorStarted = false;
 const HEALTH_PROBE_TIMED_OUT = Symbol('health-probe-timeout');
 
-async function probeDatabase(timeoutMs: number): Promise<boolean> {
+async function probeDatabase(timeoutMs: number): Promise<{ ok: boolean; latencyMs: number }> {
+  const startedAt = Date.now();
   const controller = new AbortController();
   try {
     const probe = pool.query('SELECT 1');
     const timeout = delay(timeoutMs, HEALTH_PROBE_TIMED_OUT, { signal: controller.signal });
     const outcome = await Promise.race([probe, timeout]);
     if (outcome === HEALTH_PROBE_TIMED_OUT) throw new Error('Database health probe timed out.');
-    return true;
+    return { ok: true, latencyMs: Date.now() - startedAt };
   } catch (err) {
     console.error('Health monitor DB probe failed:', err instanceof Error ? err.message : err);
-    return false;
+    return { ok: false, latencyMs: Date.now() - startedAt };
   } finally {
     controller.abort();
   }
@@ -38,7 +40,18 @@ export function startHealthMonitor(): void {
   let state: HealthAlertState = INITIAL_HEALTH_ALERT_STATE;
 
   const tick = async (): Promise<void> => {
-    const ok = await probeDatabase(timeoutMs);
+    const probe = await probeDatabase(timeoutMs);
+    const ok = probe.ok;
+    if (process.env['ENABLE_SLO_SAMPLES'] === 'true') {
+      void pool
+        .query('INSERT INTO service_health_samples (id, healthy, latency_ms, detail) VALUES ($1, $2, $3, $4)', [
+          `shs_${crypto.randomBytes(6).toString('hex')}`,
+          ok,
+          probe.latencyMs,
+          ok ? 'db_probe_ok' : 'db_probe_failed',
+        ])
+        .catch((err) => console.error('SLO health sample insert failed:', err instanceof Error ? err.message : err));
+    }
     const transition = nextHealthAlertState(state, ok, Date.now(), {
       failureThreshold,
       cooldownMs: cooldownMinutes * 60_000,

@@ -81,6 +81,14 @@ async function main(): Promise<void> {
       amountMinor: Number(row.amount_minor),
       currency: String(row.currency).toUpperCase(),
     }));
+    const adjustmentsResult = await client.query(
+      `SELECT kind, status, count(*)::int AS count, COALESCE(SUM(amount_minor), 0)::bigint AS amount_minor
+         FROM billing_adjustments
+        WHERE is_demo = false AND created_at >= $1 AND created_at < $2
+        GROUP BY kind, status
+        ORDER BY kind, status`,
+      [from, to],
+    );
     const remote = await fetchPaystackSettlements(secret, from, to);
     const summary = reconcilePaystackSettlements(local, remote);
     const output = {
@@ -88,6 +96,12 @@ async function main(): Promise<void> {
       window: { from: from.toISOString(), to: to.toISOString() },
       localRows: local.length,
       remoteRows: remote.length,
+      adjustments: adjustmentsResult.rows.map((row) => ({
+        kind: String(row.kind),
+        status: String(row.status),
+        count: Number(row.count),
+        amountMinor: Number(row.amount_minor),
+      })),
       ...summary,
     };
     console.log(JSON.stringify(output, null, 2));
