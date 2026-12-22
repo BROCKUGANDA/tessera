@@ -6,7 +6,9 @@
 ## Executed
 
 1. `npm run lint` (`tsc --noEmit`) — PASS.
-2. `npm test` — 50/50 PASS (domain, introduction state/consent, edge fallbacks, MFA TOTP replay, A2A OAuth encryption/cache/SSRF, commercial ops support SLA/Paystack plan name, retry policy).
+2. `npm test` — 53/53 PASS (domain, introduction state/consent, edge fallbacks, MFA TOTP replay, A2A OAuth encryption/cache/SSRF, commercial ops support SLA/Paystack plan name/health alerts/finance reconciliation, retry policy).
+9. `npm run db:migrate` — forward-only idempotent migrations (`schema_migrations` ledger); applied `20261222_webauthn_challenges.sql` to production and verified passkey challenge persistence.
+10. Production `scripts/verify-rls.mjs` after migration (`2026-12-22T00:57:17Z`): `passed:true`, 84 tables, 74 RLS/policies, 51 tenant + 18 child tables × 2 orgs, failures `[]`.
 3. `npm run build` — PASS (Vite production bundle).
 4. `npm run security:scan` — PASS (194 tracked files checked; public Firebase web config narrowly allowlisted; no environment files tracked, no credential patterns).
 5. `npm run db:apply-rls` — PASS on local staging: 50 tenant tables + 5 public tables policies applied idempotently; no data mutations.

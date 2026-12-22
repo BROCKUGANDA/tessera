@@ -3,7 +3,7 @@
 **Status:** Domain/security behavior tests pass; full model-quality evaluation dataset not yet executed.
 
 ## Verified automated behavior (2026-12-21)
-- 50/50 unit/service tests pass, including policy decisions, human-only action refusal, monthly task budget refusal, agent retry policy, consent version/replay/expiry, blocked entity suppression, A2A OAuth encryption/cache/SSRF, MFA TOTP replay, support SLA, Paystack plan naming.
+- 53/53 unit/service tests pass, including policy decisions, human-only action refusal, monthly task budget refusal, agent retry policy, consent version/replay/expiry, blocked entity suppression, A2A OAuth encryption/cache/SSRF, MFA TOTP replay, support SLA, Paystack plan naming, health alert transitions and finance reconciliation.
 - Local signed webhook integration verified billing flows (not model quality).
 - Live `/api/public/status` reports Gemini configured (`store=false`).
 

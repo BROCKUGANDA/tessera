@@ -12,7 +12,7 @@ Tessera is a modular monolith: React/Vite 8 SPA, Express 4 TypeScript API, Postg
 - **Lifecycle operations:** `src/server/services/lifecycle.ts` runs privacy purge, org offboarding purge, retention cleanup and billing dunning/cancellation; exposed as scheduled worker (`ENABLE_LIFECYCLE_JOBS=true`) and `npm run lifecycle:run`.
 - **Privacy rights:** account deletion request immediately locks writes and revokes sessions/consents, schedules grace-period purge, supports cancellation, and exports expanded personal records. Organization offboarding locks writes, revokes API keys, pauses webhooks and exports org config/audit.
 - **Support operations:** support case list/create for workspace members, expanded category taxonomy, priority SLA targets/breach state, audit + confirmation/ops email.
-- **Migrations/RLS deployment:** `scripts/apply-rls.mjs` idempotently enables tenant RLS on 50 organization-scoped tables, public policies on 5 global tables, creates wrapper-only `platform_admin`, and optionally grants a least-privilege app role. Drizzle schema remains the source of table definitions; a baseline SQL migration folder is still not generated.
+- **Migrations/RLS deployment:** forward-only idempotent migrations live in `scripts/migrations/` and are applied by `scripts/migrate.mjs` (ledger `public.schema_migrations`), invoked from `scripts/db-pre-deploy.mjs` before `scripts/apply-rls.mjs`. `apply-rls.mjs` idempotently enables tenant RLS on 51 organization-scoped tables, parent-join child policies on 18 child tables, public policies on 5 global tables, creates wrapper-only `platform_admin`, and grants a least-privilege app role. Production is at 84 tables with zero drift vs local (`2026-12-22`).
 - **Production config validation:** production startup fails if SQL credentials or `SESSION_SECRET` are missing/weak.
 - **Supply chain CI:** active secret scan, blocking high/critical `npm audit`, CycloneDX SBOM generation, lint/test/build.
 
@@ -20,9 +20,9 @@ Tessera is a modular monolith: React/Vite 8 SPA, Express 4 TypeScript API, Postg
 
 | Gap | Severity | Impact | Recommended action |
 |---|---|---|---|
-| Production runtime role not verified as non-superuser | P0 | RLS not enforced for app traffic | Create least-privilege `tessera_app`, run `APP_DB_USER=tessera_app npm run db:apply-rls`, rotate `SQL_USER/PASSWORD` in Render and run isolation checks |
-| No generated SQL migration history for schema evolution | P1 | Deploy/drift risk | Baseline existing schema, adopt forward-only migrations and pre-deploy migration gate; never run destructive `drizzle-kit push` on customer data |
-| Child tables lack direct RLS policies | P2 | Defense-in-depth gap | Add parent-join policies and negative tests for `introduction_messages`, `intent_constraints`, etc. |
+| ~~Production runtime role not verified as non-superuser~~ | **Closed 2026-12-22** | — | `tessera_app` verified `rolsuper=false`, `rolbypassrls=false`, `rolcreaterole=false`; production `verify-rls.mjs` `passed:true` |
+| ~~No generated SQL migration history for schema evolution~~ | **Closed 2026-12-22** | — | `scripts/migrations/*.sql` + `scripts/migrate.mjs` ledger, wired in `preDeployCommand`; applied to production (`schema_migrations`) |
+| ~~Child tables lack direct RLS policies~~ | **Closed for 18 parent-scoped child tables** | — | Parent-join policies applied and verified; 8 global/identity/ops tables + `webauthn_challenges`/`schema_migrations` are documented application-filtered exceptions |
 | Rate limits/MFA/passkey challenge stores are in-memory | P2 | Multi-instance inconsistency | Shared Redis/managed store when scaling beyond one instance |
 | Background lifecycle depends on in-process scheduler/cron | P2 | Missed runs if service restarts/downtime | Add Render cron/worker or external scheduler calling `npm run lifecycle:run`; monitor exit codes |
 | No outbox queue for email/webhooks | P2 | Lost notifications on failure, retries absent | Persist outbox and worker with retry/dead-letter; add delivery status |

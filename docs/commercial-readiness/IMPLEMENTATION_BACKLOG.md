@@ -6,7 +6,8 @@ Updated 2026-12-22 (post child-RLS/PITR/refund hardening). Owner is a role, not 
 
 | Item | Status | Owner | Evidence |
 |---|---|---|---|
-| Production least-privilege role + RLS | Done with evidence | Platform/Security | `tessera_app` verify: 82 tables, 74 RLS/policies, 51 tenant + 18 child, failures `[]` |
+| Production least-privilege role + RLS | Done with evidence | Platform/Security | `tessera_app` verify `2026-12-22T00:57:17Z`: 84 tables, 74 RLS/policies, 51 tenant + 18 child, failures `[]` |
+| Forward-only migration runner + `webauthn_challenges` migration | Done | Backend/Platform | `scripts/migrate.mjs`, `scripts/migrations/20261222_webauthn_challenges.sql`, wired into `scripts/db-pre-deploy.mjs`; production applied + verified |
 | Parent-join child-table RLS | Done for 18 tables; 8 global/identity/ops documented exceptions | Security/Backend | `apply-rls.mjs`, `verify-rls.mjs`, migration |
 | Provider PITR restore drill | Done; offsite/cross-region + retention contract pending | SRE | `restore_test_results.md`, `backup_and_recovery_evidence.md` |
 | Logical restore drill | Done | SRE | 80/80 tables exact hash, 425s |

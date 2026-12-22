@@ -21,9 +21,9 @@
 | Public marketing, legal and contact intake | Fully implemented and verified | Static SPA routes, `/api/public/contact`, `/api/public/compliance-request`, live server probes; public inquiry emails configured via Resend |
 | Authentication (WorkOS password/SSO/magic, Firebase fallback, sandbox) | Implemented but incompletely tested for all provider permutations | Code paths, live health, local sandbox session, existing MFA/passkey tests; production WorkOS live login not re-exercised in this pass |
 | Sessions, password reset, MFA, passkeys | Implemented and tested | Signed JWT, MFA challenge and TOTP replay tests, passkey endpoints, account status gating added |
-| Authorization and tenant isolation | Implemented with important residual dependency | Server-side actor/org resolution, role gates, tenant per-request client, membership checks; production runtime database role still needs least-privilege verification |
-| PostgreSQL schema and relationships | Implemented | 80 tables, FKs, unique constraints, indexes; RLS deployment script now tracked in repository |
-| RLS policies | Partially implemented | Script applies tenant policies to 50 tables with `organization_id`; child tables without `organization_id` remain protected only by application-level filters; production application role must be confirmed non-superuser |
+| Authorization and tenant isolation | Implemented and verified in production | Server-side actor/org resolution, role gates, tenant per-request client, membership checks; production runtime role `tessera_app` is least-privilege (`rolsuper=false`, `rolbypassrls=false`, `rolcreaterole=false`) and the `platform_admin` NOLOGIN policy role is wrapper-only; `verify-rls.mjs` passed `2026-12-22T00:57:17Z` |
+| PostgreSQL schema and relationships | Implemented | 83 schema tables + `schema_migrations` ledger (84 in production), FKs, unique constraints, indexes; forward-only idempotent migrations in `scripts/migrations/` applied by `scripts/migrate.mjs` |
+| RLS policies | Implemented and verified in production | RLS enabled with policies on 74 tables (51 with `organization_id` + 18 parent-join child tables + 5 public); 8 global/identity/ops tables plus `webauthn_challenges`/`schema_migrations` remain application-filtered by documented exception; `tessera_app` verified non-superuser |
 | Privacy export, consent revocation, blocks, deletion request/cancel | Implemented; purge verified locally | Privacy Center + API, export expanded, deletion grace + cancellation + write lock + lifecycle purge tested locally |
 | Organization offboarding | Implemented; purge path verified locally | `POST /api/v1/org/deletion/request`, `/cancel`, `GET /org/export`, `packages/lifecycle` purge |
 | Agent runtime and governance | Implemented; requires live evaluation evidence | Agent permissions, autonomy clamp, tool policies, task retries/dead letter, A2A/MCP controls and domain tests |
@@ -45,7 +45,7 @@
 
 - `npm run security:scan`: **PASS** after narrow public Firebase web config allowlist.
 - `npm run lint`: **PASS** (`tsc --noEmit`).
-- `npm test`: **50/50 PASS**.
+- `npm test`: **53/53 PASS** (later hardened commits; see addenda below).
 - `npm run build`: **PASS**.
 - `npm run db:apply-rls` against local staging: **PASS** (`50` tenant tables, `5` public tables, no data change).
 - Local lifecycle purge test: temporary `pending_deletion` user older than grace period created and purged; organization cascade cleanup verified.

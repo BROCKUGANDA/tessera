@@ -1,6 +1,6 @@
 # Release Gate Status
 
-**Assessed:** 2026-12-22 (after deploy `dep-dcksakqjnfac73bhfjog` at code commit `48be861`; latest docs commit redeployed thereafter).
+**Assessed:** 2026-12-22 (after deploy `dep-dcksmvp42hec739117ng` at code commit `a8a0804`; production schema 84 tables with zero drift vs local after the `webauthn_challenges` migration).
 
 | Gate | Status | Supporting evidence | Outstanding conditions |
 |---|---|---|---|

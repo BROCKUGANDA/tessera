@@ -23,11 +23,16 @@ See `.env.example`. Critical:
 Render polls `/api/health` (returns 200 when DB connected).
 
 ## Database migrations
-Run locally or via Render shell:
+Forward-only, idempotent SQL migrations live in `scripts/migrations/` and are recorded in `public.schema_migrations`. Render runs them automatically before each deploy via `preDeployCommand: node scripts/db-pre-deploy.mjs` (which runs `scripts/migrate.mjs` and then `scripts/apply-rls.mjs`, when `SQL_ADMIN_USER`/`SQL_ADMIN_PASSWORD` are configured).
+
+Run manually with admin credentials:
+```bash
+npm run db:migrate                 # apply pending SQL migrations
+npm run db:apply-rls               # re-apply tenant RLS policies/roles
+npm run db:verify-rls              # prove tenant isolation as the runtime role
+npx drizzle-kit push --config=src/db/drizzle.config.ts   # dev-only schema sync (drops RLS policies - re-run apply-rls after)
 ```
-npx drizzle-kit push --config=src/db/drizzle.config.ts
-```
-Then seed:
+Then seed (dev/demo only):
 ```
 npx tsx src/db/seed.ts  # (if a runner script is added)
 ```

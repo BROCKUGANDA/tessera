@@ -2,7 +2,20 @@
 
 Service: https://tessera.aiazimara.com (Render `srv-dciuum8u01pc73alddsg`, Frankfurt).
 
-## Latest deployment
+## Final migration + verification (01:00 UTC, commit `a8a0804`)
+
+- **Defect found:** production logs `2026-12-22 00:22:28` showed `Passkey challenge store write failed: Failed query: insert into "webauthn_challenges" …` — the deployed passkey code required `webauthn_challenges`, absent from the production DB (local/production drift: local had `webauthn_challenges` only; production had `billing_adjustments`/`service_health_samples` only).
+- **Fix:** added `scripts/migrations/20261222_webauthn_challenges.sql` and an idempotent forward-only runner `scripts/migrate.mjs` (ledger `public.schema_migrations`), wired into `scripts/db-pre-deploy.mjs` before RLS and exposed as `npm run db:migrate`. Stray tracked files `tb.txt`/`tp.json` removed (commit `a8a0804`).
+- **Applied to production** via a temporary, audited Render Postgres IP allowlist entry (`cidr=<operator-ip>/32, description=temp-webauthn-migration-20261222`), then cleared: `ipAllowList=[]`.
+  - `20261222_webauthn_challenges.sql` and `20261222_billing_adjustments_health_samples.sql` recorded in `schema_migrations`.
+  - Production now **84 tables** = 83 schema tables + `schema_migrations`; **zero drift** vs local schema (tables and columns compared programmatically).
+  - Grants: `tessera_app` has SELECT/INSERT/UPDATE/DELETE; `platform_admin` all privileges; RLS remains disabled on this global pre-auth table (documented exception).
+- **Live verification:**
+  - `POST /api/v1/auth/passkeys/options` → HTTP 200, challenge row written to `webauthn_challenges` (`login:elena.vance@meridian.example`, `not_expired:true`); test row deleted afterwards (0 rows remain).
+  - `scripts/verify-rls.mjs` against production as `tessera_app`, `2026-12-22T00:57:17Z`: `passed:true`, `superuser:false`, `bypassRls:false`, `createRole:false`, **84 tables**, **74 RLS enabled / 74 policies**, 51 tenant + 18 child tables checked across 2 organizations, `failures:[]`.
+  - Deploy `dep-dcksmvp42hec739117ng` at `a8a0804291` — `live` `2026-12-22T01:00:33Z`; `/api/health` 200 connected; Render logs clean; `npm run smoke:prod` 7/7 PASS.
+
+## Latest deployment (prior pass)
 
 - **Commit:** `48be8614829e75538a428b98ad56690d935f6754` (code), deployed as `dep-dcksakqjnfac73bhfjog` — `live` at `2026-12-22T00:34:04Z`.
 - Earlier verified code deploy: `dep-dcks19m7bikc73af6hqg` at commit `67591a3c9f`.
