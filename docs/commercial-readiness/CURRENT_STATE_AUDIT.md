@@ -60,3 +60,14 @@
 ## 4. Honest conclusion
 
 Tessera is a substantial modular application with real consent, matching, agent-policy and billing surfaces. It is **not yet enterprise general availability ready**. The repository now contains stronger production seams for recurring billing, privacy deletion/offboarding, retention and lifecycle operations, support SLA handling, RLS deployment and supply-chain checks. Independent security testing, production IAM/RLS verification, restore testing, legal review, live provider/credential verification and real-customer pilot evidence remain external gates.
+
+## Addendum — Production hardening and verification, 2026-12-22
+
+- **Live deploy:** `dep-dcks19m7bikc73af6hqg` at commit `67591a3c9f3404b4096f7de59a4623537f9a8fa2`, live `2026-12-22T00:14:02Z`; `/api/health` 200 `database:connected`, `aiConfigured:true`; Render logs clean post-deploy.
+- **Production RLS proof CLOSED (CR-001):** applied RLS to 50 tenant + 5 public tables (55 policies); created non-superuser `platform_admin` NOLOGIN policy bypass; rotated runtime role to `tessera_app` (`rolsuper=false`, `rolbypassrls=false`, `rolcreaterole=false`); `scripts/verify-rls.mjs` passed 50 tenant tables across 2 organizations with zero foreign/unscoped rows. 25 child/global tables remain outside RLS (CR-013).
+- **Backup restore drill PARTIAL (CR-007):** production logical dump restored into isolated database; 80/80 tables with identical per-table row-count SHA-256; 425s restore; isolated DB dropped and temporary dump destroyed. Provider backup/PITR/offsite restore still open.
+- **Tests:** local `lint` PASS, `test` **52/52 PASS**, `build` PASS, `security:scan` PASS (294 tracked files); `npm run smoke:prod` **7/7 PASS** at `2026-12-22T00:14:30Z`.
+- **Ops:** Render health check path `/api/health`, owner failure email notifications enabled, in-process DB health alert monitor deployed (`ENABLE_HEALTH_ALERTS=true`), lifecycle worker flags enabled and production manual run clean (`errors:[]`), support owner assigned `otemaach@gmail.com`.
+- **Providers:** Resend verified domain `aiazimara.com`; sender corrected to `contact@aiazimara.com`; live email accepted HTTP 200. WorkOS API reachable, authorize endpoint 200, invalid sign-in 401, but **0 users** and 1 test organization — real owner sign-up/verification/passkey/MFA remains open (CR-019). Paystack live key has 10 transactions all `abandoned`, 0 settled; finance reconciliation read-only run `reconciled:true`; live paid checkout/renewal remains open.
+- **CI:** GitHub-hosted Actions jobs fail before steps due account billing lock (`CR-018`); Render auto-deploy is active working path.
+- **Gate disposition:** A Controlled pilot CONDITIONAL PASS; B Paid release BLOCKED ON EVIDENCE; C Enterprise GA BLOCKED. See `COMMERCIAL_READINESS_REPORT.md`, `COMMERCIAL_READINESS_SCORECARD.md`, `CRITICAL_RISK_REGISTER.md`.

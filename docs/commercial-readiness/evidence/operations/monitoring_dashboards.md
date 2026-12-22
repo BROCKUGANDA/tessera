@@ -1,12 +1,20 @@
-# Monitoring Dashboards (Targets)
+# Monitoring Dashboards
 
-## Platform operations
-- Endpoint: `GET /api/health` (200/503) and `GET /api/public/status` (component view).
-- Metrics endpoint: `GET /api/v1/platform/metrics` (platform_admin only, Prometheus text): process uptime, HTTP route counters, DB pool total/active/idle/waiting, agent task statuses, security events last hour.
-- Dashboards to build in external observability (not yet verified): availability/error rate/latency by route, DB pool/latency, agent queue/dead letters, webhook processed/failed/duplicate, lifecycle job last success, billing past_due count, support SLA breaches.
-## Security dashboard
-- Security events by severity/type, auth failure spikes, cross-tenant denied, billing mismatch, MFA/passkey failures, permission denials, audit chain verification failures, secret rotation/age.
-## Commercial dashboard
-- Active/paid organizations, plan mix, MRR/ARR (from subscriptions), trials, cancel-at-period-end, past_due, failed payments, invoices, churn (not yet built as dedicated dashboard).
-## Product quality dashboard
-- Active standing intents, discovery runs, qualified matches, mutual approvals/reveal completion, feedback ratings, agent success/dead-letter, support case volume/SLA compliance. Optimize for welcome/relevant introductions, not introduction volume.
+**Updated:** 2026-12-22.
+
+## Active production monitoring
+- `GET /api/health` — lazy PostgreSQL `SELECT 1`; returns 200/503; configured as Render health check path and service liveness probe.
+- `GET /api/public/status` — public component view (Core API, PostgreSQL Render Frankfurt, Gemini, Paystack, A2A/SCIM); verified live 200 operational.
+- Render owner notifications — `emailEnabled=true`, `notificationsToSend=failure` (verified via API); deploy/instance failures email owner.
+- In-process DB health monitor (`ENABLE_HEALTH_ALERTS=true`) — 60s probe, 3-failure threshold, 30-minute cooldown, email alert + recovery to `SUPPORT_OPS_EMAIL`; unit tests in `commercialOps.test.ts`.
+- `npm run smoke:prod` — synthetic 7-check verification (health, status, OpenAPI, unsigned webhook 401, platform/SCIM auth 401, root security headers); latest run 7/7 passed.
+- Lifecycle worker flags enabled; manual production run clean; Render logs checked after deploy for role/key errors (none).
+
+## Protected metrics endpoint
+`GET /api/v1/platform/metrics` (platform_admin only, Prometheus text): process uptime, in-process HTTP route counters, DB pool total/active/idle/waiting, agent task status counts, security events last hour.
+
+## Not yet built / external
+- External APM/Sentry/tracing and hosted status history (Sentry DSN currently empty).
+- External pager/SMS/24×7 on-call; email alerting only for pilot.
+- Long-term persisted dashboards for error rate/latency, webhook processed/failed/duplicate, lifecycle last success, billing past_due, support SLA breaches, MRR/ARR/churn.
+- 30-day SLO baseline started at deployment `2026-12-22T00:14:02Z`; completes `2027-01-21`.

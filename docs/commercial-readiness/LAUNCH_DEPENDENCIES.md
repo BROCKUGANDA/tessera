@@ -1,46 +1,47 @@
 # Tessera — Launch Dependencies (External and Unverifiable in Repo)
 
-These dependencies cannot be closed by code alone. Each has an owner and evidence required.
+Updated 2026-12-22. Items marked **VERIFIED** have production evidence linked; all others remain external or operational dependencies.
 
 ## Credentials and provider configuration
 
-1. **Paystack live:** Secret/webhook keys are configured (public status reports live configured). Required evidence: one low-value live transaction, recurring plan/subscription created, webhook delivery log, refund/cancellation test, settlement reconciliation. Owner: Finance/Backend.
-2. **WorkOS:** `WORKOS_API_KEY`, `WORKOS_CLIENT_ID`, webhook secret configured (key presence observed; value not recorded). Required evidence: live email/password sign-in, Google OAuth, SSO connection, magic link, password reset, webhook delivery, MFA challenge with real account. Owner: Auth/Platform.
-3. **Firebase Admin fallback:** Project ID observed; service account/private key presence in production must be confirmed and token verification smoke performed. Owner: Platform.
-4. **Resend email:** API key configured locally; verify production sender domain SPF/DKIM and delivery of welcome/invitation/support/billing/deletion emails. Owner: Ops.
-5. **Gemini AI:** Key configured; verify `store=false` / provider data-retention settings contractually and technically, token/cost budget monitoring, failure fallback. Owner: AI Governance.
-6. **Encryption keys:** `WEBHOOK_SECRET_ENCRYPTION_KEY` and `MFA_SECRET_ENCRYPTION_KEY` must be set in production secret store; verify webhook secret encryption at rest and TOTP enroll/verify. Without them, TOTP fails closed and webhook secrets store raw (warning). Owner: Security.
-7. **Database least-privilege credentials:** Create `tessera_app` (LOGIN NOSUPERUSER NOBYPASSRLS), run `APP_DB_USER=tessera_app npm run db:apply-rls`, update production `SQL_USER`/`SQL_PASSWORD`; confirm `rolsuper=false` and RLS proof. Owner: Platform.
+1. **Paystack live — PARTIAL.** Live key configured; public status confirms live; read-only API returned 10 transactions, all `abandoned`, 0 settled; `npm run finance:reconcile` → `reconciled:true` (0 settled/0 mismatches). **Still required:** one approved low-value live paid checkout, recurring plan/subscription creation, webhook delivery log, refund/cancellation test, settlement reconciliation/tax. Owner: Finance/Backend.
+2. **WorkOS — PARTIAL.** API key configured and API reachable (HTTP 200); authorize endpoint returns live Google OAuth URL; invalid password sign-in returns 401; **0 users / 1 test org**. Still required: real owner/customer sign-up, email verification, password/magic/SSO login, reset, MFA/passkey, webhook delivery, SSO connection + SCIM IdP test. Owner: Auth/Platform.
+3. **Firebase Admin fallback — NOT LIVE SMOKED.** Project/key presence known; token verification with a real Firebase user pending. Owner: Platform.
+4. **Resend email — VERIFIED PROVIDER / live smoke.** Verified domains: `aiazimara.com`, `securevoiceai.me`, `svalley.tech`; `tessera.aiazimara.com` was not verified. `RESEND_FROM` corrected to `<contact@aiazimara.com>`; smoke email accepted HTTP 200 (ID `01a29b18-fe76-7330-81f6-629f4e853c57`). Still verify customer-facing email delivery/inbox receipt and SPF/DKIM/DMARC docs. Owner: Ops.
+5. **Gemini AI — PARTIAL.** Configured (`aiConfigured:true`, `store=false` reflected in public status); provider retention/DPA contract and model evaluation log still required. Owner: AI Governance.
+6. **Encryption keys — VERIFIED.** `MFA_SECRET_ENCRYPTION_KEY` and `WEBHOOK_SECRET_ENCRYPTION_KEY` set on Render; startup fails closed if missing; `WEBAUTHN_RP_ID=tessera.aiazimara.com`, `WEBAUTHN_ORIGIN=https://tessera.aiazimara.com`. Legacy raw webhook secrets remain readable. Owner: Security.
+7. **Database least-privilege credentials — VERIFIED (2026-12-22).** Production `tessera_app` created (NOSUPERUSER/NOBYPASSRLS, no CREATEDB/CREATEROLE); RLS applied to 50 tenant + 5 public tables; `scripts/verify-rls.mjs` passed; Render `SQL_USER/SQL_PASSWORD` switched. Owner: Platform.
 
 ## Infrastructure and operations
 
-8. **Backups/PITR:** Enable and document Render/Postgres backup retention; perform restore drill into isolated environment and record RPO/RTO. Owner: SRE.
-9. **Alerting/on-call:** External uptime, error-rate, DB latency, webhook failure and security-event alerts; written on-call rota. Owner: SRE.
-10. **Status page / customer comms:** Publish status URL/history and templates; avoid exposing other tenant incident details. Owner: Support/Comms.
-11. **External cron/monitor:** Ensure `npm run lifecycle:run` runs daily/hourly reliably and failures alarm; in-process worker enabled in Render via `ENABLE_LIFECYCLE_JOBS=true`. Owner: Platform.
-12. **Render service plan:** currently starter (per `render.yaml`); confirm capacity and whether zero-downtime/rollback behavior matches SLA. Owner: Platform.
+8. **Backups/PITR — PARTIAL.** Production logical dump+isolated restore passed (80/80 tables, exact per-table SHA-256, 425s, cleanup); provider-managed backup retention/PITR encryption, offsite/cross-region restore and measured provider RPO still open. Owner: SRE.
+9. **Alerting/on-call — PARTIAL/ACTIVE PILOT.** Render health check `/api/health` configured; owner failure email notifications verified (`emailEnabled=true`, `failure`); in-process DB health monitor deployed with email alert/recovery; on-call owner assigned `otemaach@gmail.com`; `npm run smoke:prod` 7/7. External pager/SMS/24×7 rota still open. Owner: SRE/Ops.
+10. **Status page — PARTIAL.** Public `/api/public/status` live and accurate (Render Frankfurt, PostgreSQL); incident communication templates exist; external hosted status/history page not yet verified. Owner: Support/Comms.
+11. **Lifecycle worker — VERIFIED.** `ENABLE_LIFECYCLE_JOBS=true`, `LIFECYCLE_SCHEDULER_CONFIRMED=true` on Render; manual production run via `tessera_app` returned `errors: []`; logs clean. External cron/dead-man alarm still a P2 improvement. Owner: Platform.
+12. **Render service configuration — PARTIAL.** Service live with auto-deploy, health check path set; `maxShutdownDelay` update not confirmed in CLI JSON; plan/capacity/cost and zero-downtime behavior should be reviewed before SLA. Owner: Platform.
 
 ## Legal, privacy and commercial
 
-13. **Legal review:** Qualified counsel must review Terms, Privacy Policy, DPA, MSA, SLA, AUP, cookie notice, AI transparency notice and pilot agreement; complete Uganda PDPA/GDPR/UK/US jurisdiction applicability matrix and controller/processor mapping. Owner: Legal.
-14. **Subprocessor contracts/terms:** Paystack, WorkOS, Google/Gemini, Resend, Render/Postgres provider, Firebase/Google Cloud; verify data processing terms and retention. Owner: Legal/Procurement.
-15. **Privacy notices and rights workflow:** publish final privacy policy, retention/deletion procedures, DSAR channel, records of processing and DPIA sign-off. Owner: Privacy.
-16. **Insurance/contracts:** cyber insurance and customer contracting terms as required by target market. Owner: Finance/Legal.
+13. **Legal review — OPEN.** Qualified counsel must review Terms, Privacy Policy, DPA, MSA, SLA, AUP, cookie notice, AI transparency notice and pilot agreement; complete Uganda PDPA/GDPR/UK/US jurisdiction and controller/processor matrix. Owner: Legal.
+14. **Subprocessor contracts/terms — OPEN.** Paystack, WorkOS, Google/Gemini, Resend, Render, Firebase/Google Cloud processing terms and retention need review. Owner: Legal/Procurement.
+15. **Privacy notices/rights workflow — PARTIAL.** DSAR/compliance request workflow code + email/audit exists (CR-017); final privacy policy, DPIA sign-off, public DSAR fulfillment and records of processing outstanding. Owner: Privacy.
+16. **Insurance/contracts — OPEN.** Cyber insurance and customer contracting terms per target market. Owner: Finance/Legal.
 
 ## Independent assurance
 
-17. **Penetration test:** independent web app/API/tenant-isolation/agent security test; remediation and retest report. Owner: Security.
-18. **SOC 2 / ISO 27001:** readiness programme and eventual independent examination/certification; do not advertise before completion. Owner: Compliance.
-19. **AI governance review:** NIST AI RMF assessment, model/prompt release controls, evaluation datasets and provider DPA review. Owner: AI Governance.
-20. **Access review:** quarterly privileged access review and support access approvals. Owner: Security.
+17. **Penetration test — OPEN P0 GA.** Independent web/API/tenant-isolation/agent security test; remediation and retest report required. Owner: Security.
+18. **SOC 2 / ISO 27001 — OPEN GA.** Readiness programme only; no independent examination/certification; do not advertise. Owner: Compliance.
+19. **AI governance review — OPEN.** NIST AI RMF assessment, model/prompt release controls, evaluation dataset and provider DPA review. Owner: AI Governance.
+20. **Access review — OPEN.** Quarterly privileged-access review/support approvals; current admin/support owner assigned pilot. Owner: Security.
 
 ## Customer and market validation
 
-21. **Design-partner pilot:** signed pilot agreement with defined scope, participants, success metrics, privacy conditions, exit/data deletion. Owner: GTM.
-22. **Real customer evidence:** completed onboarding, discovery, mutual consent, introduction, invoice and support case with no developer intervention; paid conversion evidence. Owner: GTM/Customer Success.
+21. **Design-partner pilot — OPEN.** Signed pilot agreement with scope, participants, success metrics, privacy conditions, exit/data deletion. Owner: GTM.
+22. **Real customer evidence — OPEN.** Completed onboarding, discovery, mutual consent, introduction, invoice, support case, and paid conversion with no developer intervention. Owner: GTM/Customer Success.
+23. **Hosted CI — OPEN EXTERNAL.** GitHub Actions reports account locked due billing issue (`The job was not started because your account is locked due to a billing issue`); self-hosted Deploy workflow queues with no runner. Render auto-deploy works; local verification passes. Owner: Repo owner.
 
-## Launch gate disposition
+## Gate disposition (2026-12-22)
 
-- **Gate A (controlled pilot):** CONDITIONAL PASS — close production DB role (CR-001), backup/restore evidence (CR-007), signed pilot/legal documents (CR-009), live auth/email smoke and alerting.
-- **Gate B (paid release):** CONDITIONAL PASS — additionally verify live Paystack money flow, support ownership, 30-day SLO baseline, final legal contracts and DSAR workflow.
-- **Gate C (enterprise GA):** BLOCKED — independent pen test, SOC2/ISO readiness/examination, production RLS proof, live SSO/SCIM, DR restore, procurement pack and legal approvals.
+- **Gate A (controlled pilot): CONDITIONAL PASS.** Production RLS proof, crypto config, logical restore drill, monitoring/email alerts, support owner and live smoke are in place. Close before inviting real users: provider backup/PITR confirmation, signed pilot/legal docs, real first-owner auth/email verification, CR-013 child-table RLS, disclosed limitations.
+- **Gate B (paid release): BLOCKED ON EVIDENCE.** Live paid Paystack transaction + subscription cycle, final legal contracts, support/on-call sign-off, completed 30-day SLO baseline (2026-12-22 → 2027-01-21), real-settlement refund/dispute/tax reconciliation.
+- **Gate C (enterprise GA): BLOCKED.** Independent pen test/retest, SOC 2/ISO examination, full RLS/offsite DR proof, live SSO/SCIM with customer IdP, procurement/security pack, legal/privacy approvals.

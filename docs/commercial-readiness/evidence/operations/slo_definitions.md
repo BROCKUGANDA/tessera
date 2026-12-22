@@ -11,4 +11,4 @@
 | Data export | success <60s | 99% | 30d | oversized archive | any 5xx | Backend |
 | Lifecycle job | daily/hourly run success | 100% scheduled runs | 30d | none | missed run >2 intervals | Platform |
 
-**Not yet measured.** Do not publish customer SLA until 30 days of measurements and alert ownership exist.
+**Baseline started 2026-12-22T00:14:02Z** (live deploy `dep-dcks19m7bikc73af6hqg`). Measurement completes **2027-01-21**; do not publish a customer SLA before 30 days of data and confirmed alert/escalation ownership. Current pilot controls: Render health check `/api/health`, owner failure email notifications, in-process DB health monitor, `smoke:prod` 7/7, on-call owner assigned (email only; no external pager/24×7 rota yet).

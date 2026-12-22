@@ -1,55 +1,49 @@
 # Tessera — Implementation Backlog
 
-Prioritized by commercial risk. Owner column is a required role, not a named individual.
+Updated 2026-12-22. Prioritized by commercial risk. Owner is a role, not a person.
 
-## Phase 0/1 — Critical remediation (this pass)
+## Done / verified
 
 | Item | Status | Owner | Evidence |
 |---|---|---|---|
-| Transactional idempotent Paystack settlement | Done | Backend | `server/services/paystack.ts`, local signed webhook test |
-| Paystack recurring plans + subscription linking + renewal ledger | Done (code/local) | Backend | `billing.ts`, `paystack.ts`, local webhook test |
-| Webhook deduplication + signature-before-parse + currency checks | Done | Backend/Security | local duplicate/rejection test |
-| Privacy deletion write lock, cancel, purge worker, org offboarding/export | Done (local) | Backend/Privacy | `agents.ts`, `admin.ts`, `lifecycle.ts`, purge test |
-| Support SLA + taxonomy + email/audit | Done (local) | Product/Ops | `supportSla.ts`, `admin.ts`, smoke test |
-| RLS deployment script + app-role grants | Done (local staging) | Platform | `scripts/apply-rls.mjs` |
-| Production config fail-closed | Done | Platform | `server.ts` |
-| Secret scan + high-severity audit gate + SBOM | Done | Security/CI | CI workflow, SBOM file |
-| Privacy Center deletion/cancel UI + support priority UI | Done | Frontend | build/lint |
+| Transactional idempotent Paystack settlement | Done (code/local); live paid evidence pending | Backend/Finance | `paystack.ts`, local signed webhook test, CR-003 |
+| Paystack recurring plans, renewal ledger, dunning/cancel | Done (code/local) | Backend | `billing.ts`, `paystack.ts` |
+| Webhook dedupe/signature-before-parse/currency checks | Done | Backend/Security | local duplicate/rejection tests |
+| Privacy deletion write lock, cancel, purge worker, org offboarding/export | Done + production lifecycle run clean | Backend/Privacy | `lifecycle.ts`, production `errors: []` |
+| Support SLA/taxonomy/email/audit + assigned owner | Done; attachments/threads remain P2 | Product/Ops | `supportSla.ts`, `admin.ts`, Render `SUPPORT_OPS_EMAIL` |
+| RLS deployment + production least-privilege role proof | **Done (50 tenant + 5 public tables; production `tessera_app` passed)** | Platform/Security | `apply-rls.mjs`, `verify-rls.mjs`, `production_verification_2026-12-22.md` |
+| Production encryption keys / WebAuthn config / fail-closed startup | Done | Platform/Security | Render env presence + live deploy green |
+| Logical backup restore drill | Done; provider PITR/offsite pending | SRE | 80/80 tables, SHA-256 match, 425s |
+| In-process DB health alert monitor + Render health check + owner failure alerts | Done (email only) | SRE/Ops | `healthMonitor.ts`, Render settings, smoke 7/7 |
+| Secret scan + high audit gate + SBOM | Done locally; GitHub hosted CI blocked by billing | Security/CI | local checks; CR-018 |
+| Privacy Center deletion/cancel + support priority UI | Done | Frontend | build/lint |
+| Paystack finance reconciliation CLI + tests | Done (read-only production run; 0 settled) | Finance/Backend | `financeReconciliation.ts`, `reconcile-paystack.ts`, evidence |
 
-## Phase 2 — Reliability & security operations (before paid release)
+## Open before paid release
 
 | Item | Priority | Owner | Acceptance |
 |---|---|---|---|
-| Verify production DB role non-superuser + rotate credentials | P0 | Platform | Query `pg_roles`; RLS isolation proof; no app errors |
-| Perform encrypted backup restore drill | P0 | SRE | Isolated restore, row counts match, time recorded |
-| Independent web/API/tenant-isolation penetration test | P0 | Security | Redacted report, critical/high fixed and retested |
-| Configure alerting/paging/status-page history | P1 | SRE | Synthetic alert reaches on-call; dashboard screenshots |
-| Implement WorkOS webhook user/membership/session reconciliation | P1 | Backend | Provider fixture tests and live verification |
-| Generate baseline SQL migration history + deploy migration gate | P1 | Backend | Migration files, dry-run/restore plan, CI check |
-| Live Paystack low-value transaction + recurring schedule verification | P1 | Finance/Backend | Paystack dashboard, invoice, webhook log, cancellation test |
-| Move lifecycle to external scheduler/worker with failure alert | P2 | Platform | Cron run logs + dead-man alarm |
+| Verify provider backup/PITR/offsite restore and RPO | P0 | SRE | Render console/API evidence + separate-instance restore timed |
+| Live low-value Paystack paid checkout + subscription + renewal + cancel | P1 | Finance/Backend | Paystack dashboard, webhook row, subscription, invoice, receipt; no fabricated payment |
+| Legal review of ToS/Privacy/DPA/MSA/SLA/AUP/pilot + jurisdiction matrix | P1 | Legal | Signed review record and final customer docs |
+| Live owner/customer auth smoke (sign-up, verify, sign-in, passkey, TOTP) + SSO/SCIM IdP test | P1 | Auth/Enterprise Eng | Real account evidence + test tenant; 0 fake users |
+| WorkOS webhook user/session reconciliation | P1 | Backend | Provider fixture tests + live event verification |
+| Complete 30-day SLO baseline (started 2026-12-22; ends 2027-01-21) and decide paging/on-call coverage | P1 | SRE | Measured availability/latency/error data; alert routing evidence |
+| Non-member import attestation + minimization controls | P1 | Product/Privacy | Import requires attestation; suppression honored; legal review |
+| Model/prompt registry operation + provider retention verification | P1 | AI Governance | Evaluation dataset, version logs, provider terms |
+| Child-table RLS policies + adversarial tenant tests | P2 | Security/Backend | Parent-join policies for 25 tables; negative matrix passes |
+| Support attachments/threaded replies + purpose-bound access | P2 | Product/Support | Storage controls, access approvals |
+| Refund/dispute ledger handling + tax/settlement payout export | P2 | Finance/Backend | Reconciled monthly with Paystack settlement; tests |
+| Shared rate-limit/challenge store for multi-instance | P2 | Platform | Multi-instance test |
+| External cron/monitor + dead-man alert for lifecycle | P2 | Platform | Cron run logs + alarm; in-process worker currently enabled |
 | Email/webhook outbox + retries | P2 | Backend | Delivery statuses, retry/DLQ metrics |
-| Shared rate-limit/challenge store | P2 | Platform | Multi-instance test |
+| Fix GitHub Actions billing/runner and get hosted CI green | P1 ext. | Repo owner | CI run passes on main |
+| Independent penetration test + critical/high retest | P0 GA | Security | Redacted external report + retest |
+| SOC 2/ISO 27001 readiness/examination | P0 GA | Compliance | Evidence programme + independent assessment |
 
-## Phase 3 — Privacy, AI and enterprise assurance
+## Commercial / GTM
 
-| Item | Priority | Owner | Acceptance |
-|---|---|---|---|
-| Non-member import attestation + minimization controls | P1 | Product/Privacy | Import flow requires attestation; fields minimized; suppression honored |
-| Legal review of ToS/Privacy/DPA/MSA/SLA/AUP and jurisdiction matrix | P1 | Legal | Signed review record and final customer-facing docs |
-| DSAR tracking workflow and identity verification | P1 | Privacy/Ops | Tracked request lifecycle, SLA and response evidence |
-| Model/prompt registry operation + provider retention verification | P1 | AI Governance | Evaluation dataset, version logs, signed provider terms |
-| Child-table RLS policies + adversarial tenant test | P2 | Security/Backend | Negative isolation matrix passes |
-| Enterprise SSO/SCIM live IdP test | P1 | Enterprise Eng | Test tenant login/provisioning/deactivation |
-| Support attachments + threaded replies + purpose-bound internal access | P2 | Product/Support | Encrypted storage, virus scan, access approvals |
-| Finance reconciliation export + refunds/disputes ledger handling | P2 | Finance/Backend | Monthly reconciliation with Paystack settlement |
-
-## Phase 4 — Go-to-market and design partner pilot
-
-| Item | Priority | Owner | Acceptance |
-|---|---|---|---|
-| Select initial ICP (investment / founder / partnership network) | P1 | GTM | Written segment & hypothesis, no market-validation claim until evidence |
-| Pilot agreement + onboarding checklist + training pack | P1 | GTM/legal | Signed pilot customer, documented success metrics |
-| Sales collateral + demo script + security overview pack | P2 | GTM/Product | Versioned collateral in evidence room |
-| Customer pilot operations (feedback, incidents, adoption metrics) | P1 | Customer Success | Evidence of successful workflows and support responsiveness |
-| Conversion pricing validation with real customers | P2 | Finance/GTM | Paid or written design-partner evidence |
+- Select initial ICP (investment/founder/partnership network), written segment hypothesis; no market-validation claim until paid/design-partner evidence.
+- Signed pilot agreement + onboarding checklist + training pack.
+- Sales collateral + demo script + security overview pack.
+- Customer pilot operations, feedback, adoption metrics, paid conversion evidence.

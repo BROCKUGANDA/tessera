@@ -1,9 +1,14 @@
 # Support Procedures
 
+## Ownership (pilot, effective 2026-12-22)
+
+- **Support owner / on-call:** Founder / Platform Admin (`otemaach@gmail.com`), configured via `SUPPORT_OPS_EMAIL=otemaach@gmail.com` on Render production.
+- Escalation backup: security incidents follow the incident response plan and route to the same owner; no separate 24×7 staffed rota is committed yet.
+
 ## Channels
-- In-product `/api/v1/org/support` case form (workspace members and admins) with category and priority; confirmation email to requester and notification email to `SUPPORT_OPS_EMAIL` (default founder@aiazimara.com).
-- Public contact/demo and compliance intake forms route to founder@aiazimara.com.
-- Enterprise pilot customers receive named support contact/email in pilot agreement (owner to assign).
+- In-product `POST /api/v1/org/support` case form (workspace members and admins) with category and priority; confirmation email to requester and notification email to `SUPPORT_OPS_EMAIL`.
+- Public contact/demo and compliance intake forms route to `SUPPORT_OPS_EMAIL` (fallback `PLATFORM_ADMIN_EMAIL`).
+- Enterprise pilot customers receive a named support contact/email in the pilot agreement (owner: founder/platform admin).
 
 ## SLA targets (internal)
 | Priority | First response target | Escalation path |
@@ -11,7 +16,7 @@
 | Urgent (security/outage/account lockout) | 4 hours | On-call founder/security; status update every 2h |
 | High | 12 hours | Customer success lead; status update within 12h |
 | Normal | 48 hours | Standard queue |
-| Low | 5 business days | Standard queue |
+| Low | 120 hours (5 business days) | Standard queue |
 
 Support list API returns `sla` with `targetHours`, `dueAt`, `remainingHours`, `breached`, `resolved`, `escalationPath`. Platform admins can update status/resolution with audit event. No attachments or threaded replies yet (backlog).
 
