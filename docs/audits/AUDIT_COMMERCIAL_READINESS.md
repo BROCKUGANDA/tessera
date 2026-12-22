@@ -44,7 +44,7 @@ Scope: end-to-end review of authentication/session lifecycle, authorization and 
 ## 4. Residual operational prerequisites (not code defects)
 
 1. Production requires real provider secrets (`SQL_*`, `SESSION_SECRET`, WorkOS, Firebase Admin, optional Resend/Paystack/MFA encryption keys) and a TLS-terminating proxy.
-2. Apply the RLS policies and least-privilege runtime DB role from `AUDIT_RLS*.md` after schema pushes (Drizzle Kit drops policies when pushing).
+2. Apply the RLS policies and least-privilege runtime DB role from [the RLS audit](./AUDIT_RLS.md) and [the least-privilege review](./AUDIT_RLS_LEASTPRIV.md) after schema pushes (Drizzle Kit drops policies when pushing).
 3. MFA challenge/passkey challenge stores are single-process in-memory maps; move to Redis/DB before multi-instance deployment.
 4. Local TOTP gating covers WorkOS password/SSO/magic sign-in and the passkey path is already possession-based; legacy Firebase ID-token fallback remains provider-controlled.
 5. Passkey registration/login APIs exist and are tested at the server level, but no browser passkey management UI is included in this pass.

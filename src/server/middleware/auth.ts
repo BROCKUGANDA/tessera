@@ -247,7 +247,7 @@ export async function requireAuth(
 
   // Path 2: Cryptographically verified Firebase Auth ID token
   try {
-    const decoded = await adminAuth.verifyIdToken(token);
+    const decoded = await adminAuth.verifyIdToken(token, true);
     const email = (decoded.email ?? '').toLowerCase();
     const displayName = decoded.name || (email ? email.split('@')[0] : 'Member');
     const emailVerified = Boolean(decoded.email_verified);

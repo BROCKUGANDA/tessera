@@ -38,6 +38,7 @@ import { buildOpenApiSpec } from './src/server/services/openapi.ts';
 import { isAiConfigured } from './src/server/services/ai.ts';
 import { getPaystackMode, isPaystackConfigured } from './src/server/services/paystack.ts';
 import { webhookEncryptionConfigured } from './src/server/services/webhookSecrets.ts';
+import { validateProductionConfig } from './src/server/config.ts';
 import { startRetryConsumer } from './src/server/services/agentTaskRetry.ts';
 import { startLifecycleScheduler } from './src/server/services/lifecycle.ts';
 import { startHealthMonitor } from './src/server/services/healthMonitor.ts';
@@ -62,16 +63,11 @@ const requireAuthScoped = (req: AuthedRequest, res: Response, next: NextFunction
 };
 const IS_PROD = process.env['NODE_ENV'] === 'production';
 
-function validateProductionConfig(): void {
-  if (!IS_PROD) return;
-  const required = ['SQL_HOST', 'SQL_USER', 'SQL_PASSWORD', 'SQL_DB_NAME', 'SESSION_SECRET'] as const;
-  const missing = required.filter((key) => !(process.env[key] || '').trim());
-  if (missing.length > 0) throw new Error(`Missing required production configuration: ${missing.join(', ')}`);
-  if ((process.env['SESSION_SECRET'] || '').trim().length < 32) throw new Error('SESSION_SECRET must be at least 32 characters in production.');
-}
-
 async function start() {
-  validateProductionConfig();
+  const configProblems = validateProductionConfig(process.env);
+  if (configProblems.length > 0) {
+    throw new Error(`Production environment validation failed:\n${configProblems.map((problem) => ` - ${problem}`).join('\n')}`);
+  }
   if (!webhookEncryptionConfigured()) {
     console.warn('WEBHOOK_SECRET_ENCRYPTION_KEY is not set: webhook signing secrets are stored raw at rest.');
   }
@@ -537,24 +533,6 @@ async function start() {
   startRetryConsumer();
   startLifecycleScheduler();
   startHealthMonitor();
-
-  // Production environment validation: fail fast instead of silently running with
-  // insecure or misbound security configuration (rule: no insecure fallbacks).
-  if (process.env['NODE_ENV'] === 'production') {
-    const problems: string[] = [];
-    const sessionSecret = (process.env['SESSION_SECRET'] || '').trim();
-    if (!sessionSecret || sessionSecret.length < 32) problems.push('SESSION_SECRET must be set to 32+ random characters in production.');
-    const rpId = (process.env['WEBAUTHN_RP_ID'] || '').trim();
-    if (!rpId || rpId === 'localhost') problems.push('WEBAUTHN_RP_ID must be set to the production relying-party domain in production.');
-    const rpOrigin = (process.env['WEBAUTHN_ORIGIN'] || '').trim();
-    if (!rpOrigin || rpOrigin.includes('localhost')) problems.push('WEBAUTHN_ORIGIN must be set to the production HTTPS origin in production.');
-    if (!(process.env['MFA_SECRET_ENCRYPTION_KEY'] || '').trim()) problems.push('MFA_SECRET_ENCRYPTION_KEY must be set in production (TOTP seeds fail closed without it).');
-    if (!(process.env['WEBHOOK_SECRET_ENCRYPTION_KEY'] || '').trim()) problems.push('WEBHOOK_SECRET_ENCRYPTION_KEY must be set in production (webhook signing secrets must be encrypted at rest).');
-    if (problems.length > 0) {
-      console.error('Production environment validation failed:\n' + problems.map((p) => ' - ' + p).join('\n'));
-      process.exit(1);
-    }
-  }
 
   const server = app.listen(PORT, '0.0.0.0', () => {
     console.log(`Tessera server listening on http://0.0.0.0:${PORT}`);

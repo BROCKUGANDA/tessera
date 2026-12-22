@@ -12,7 +12,7 @@
 - React 19/Vite SPA (`src/pages/*`, `src/components/*`) with public, `/app`, `/org` and `/platform` surfaces.
 - Domain logic and automated tests (`src/domain/*`, `src/server/services/*.test.ts`): **50 tests passing** after this pass.
 - Deployment (`render.yaml`, `.github/workflows/*.yml`), live `/api/health` and `/api/public/status` endpoints.
-- Existing audit records (`AUDIT_*.md`, `docs/*`) and provider configuration keys (values never copied into documentation).
+- Existing audit records (`docs/audits/AUDIT_*.md`, `docs/*`) and provider configuration keys (values never copied into documentation).
 
 ## 2. Implementation classification
 
@@ -71,6 +71,14 @@ Tessera is a substantial modular application with real consent, matching, agent-
 - **Providers:** Resend verified domain `aiazimara.com`; sender corrected to `contact@aiazimara.com`; live email accepted HTTP 200. WorkOS API reachable, authorize endpoint 200, invalid sign-in 401, but **0 users** and 1 test organization — real owner sign-up/verification/passkey/MFA remains open (CR-019). Paystack live key has 10 transactions all `abandoned`, 0 settled; finance reconciliation read-only run `reconciled:true`; live paid checkout/renewal remains open.
 - **CI:** GitHub-hosted Actions jobs fail before steps due account billing lock (`CR-018`); Render auto-deploy is active working path.
 - **Gate disposition:** A Controlled pilot CONDITIONAL PASS; B Paid release BLOCKED ON EVIDENCE; C Enterprise GA BLOCKED. See `COMMERCIAL_READINESS_REPORT.md`, `COMMERCIAL_READINESS_SCORECARD.md`, `CRITICAL_RISK_REGISTER.md`.
+
+## Addendum 3 — Local production startup configuration hardening (2026-12-22)
+
+- **Finding:** Production validation was split between an early database/session check and a later WebAuthn/encryption check that ran after scheduler startup. Production could also use the development CORS default, and origin/RP-domain consistency was not validated.
+- **Change:** `src/server/config.ts` now validates the complete production configuration once, before application setup and worker startup. It requires database settings, a 32+ character session secret, `APP_URL`, `CORS_ORIGIN`, WebAuthn RP/origin settings, and MFA/webhook encryption keys; production origins must be canonical HTTPS origins, the app origin must be an expected WebAuthn origin, and WebAuthn hosts must match the RP ID or be its subdomains. `render.yaml` now explicitly sets the public app and CORS origins.
+- **Verification:** `npm test` **80/80 PASS**; `npm run lint` PASS; `npm run build` PASS (2,322 modules); `npm run security:scan` PASS (314 tracked files checked). IDE project rebuild timed out without a result and is not counted as a pass; TypeScript checking passed independently. The new config tests cover valid and missing production settings, insecure origins, RP mismatch, app/WebAuthn origin mismatch, and local development behavior.
+- **Limits:** These are local code/configuration checks only. No production deployment, live secret validation, provider sign-in, customer data, database migration, or deployment rollback was exercised. The secret scanner only counted tracked files; newly added untracked files were not in that scan.
+- **Readiness:** Release gates are unchanged and were not re-assessed in this local pass. Gate A remains conditional, Gate B remains blocked on evidence, and Gate C remains blocked per the prior documented assessment; see [the detailed local evidence record](./evidence/engineering/STARTUP_CONFIG_VALIDATION_2026-12-22.md).
 
 ## Addendum 2 — Child RLS, provider PITR, finance adjustments, SLO sampling (2026-12-22)
 

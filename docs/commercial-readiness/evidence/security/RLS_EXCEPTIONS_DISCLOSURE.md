@@ -11,6 +11,6 @@ Verified production state 2026-12-22: 74 RLS-enabled tables (51 tenant + 18 pare
 | 5 | `expertise_records` | Static taxonomy/lookup | Read-only seed data; writes restricted to platform_admin routes |
 | 6 | `skills` | Static taxonomy/lookup | Read-only seed data; writes restricted to platform_admin routes |
 | 7 | `a2a_nonces` | Cross-tenant replay protection (nonce must be global to detect replays) | Insert/select only via signed A2A gateway with nonce window 300s; no tenant data exposed (nonce hash only) |
-| 8 | `service_health_samples` | Global ops/telemetry, no tenant PII | Counts/patterns only, no org ids in labels (AUDIT_MONITORING read-only aggregates); platform_admin read |
+| 8 | `service_health_samples` | Global ops/telemetry, no tenant PII | Counts/patterns only, no org ids in labels ([monitoring audit](../../../audits/AUDIT_MONITORING.md) read-only aggregates); platform_admin read |
 
 Residual risk: a compromised runtime DB credential could read identity-root rows directly; mitigated by least-privilege `tessera_app` (no BYPASSRLS, SELECT/INSERT/UPDATE/DELETE only, `platform_admin` unprivileged to app role) and by audit alerts on anomalous platform_admin usage. Enterprise access-governance review of these eight tables remains a Gate C condition (CR-013).

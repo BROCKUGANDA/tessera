@@ -126,7 +126,7 @@ Then call `/api/v1/me`, `/api/v1/home`, `/api/v1/org/overview` with `Authorizati
 - Never commit `.env`, provider keys, or `firebase-app-key` secrets. `firebase-applet-config.json` contains only the public Firebase web config.
 - Run with a least-privilege database role; keep `SQL_ADMIN_*` out of production runtime secrets.
 - Rotate `SESSION_SECRET` to invalidate all active sessions; rotate API keys/invitations from their admin screens.
-- Additional audit records and remediation notes live in the `AUDIT_*.md` files and `docs/` (e.g. `docs/OPERATIONS_RUNBOOK.md`, `docs/SECURITY_THREAT_MODEL.md`).
+- Historical audit reports are indexed in [`docs/audits/`](./docs/audits/README.md); current commercial-readiness evidence lives in [`docs/commercial-readiness/`](./docs/commercial-readiness/).
 
 ## Troubleshooting
 

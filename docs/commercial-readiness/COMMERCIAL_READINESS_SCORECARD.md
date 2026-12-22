@@ -18,6 +18,10 @@ Evidence-based 0–5 scale; no certification assumed.
 | Certification | 1 | NIST/ASVS/ISO/SOC2 readiness only; no independent assessment |
 | **Overall** | **3.1 / 5** | Strong production hardening and verified tenant isolation; external legal, independent assurance, live auth/payment, offsite DR and 30-day measurement gates remain |
 
+## Current-session evidence note (2026-12-22)
+
+Local startup configuration checks and evidence were added in [the session hardening record](./evidence/engineering/STARTUP_CONFIG_VALIDATION_2026-12-22.md). The historic domain scores and release-gate dispositions above were not recalculated: this pass did not deploy, repeat live-service checks, or establish new commercial/security assurance evidence.
+
 | Gate | Status | Conditions remaining |
 |---|---|---|
 | A Controlled pilot | **CONDITIONAL PASS** | WorkOS Magic Auth enablement + real owner sign-up/verification; signed pilot/legal docs; offsite/cross-region backup; final on-call sign-off; disclose limitations |
