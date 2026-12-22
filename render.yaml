@@ -68,7 +68,9 @@ services:
       - key: RESEND_REPLY_TO
         value: founder@aiazimara.com
       - key: SUPPORT_OPS_EMAIL
-        value: otemaach@gmail.com
+        value: founder@aiazimara.com
+      - key: FOUNDER_EMAIL
+        value: founder@aiazimara.com
       - key: ENABLE_HEALTH_ALERTS
         value: "true"
       - key: ENABLE_SLO_SAMPLES

@@ -111,9 +111,24 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
     setMobileOpen(false);
   }, [pathname]);
 
+  useEffect(() => {
+    if (!mobileOpen) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setMobileOpen(false);
+    };
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    window.addEventListener('keydown', onKey);
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [mobileOpen]);
+
   const actor = me?.actor;
   const isOrgAdmin = actor?.role === 'org_admin' || actor?.role === 'platform_admin';
   const isPlatformAdmin = actor?.role === 'platform_admin' || actor?.platformRole === 'platform_admin';
+  const showMobileNav = pathname.startsWith('/app');
 
   const handlePersonaChange = async (next: RoleKey) => {
     try {
@@ -155,9 +170,9 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
           type="button"
           onClick={() => setMobileOpen(false)}
           aria-label="Close sidebar"
-          className="rounded-[4px] p-1 text-salon-blush hover:text-salon-ivory lg:hidden cursor-pointer"
+          className="inline-flex h-10 w-10 items-center justify-center rounded-[4px] text-salon-blush hover:bg-sidebar-hover hover:text-salon-ivory lg:hidden cursor-pointer"
         >
-          <X className="h-4 w-4" />
+          <X className="h-5 w-5" />
         </button>
       </div>
 
@@ -447,10 +462,59 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
           </div>
         )}
 
-        <main key={resetVersion} id="workspace-main" className="mx-auto w-full max-w-[1280px] flex-1 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
+        <main
+          key={resetVersion}
+          id="workspace-main"
+          className={clsx(
+            'mx-auto w-full max-w-[1280px] flex-1 px-4 py-6 sm:px-6 lg:px-8 lg:py-8',
+            showMobileNav && 'pb-28 lg:pb-8',
+          )}
+        >
           {children}
         </main>
       </div>
+
+      {/* Mobile quick navigation for the individual workbench */}
+      {showMobileNav && (
+        <nav
+          aria-label="Mobile workspace navigation"
+          className="mobile-bottom-nav fixed inset-x-0 bottom-0 z-30 border-t border-line bg-surface/95 px-2 pt-1.5 shadow-[0_-8px_24px_-16px_rgba(37,22,31,0.35)] backdrop-blur-xl lg:hidden"
+        >
+          <div className="mx-auto grid max-w-md grid-cols-5">
+            {[
+              { to: '/app/home', label: 'Home', icon: Home },
+              { to: '/app/discover', label: 'Discover', icon: Compass },
+              { to: '/app/introductions', label: 'Intros', icon: Handshake },
+              { to: '/app/matches', label: 'Matches', icon: Sparkles },
+            ].map((item) => {
+              const Icon = item.icon;
+              const active = pathname === item.to || pathname.startsWith(`${item.to}/`);
+              return (
+                <Link
+                  key={item.to}
+                  to={item.to}
+                  aria-current={active ? 'page' : undefined}
+                  className={clsx(
+                    'flex min-h-12 flex-col items-center justify-center gap-0.5 rounded-[6px] text-[10px] font-medium transition-colors',
+                    active ? 'text-accent' : 'text-ink-muted hover:text-ink',
+                  )}
+                >
+                  <Icon className="h-[18px] w-[18px]" aria-hidden="true" />
+                  <span>{item.label}</span>
+                </Link>
+              );
+            })}
+            <button
+              type="button"
+              onClick={() => setMobileOpen(true)}
+              className="flex min-h-12 flex-col items-center justify-center gap-0.5 rounded-[6px] text-[10px] font-medium text-ink-muted transition-colors hover:text-ink cursor-pointer"
+            >
+              <Menu className="h-[18px] w-[18px]" aria-hidden="true" />
+              <span>Menu</span>
+            </button>
+          </div>
+        </nav>
+      )}
 
       <CommandPalette
         open={paletteOpen}

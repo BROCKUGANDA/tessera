@@ -7,7 +7,7 @@ import * as s from '../../db/schema.ts';
 import type { AuthedRequest } from '../middleware/auth.ts';
 import { evaluateMatch } from '../../domain/matchEngine.ts';
 import { appendAuditEvent } from '../services/audit.ts';
-import { usageGate } from '../services/entitlements.ts';
+import { incrementUsage, usageGate } from '../services/entitlements.ts';
 import { explainMatchWithAi, AiUnavailableError } from '../services/ai.ts';
 
 export function createDiscoveryRouter(): Router {
@@ -304,6 +304,9 @@ export function createDiscoveryRouter(): Router {
         correlationId: req.correlationId,
         isDemo: actor.isSandbox,
       });
+      await incrementUsage(actor.organizationId, 'discovery_runs', 1).catch((e) =>
+        console.error('Discovery usage increment failed:', e instanceof Error ? e.message : e),
+      );
 
       res.json({ run, candidatesFound: createdOrUpdated, suppressedCount });
     } catch (err) {

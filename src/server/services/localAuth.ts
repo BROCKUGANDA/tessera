@@ -1,0 +1,61 @@
+import crypto from 'node:crypto';
+
+const SCRYPT_KEYLEN = 64;
+const SCRYPT_OPTIONS: crypto.ScryptOptions = { N: 16384, r: 8, p: 1 };
+
+export function hashPassword(password: string): { hash: string; salt: string } {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const hash = crypto.scryptSync(password, salt, SCRYPT_KEYLEN, SCRYPT_OPTIONS).toString('hex');
+  return { hash, salt };
+}
+
+export function verifyPassword(password: string, hash: string | null | undefined, salt: string | null | undefined): boolean {
+  if (!hash || !salt) return false;
+  try {
+    const expected = Buffer.from(hash, 'hex');
+    const actual = crypto.scryptSync(password, salt, SCRYPT_KEYLEN, SCRYPT_OPTIONS);
+    return expected.length === actual.length && crypto.timingSafeEqual(expected, actual);
+  } catch {
+    return false;
+  }
+}
+
+interface ResetClaims {
+  sub: string;
+  email: string;
+  purpose: 'password_reset';
+  exp: number;
+}
+
+function resetSecret(): string {
+  return (process.env['SESSION_SECRET'] || '').trim();
+}
+
+export function mintPasswordResetToken(userId: string, email: string, ttlSeconds = 60 * 60): string | null {
+  const secret = resetSecret();
+  if (!secret) return null;
+  const payload = Buffer.from(
+    JSON.stringify({ sub: userId, email, purpose: 'password_reset', exp: Math.floor(Date.now() / 1000) + ttlSeconds } satisfies ResetClaims),
+  ).toString('base64url');
+  const sig = crypto.createHmac('sha256', secret).update(`pwreset.${payload}`).digest('base64url');
+  return `${payload}.${sig}`;
+}
+
+export function verifyPasswordResetToken(token: string): ResetClaims | null {
+  const secret = resetSecret();
+  if (!secret) return null;
+  const [payload, sig] = token.split('.');
+  if (!payload || !sig) return null;
+  try {
+    const expected = crypto.createHmac('sha256', secret).update(`pwreset.${payload}`).digest('base64url');
+    const a = Buffer.from(sig);
+    const b = Buffer.from(expected);
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+    const claims = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as ResetClaims;
+    if (claims.purpose !== 'password_reset' || !claims.sub || !claims.email) return null;
+    if (typeof claims.exp !== 'number' || claims.exp * 1000 < Date.now()) return null;
+    return claims;
+  } catch {
+    return null;
+  }
+}

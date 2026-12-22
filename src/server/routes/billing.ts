@@ -16,7 +16,8 @@ import {
 import { verifyPaystackWebhookRequest } from '../../domain/securityGuards.ts';
 import { requireRole, type AuthedRequest } from '../middleware/auth.ts';
 import { appendAuditEvent, recordSecurityEvent } from '../services/audit.ts';
-import { sendPaymentFailedEmail } from '../services/email.ts';
+import { fireAndForget, sendFounderBillingEventEmail, sendPaymentFailedEmail, sendSubscriptionChangedEmail } from '../services/email.ts';
+import { listUsage, loadEntitlement } from '../services/entitlements.ts';
 import { activateSubscriptionFromTransaction, ensurePaystackPlan, expectedRenewalCharge, getPaystackMode, getPaystackSecret, getPaystackWebhookSecret, initializePaystackTransaction, isPaystackConfigured, parsePaystackPlanName, paystackPlanName, verifyPaystackTransaction } from '../services/paystack.ts';
 
 const quoteSchema = z.object({
@@ -64,6 +65,16 @@ function getAppOrigin(req: Request): string {
   const proto = (req.headers['x-forwarded-proto'] as string) || req.protocol || 'http';
   const host = req.headers.host || 'localhost:3000';
   return `${proto}://${host}`;
+}
+
+async function orgDisplayName(organizationId: string): Promise<string | undefined> {
+  const [row] = await db
+    .select({ name: s.organizations.name })
+    .from(s.organizations)
+    .where(eq(s.organizations.id, organizationId))
+    .limit(1)
+    .catch(() => []);
+  return row?.name;
 }
 
 /**
@@ -153,7 +164,34 @@ export function createPaystackWebhookHandler() {
           await db.update(s.subscriptions).set({ status: 'past_due', updatedAt: new Date() }).where(eq(s.subscriptions.organizationId, resolved.organizationId));
           await appendAuditEvent({ organizationId: resolved.organizationId, actorUserId: null, actorLabel: 'Paystack Webhook', action: 'billing.payment_failed', resourceType: 'subscription', resourceId: resolved.subscription?.id || resolved.organizationId, summary: 'Renewal payment failed; subscription marked past_due.' });
           const [profile] = await db.select().from(s.billingProfiles).where(eq(s.billingProfiles.organizationId, resolved.organizationId));
-          if (profile?.billingEmail) void sendPaymentFailedEmail(profile.billingEmail, resolved.subscription?.planName || 'Tessera').catch((e) => console.error('Payment failed email send error:', e instanceof Error ? e.message : e));
+          const [orgRow] = await db.select({ name: s.organizations.name }).from(s.organizations).where(eq(s.organizations.id, resolved.organizationId)).limit(1);
+          let fallbackEmail = '';
+          if (!profile?.billingEmail) {
+            const [adminMember] = await db
+              .select({ email: s.users.email })
+              .from(s.organizationMembers)
+              .innerJoin(s.users, eq(s.organizationMembers.userId, s.users.id))
+              .where(and(eq(s.organizationMembers.organizationId, resolved.organizationId), eq(s.organizationMembers.roleKey, 'org_admin'), eq(s.organizationMembers.status, 'active')))
+              .limit(1);
+            fallbackEmail = adminMember?.email || '';
+          }
+          const failedTo = (profile?.billingEmail || fallbackEmail || '').trim();
+          const failedAmount = `${String(data['currency'] || resolved.subscription?.currency || 'USD').toUpperCase()} ${(Number(data['amount'] || 0) / 100).toFixed(2)}`;
+          if (failedTo) {
+            fireAndForget('payment-failed-user', () =>
+              sendPaymentFailedEmail(failedTo, resolved.subscription?.planName || 'Tessera', { amount: failedAmount, orgName: orgRow?.name }),
+            );
+          }
+          fireAndForget('payment-failed-founder', () =>
+            sendFounderBillingEventEmail('Payment failed', {
+              organizationName: orgRow?.name,
+              plan: resolved.subscription?.planName,
+              amount: failedAmount,
+              reference: reference || undefined,
+              status: 'past_due',
+              email: failedTo || undefined,
+            }),
+          );
         } else if (eventType === 'refund.pending' || eventType === 'refund.processed' || eventType === 'refund.failed') {
           if (reference) {
             const [tx] = await db.select().from(s.paystackTransactions).where(eq(s.paystackTransactions.reference, reference));
@@ -261,6 +299,8 @@ export function createBillingRouter(): Router {
         paystackMode: actor.isSandbox ? 'sandbox' : getPaystackMode(),
         isSandbox: actor.isSandbox,
         subscription: subRows[0] ?? null,
+        entitlement: await loadEntitlement(actor.organizationId),
+        usage: await listUsage(actor.organizationId),
         billingProfile: profileRows[0] ?? null,
         transactions: txRows,
         invoices: invoiceRows,
@@ -689,6 +729,24 @@ export function createBillingRouter(): Router {
         correlationId: req.correlationId,
         isDemo: actor.isSandbox,
       });
+      if (!actor.isSandbox) {
+        const [profile] = await db.select().from(s.billingProfiles).where(eq(s.billingProfiles.organizationId, actor.organizationId));
+        const recipient = (profile?.billingEmail || actor.email).trim();
+        const orgName = await orgDisplayName(actor.organizationId);
+        if (recipient) {
+          fireAndForget('subscription-cancel-user', () =>
+            sendSubscriptionChangedEmail(recipient, actor.displayName, 'scheduled_cancellation', updated.planName, `Reason recorded: ${reason}`),
+          );
+        }
+        fireAndForget('subscription-cancel-founder', () =>
+          sendFounderBillingEventEmail('Subscription cancellation scheduled', {
+            organizationName: orgName,
+            plan: updated.planName,
+            status: 'cancel_at_period_end',
+            email: recipient,
+          }),
+        );
+      }
       res.json({ subscription: updated });
     } catch {
       res.status(500).json({ error: 'Unable to schedule cancellation.' });
@@ -718,6 +776,24 @@ export function createBillingRouter(): Router {
         correlationId: req.correlationId,
         isDemo: actor.isSandbox,
       });
+      if (!actor.isSandbox) {
+        const [profile] = await db.select().from(s.billingProfiles).where(eq(s.billingProfiles.organizationId, actor.organizationId));
+        const recipient = (profile?.billingEmail || actor.email).trim();
+        const orgName = await orgDisplayName(actor.organizationId);
+        if (recipient) {
+          fireAndForget('subscription-resume-user', () =>
+            sendSubscriptionChangedEmail(recipient, actor.displayName, 'resumed', updated.planName),
+          );
+        }
+        fireAndForget('subscription-resume-founder', () =>
+          sendFounderBillingEventEmail('Subscription renewal resumed', {
+            organizationName: orgName,
+            plan: updated.planName,
+            status: 'active',
+            email: recipient,
+          }),
+        );
+      }
       res.json({ subscription: updated });
     } catch {
       res.status(500).json({ error: 'Unable to resume subscription.' });

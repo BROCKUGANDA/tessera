@@ -9,31 +9,55 @@ const MAX_BUCKETS_PER_LIMITER = 20_000;
 const BUCKET_PRUNE_INTERVAL_MS = 1_000;
 
 export function securityHeaders(req: Request, res: Response, next: NextFunction): void {
+  const isProd = process.env['NODE_ENV'] === 'production';
   res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=(), usb=(), accelerometer=(), gyroscope=(), magnetometer=()');
+  res.setHeader('X-DNS-Prefetch-Control', 'off');
+  res.setHeader('X-Download-Options', 'noopen');
+  res.setHeader('X-Permitted-Cross-Domain-Policies', 'none');
+  res.setHeader('X-XSS-Protection', '0');
+  res.setHeader('Origin-Agent-Cluster', '?1');
+  res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+  res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+  res.setHeader(
+    'Content-Security-Policy',
+    isProd
+      ? [
+          "default-src 'self'",
+          "script-src 'self'",
+          "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+          "font-src 'self' https://fonts.gstatic.com data:",
+          "img-src 'self' data: https:",
+          "connect-src 'self'",
+          "manifest-src 'self'",
+          "worker-src 'self' blob:",
+          "frame-src 'self'",
+          "frame-ancestors 'self'",
+          "base-uri 'self'",
+          "form-action 'self'",
+          "object-src 'none'",
+          'upgrade-insecure-requests',
+        ].join('; ')
+      : [
+          "default-src 'self'",
+          "script-src 'self' 'unsafe-inline' 'unsafe-eval'",
+          "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+          "font-src 'self' https://fonts.gstatic.com data:",
+          "img-src 'self' data: https:",
+          "connect-src 'self' ws: wss: https://fonts.googleapis.com https://fonts.gstatic.com",
+          "frame-ancestors 'self'",
+          "base-uri 'self'",
+          "form-action 'self'",
+          "object-src 'none'",
+        ].join('; '),
+  );
+  if (isProd) {
+    res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  }
   if ((req.path || req.originalUrl || '').startsWith('/api')) {
     res.setHeader('Cache-Control', 'no-store');
-  }
-  // Intentionally omit X-Frame-Options so AI Studio preview iframe embeds cleanly;
-  // CSP frame-ancestors keeps the same embed working while closing clickjacking.
-  if (process.env['NODE_ENV'] === 'production') {
-    res.setHeader('Strict-Transport-Security', 'max-age=31536000');
-    res.setHeader(
-      'Content-Security-Policy',
-      [
-        "default-src 'self'",
-        "script-src 'self'",
-        "style-src 'self' 'unsafe-inline'",
-        "img-src 'self' data: https:",
-        "font-src 'self'",
-        "connect-src 'self' https://api.workos.com https://*.googleapis.com https://*.firebaseio.com wss:",
-        "frame-ancestors 'self' https://aistudio.google.com",
-        "base-uri 'self'",
-        "form-action 'self'",
-        "object-src 'none'",
-      ].join('; '),
-    );
   }
   next();
 }

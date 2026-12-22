@@ -1,7 +1,8 @@
 import { useState, type FormEvent } from 'react';
-import { CheckCircle2 } from 'lucide-react';
+import { CheckCircle2, Mail, ShieldCheck } from 'lucide-react';
 import { PublicShell } from '../../components/layout/PublicShell';
 import { Alert, Button, Field, Input, Select, Textarea } from '../../components/ui';
+import { FOUNDER_EMAIL } from '../../seo/site';
 
 export function ContactPage({ mode }: { mode: 'contact' | 'demo' }) {
   const isDemo = mode === 'demo';
@@ -52,33 +53,57 @@ export function ContactPage({ mode }: { mode: 'contact' | 'demo' }) {
 
   return (
     <PublicShell>
-      <section className="salon-grain border-b border-salon-ivory/10 py-16 text-salon-ivory">
-        <div className="mx-auto max-w-[1200px] px-6 lg:px-8">
+      <section className="salon-grain relative overflow-hidden border-b border-salon-ivory/10 py-16 text-salon-ivory sm:py-20">
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute -right-24 -top-24 h-72 w-72 rounded-full bg-salon-gold/10 blur-3xl"
+        />
+        <div className="relative mx-auto max-w-[1200px] px-5 sm:px-6 lg:px-8">
           <div className="max-w-2xl space-y-4">
             <p className="text-xs font-semibold uppercase tracking-[0.16em] text-salon-gold">
               {isDemo ? 'Enterprise Briefing' : 'Contact'}
             </p>
-            <h1 className="font-display text-3xl font-normal sm:text-5xl">
+            <h1 className="font-display text-3xl font-normal leading-[1.1] sm:text-5xl">
               {isDemo ? 'Request a private walkthrough.' : 'Speak with the Tessera team.'}
             </h1>
             <p className="text-base leading-relaxed text-salon-blush">
               {isDemo
-                ? 'Tell us about your organization, governance requirements, and intended network scope. Requests are saved directly for the AI Azimara team.'
-                : 'Questions about architecture, partnerships, security reviews, or licensing? Send a concise note below.'}
+                ? 'Tell us about your organization, governance requirements, and intended network scope. Every request is delivered directly to the founder and confirmed by email.'
+                : 'Questions about architecture, partnerships, security reviews, or licensing? Send a concise note — it goes straight to the founder’s inbox.'}
             </p>
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-2 pt-1 text-xs text-salon-blush/80">
+              <span className="inline-flex items-center gap-1.5">
+                <ShieldCheck className="h-3.5 w-3.5 text-salon-gold" aria-hidden="true" />
+                No newsletter enrollment
+              </span>
+              <span aria-hidden="true" className="text-salon-gold/50">·</span>
+              <span>Replies usually within two business days</span>
+            </div>
           </div>
         </div>
       </section>
 
-      <section className="force-light bg-salon-ivory py-16 text-[#211B1D]">
-        <div className="mx-auto grid max-w-[1200px] gap-12 px-6 lg:grid-cols-12 lg:px-8">
+      <section className="force-light bg-salon-ivory py-14 text-[#211B1D] sm:py-16">
+        <div className="mx-auto grid max-w-[1200px] gap-10 px-5 sm:px-6 lg:grid-cols-12 lg:gap-12 lg:px-8">
           <div className="lg:col-span-7">
             {confirmation ? (
-              <div className="rounded-[6px] border border-[#DFD2C5] bg-white p-8 space-y-4">
-                <CheckCircle2 className="h-6 w-6 text-[#265C44]" />
-                <h2 className="font-display text-2xl text-[#211B1D]">Inquiry recorded</h2>
+              <div className="space-y-4 rounded-[10px] border border-[#DFD2C5] bg-white p-6 shadow-[0_20px_50px_-36px_rgba(37,22,31,0.45)] sm:p-8">
+                <span className="inline-flex h-11 w-11 items-center justify-center rounded-full bg-[#265C44]/10">
+                  <CheckCircle2 className="h-6 w-6 text-[#265C44]" />
+                </span>
+                <h2 className="font-display text-2xl text-[#211B1D]">Inquiry sent to the founder</h2>
                 <p className="text-sm leading-relaxed text-[#4E3D41]">{confirmation.message}</p>
-                <p className="font-mono text-xs text-[#614E53]">Reference: {confirmation.id}</p>
+                <div className="rounded-[6px] border border-[#E5D9CD] bg-[#F7F1EA] p-4 text-xs leading-relaxed text-[#4E3D41]">
+                  <p>
+                    A branded confirmation email is on its way to your inbox. If it does not arrive within a
+                    few minutes, check spam or write directly to{' '}
+                    <a href={`mailto:${FOUNDER_EMAIL}`} className="font-medium text-[#4B303B] underline">
+                      {FOUNDER_EMAIL}
+                    </a>
+                    .
+                  </p>
+                  <p className="mt-2 font-mono text-[11px] text-[#614E53]">Reference: {confirmation.id}</p>
+                </div>
                 <Button variant="secondary" size="sm" onClick={() => setConfirmation(null)}>
                   Submit another note
                 </Button>
@@ -86,7 +111,7 @@ export function ContactPage({ mode }: { mode: 'contact' | 'demo' }) {
             ) : (
               <form
                 onSubmit={handleSubmit}
-                className="space-y-5 rounded-[6px] border border-[#DFD2C5] bg-white p-6 sm:p-8"
+                className="space-y-5 rounded-[10px] border border-[#DFD2C5] bg-white p-5 shadow-[0_20px_50px_-38px_rgba(37,22,31,0.4)] sm:p-8"
               >
                 {error && <Alert tone="danger">{error}</Alert>}
                 <div className="grid gap-4 sm:grid-cols-2">
@@ -145,20 +170,47 @@ export function ContactPage({ mode }: { mode: 'contact' | 'demo' }) {
                     placeholder="Share your team size, priority use case, and any governance requirements."
                   />
                 </Field>
-                <Button type="submit" variant="primary" size="lg" loading={submitting}>
+                <Button type="submit" variant="primary" size="lg" loading={submitting} className="w-full sm:w-auto">
                   {isDemo ? 'Submit briefing request' : 'Send inquiry'}
                 </Button>
               </form>
             )}
           </div>
 
-          <div className="space-y-6 text-sm text-[#4E3D41] lg:col-span-5">
+          <div className="space-y-5 text-sm text-[#4E3D41] lg:col-span-5">
+            <div className="rounded-[10px] border border-[#4B303B]/15 bg-[#25161F] p-6 text-salon-ivory">
+              <div className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.14em] text-salon-gold">
+                <Mail className="h-4 w-4" aria-hidden="true" />
+                <span>Direct to the founder</span>
+              </div>
+              <a
+                href={`mailto:${FOUNDER_EMAIL}`}
+                className="mt-3 block font-display text-2xl text-salon-ivory underline decoration-salon-gold/50 underline-offset-4 transition-colors hover:text-salon-gold"
+              >
+                {FOUNDER_EMAIL}
+              </a>
+              <p className="mt-3 text-xs leading-relaxed text-salon-blush/80">
+                Every contact, demo and compliance inquiry is delivered to this inbox and receives a
+                branded confirmation email automatically.
+              </p>
+            </div>
             <div className="space-y-2 border-t border-[#CFC0B1] pt-5">
               <h2 className="text-base font-semibold text-[#211B1D]">What happens next</h2>
               <p className="leading-relaxed">
-                Submissions persist directly to the platform database for review inside AI
-                Azimara’s operations console. No automated drip sequence or third-party newsletter
-                enrollment occurs.
+                Your note is saved to the operations queue and emailed immediately to{' '}
+                <span className="font-medium text-[#211B1D]">{FOUNDER_EMAIL}</span>. You receive a
+                branded confirmation with your reference ID. No drip sequence, newsletter enrollment or
+                contact resale occurs.
+              </p>
+            </div>
+            <div className="space-y-2 border-t border-[#CFC0B1] pt-5">
+              <h2 className="text-base font-semibold text-[#211B1D]">Security & governance reviews</h2>
+              <p className="leading-relaxed">
+                Procurement teams can also request a DPA or security architecture pack from the{' '}
+                <a href="/trust" className="font-medium text-[#4B303B] underline underline-offset-2">
+                  Trust Center
+                </a>
+                .
               </p>
             </div>
             <div className="space-y-2 border-t border-[#CFC0B1] pt-5">

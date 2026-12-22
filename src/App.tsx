@@ -13,6 +13,7 @@ import { AuthProvider, useAuth } from './lib/auth';
 import { Button, ErrorBoundary, Surface, ToastProvider } from './components/ui';
 import { WorkspaceShell } from './components/layout/WorkspaceShell';
 import { PublicShell } from './components/layout/PublicShell';
+import { SeoManager } from './components/layout/SeoManager';
 import { HomePage } from './pages/public/HomePage';
 const AboutPage = lazy(() => import('./pages/public/SubPages').then((m) => ({ default: m.AboutPage })));
 const AudiencePage = lazy(() => import('./pages/public/SubPages').then((m) => ({ default: m.AudiencePage })));
@@ -54,6 +55,14 @@ const OrgWorkspacePage = lazy(() => import('./pages/org/OrgWorkspacePage').then(
 const CheckoutPage = lazy(() => import('./pages/org/CheckoutPage').then((m) => ({ default: m.CheckoutPage })));
 const PlatformOpsPage = lazy(() => import('./pages/platform/PlatformOpsPage').then((m) => ({ default: m.PlatformOpsPage })));
 import type { RoleKey } from './domain/policyEngine';
+import { dashboardPathForRole } from './lib/dashboard';
+
+function DashboardRedirect() {
+  const { me, loading, authenticating } = useAuth();
+  if (loading || authenticating) return <LoadingScreen />;
+  if (!me) return <Navigate to="/auth/sign-in" replace />;
+  return <Navigate to={dashboardPathForRole(me.actor.role, me.actor.platformRole)} replace />;
+}
 
 function LoadingScreen({ label = 'Preparing workspace…' }: { label?: string }) {
   return (
@@ -186,6 +195,7 @@ export default function App() {
         <ToastProvider>
           <AuthProvider>
             <BrowserRouter>
+              <SeoManager />
               <AutostartHandler />
               <Suspense fallback={<LoadingScreen label="Loading room…" />}>
               <Routes>
@@ -228,6 +238,9 @@ export default function App() {
                     </RequireAuth>
                   }
                 />
+
+                {/* Role-aware dashboard entry */}
+                <Route path="/dashboard" element={<DashboardRedirect />} />
 
                 {/* Individual Workbench (/app/*) */}
                 <Route path="/app" element={<Navigate to="/app/home" replace />} />

@@ -10,7 +10,7 @@ import {
   decryptWebhookSecret,
   webhookSecretNeedsReencrypt,
 } from '../server/services/webhookSecrets.ts';
-import { mintSessionJwt, verifySessionJwt } from '../server/services/workos.ts';
+import { mintSessionJwt, verifySessionJwt } from '../server/services/sessionJwt.ts';
 import {
   mintMfaChallenge,
   verifyMfaChallenge,

@@ -5,6 +5,8 @@ import { db } from '../../db/index.ts';
 import * as s from '../../db/schema.ts';
 import crypto from 'node:crypto';
 import { verifyOrgAuditChain } from '../services/audit.ts';
+import { listUsage } from '../services/entitlements.ts';
+import { fireAndForget, sendOpsNotificationEmail, supportOpsEmail } from '../services/email.ts';
 import type { AuthedRequest } from '../middleware/auth.ts';
 import { createSafeRouter } from '../middleware/safeRouter.ts';
 import { rateLimit } from '../middleware/rateLimit.ts';
@@ -89,8 +91,8 @@ export function createExtensionsRouter(): Router {
   // 7. Usage summary
   r.get('/extensions/usage-summary', async (req: AuthedRequest, res) => {
     const orgId = req.actor!.organizationId;
-    const rows = await db.select().from(s.usageRecords).where(eq(s.usageRecords.organizationId, orgId)).orderBy(desc(s.usageRecords.recordedAt)).limit(50);
-    res.json({ usage: rows });
+    const usage = await listUsage(orgId);
+    res.json({ usage });
   });
 
   // 8. Feedback intake
@@ -101,8 +103,24 @@ export function createExtensionsRouter(): Router {
     const id = `fb_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     await db.insert(s.supportCases).values({
       id, organizationId: req.actor!.organizationId, subject: `[${parsed.data.category}] User feedback`,
-      description: parsed.data.message, status: 'open', priority: 'low', isDemo: false,
+      description: parsed.data.message, status: 'open', priority: 'low', isDemo: req.actor!.isSandbox,
     });
+    if (!req.actor!.isSandbox) {
+      fireAndForget('feedback-founder', () =>
+        sendOpsNotificationEmail(
+          supportOpsEmail(),
+          `Product feedback (${parsed.data.rating}/5): ${parsed.data.category}`,
+          id,
+          [
+            ['From', req.actor!.displayName],
+            ['Email', req.actor!.email],
+            ['Category', parsed.data.category],
+            ['Rating', `${parsed.data.rating} / 5`],
+          ],
+          parsed.data.message,
+        ),
+      );
+    }
     res.status(201).json({ ok: true, id });
   });
 

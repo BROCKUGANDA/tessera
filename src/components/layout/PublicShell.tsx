@@ -1,16 +1,26 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import clsx from 'clsx';
-import { Menu, X } from 'lucide-react';
+import { ArrowUpRight, Mail, Menu, X } from 'lucide-react';
 import { TesseraMark } from '../brand/TesseraMark';
 import { Button } from '../ui';
 import { useAuth } from '../../lib/auth';
+import { FOUNDER_EMAIL } from '../../seo/site';
 
 const PRIMARY_NAV = [
   { to: '/product', label: 'Product' },
   { to: '/how-it-works', label: 'How It Works' },
   { to: '/trust', label: 'Trust' },
   { to: '/pricing', label: 'Pricing' },
+];
+
+const MOBILE_SECONDARY_NAV = [
+  { to: '/for-investors', label: 'For Investors' },
+  { to: '/for-founders', label: 'For Founders' },
+  { to: '/for-enterprise', label: 'For Enterprise' },
+  { to: '/for-communities', label: 'For Communities' },
+  { to: '/request-demo', label: 'Request a Demo' },
+  { to: '/contact', label: 'Contact' },
 ];
 
 const FOOTER_COLUMNS = [
@@ -71,6 +81,20 @@ export function PublicShell({
     window.scrollTo({ top: 0, behavior: 'auto' });
   }, [pathname]);
 
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setMenuOpen(false);
+    };
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    window.addEventListener('keydown', onKey);
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [menuOpen]);
+
   const isDarkHeader = tone === 'dark';
 
   return (
@@ -82,33 +106,34 @@ export function PublicShell({
       {/* Strict 1-row, 3-zone top bar */}
       <header
         className={clsx(
-          'sticky top-0 z-40 border-b backdrop-blur-md',
+          'sticky top-0 z-40 border-b backdrop-blur-xl',
           isDarkHeader
             ? 'border-salon-ivory/10 bg-salon-aubergine/92 text-salon-ivory'
             : 'border-line bg-salon-ivory/95 text-ink',
         )}
       >
-        <div className="mx-auto flex h-16 max-w-[1200px] items-center justify-between gap-8 px-6 lg:px-8">
+        <div className="mx-auto flex h-16 max-w-[1200px] items-center justify-between gap-4 px-4 sm:gap-8 sm:px-6 lg:px-8">
           <Link to="/" className="shrink-0 whitespace-nowrap focus-visible:rounded-[3px]" aria-label="Tessera home">
             <TesseraMark tone={isDarkHeader ? 'light' : 'dark'} size="md" />
           </Link>
 
-          <nav aria-label="Primary" className="hidden items-center gap-8 md:flex">
+          <nav aria-label="Primary" className="hidden items-center gap-7 md:flex">
             {PRIMARY_NAV.map((item) => {
               const active = pathname === item.to;
               return (
                 <Link
                   key={item.to}
                   to={item.to}
+                  aria-current={active ? 'page' : undefined}
                   className={clsx(
-                    'whitespace-nowrap shrink-0 text-sm transition-colors',
+                    'relative whitespace-nowrap shrink-0 py-1 text-sm transition-colors after:absolute after:inset-x-0 after:-bottom-0.5 after:h-px after:origin-left after:scale-x-0 after:transition-transform hover:after:scale-x-100',
                     isDarkHeader
                       ? active
-                        ? 'font-medium text-salon-gold'
-                        : 'text-salon-blush hover:text-salon-ivory'
+                        ? 'font-medium text-salon-gold after:scale-x-100 after:bg-salon-gold'
+                        : 'text-salon-blush after:bg-salon-gold hover:text-salon-ivory'
                       : active
-                        ? 'font-medium text-accent'
-                        : 'text-ink-secondary hover:text-ink',
+                        ? 'font-medium text-accent after:scale-x-100 after:bg-accent'
+                        : 'text-ink-secondary after:bg-accent hover:text-ink',
                   )}
                 >
                   {item.label}
@@ -117,9 +142,9 @@ export function PublicShell({
             })}
           </nav>
 
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
             <Link to={me ? '/app/home' : '/auth/sign-in'} className="hidden sm:inline-flex">
-              <Button variant={isDarkHeader ? 'champagne' : 'primary'} size="sm">
+              <Button variant={isDarkHeader ? 'champagne' : 'primary'} size="sm" className="ui-tap">
                 {me ? 'Open Workspace' : 'Enter Workspace'}
               </Button>
             </Link>
@@ -128,33 +153,78 @@ export function PublicShell({
               onClick={() => setMenuOpen((o) => !o)}
               aria-label={menuOpen ? 'Close navigation menu' : 'Open navigation menu'}
               aria-expanded={menuOpen}
-              className="inline-flex h-10 w-10 items-center justify-center rounded-[4px] md:hidden cursor-pointer"
+              aria-controls="mobile-site-menu"
+              className={clsx(
+                'inline-flex h-11 w-11 items-center justify-center rounded-[6px] border transition-colors md:hidden cursor-pointer',
+                isDarkHeader
+                  ? 'border-salon-ivory/15 bg-salon-ivory/5 text-salon-ivory hover:bg-salon-ivory/10'
+                  : 'border-line bg-surface text-ink hover:bg-surface-muted',
+              )}
             >
               {menuOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
             </button>
           </div>
         </div>
 
-        {/* Mobile menu */}
+        {/* Mobile menu — full-height drawer under the bar */}
         {menuOpen && (
-          <div className="border-t border-salon-ivory/12 bg-salon-aubergine px-6 py-5 md:hidden">
-            <nav aria-label="Mobile primary" className="flex flex-col gap-3">
-              {PRIMARY_NAV.map((item) => (
-                <Link
-                  key={item.to}
-                  to={item.to}
-                  className="py-1.5 text-base text-salon-ivory hover:text-salon-gold"
+          <>
+            <button
+              type="button"
+              aria-label="Close navigation menu"
+              onClick={() => setMenuOpen(false)}
+              className="fixed inset-x-0 bottom-0 top-16 z-30 bg-[#140B10]/55 backdrop-blur-[2px] md:hidden"
+            />
+            <div
+              id="mobile-site-menu"
+              className="absolute inset-x-0 top-full z-40 max-h-[calc(100dvh-4rem)] overflow-y-auto border-t border-salon-ivory/10 bg-[#1D1118] px-5 pb-7 pt-5 text-salon-ivory shadow-2xl md:hidden"
+            >
+              <nav aria-label="Mobile primary" className="flex flex-col">
+                {PRIMARY_NAV.map((item) => {
+                  const active = pathname === item.to;
+                  return (
+                    <Link
+                      key={item.to}
+                      to={item.to}
+                      aria-current={active ? 'page' : undefined}
+                      className={clsx(
+                        'flex min-h-12 items-center justify-between border-b border-salon-ivory/10 py-3 text-lg transition-colors',
+                        active ? 'text-salon-gold' : 'text-salon-ivory hover:text-salon-gold',
+                      )}
+                    >
+                      <span>{item.label}</span>
+                      <ArrowUpRight className="h-4 w-4 opacity-60" aria-hidden="true" />
+                    </Link>
+                  );
+                })}
+              </nav>
+              <div className="mt-5 grid grid-cols-2 gap-x-4 gap-y-1">
+                {MOBILE_SECONDARY_NAV.map((item) => (
+                  <Link
+                    key={item.to}
+                    to={item.to}
+                    className="flex min-h-11 items-center text-sm text-salon-blush/85 transition-colors hover:text-salon-gold"
+                  >
+                    {item.label}
+                  </Link>
+                ))}
+              </div>
+              <div className="mt-5 space-y-3 border-t border-salon-ivory/10 pt-5">
+                <a
+                  href={`mailto:${FOUNDER_EMAIL}`}
+                  className="flex items-center gap-2 text-sm text-salon-blush/85 hover:text-salon-gold"
                 >
-                  {item.label}
+                  <Mail className="h-4 w-4 text-salon-gold" aria-hidden="true" />
+                  <span>{FOUNDER_EMAIL}</span>
+                </a>
+                <Link to={me ? '/app/home' : '/auth/sign-in'} className="block">
+                  <Button variant="champagne" className="w-full" size="lg">
+                    {me ? 'Open Workspace' : 'Enter Workspace'}
+                  </Button>
                 </Link>
-              ))}
-              <Link to={me ? '/app/home' : '/auth/sign-in'} className="mt-2">
-                <Button variant="champagne" className="w-full">
-                  {me ? 'Open Workspace' : 'Enter Workspace'}
-                </Button>
-              </Link>
-            </nav>
-          </div>
+              </div>
+            </div>
+          </>
         )}
       </header>
 
@@ -173,6 +243,13 @@ export function PublicShell({
               <p className="text-xs text-salon-blush/65">
                 An independent venture by AI Azimara.
               </p>
+              <a
+                href={`mailto:${FOUNDER_EMAIL}`}
+                className="inline-flex items-center gap-2 text-sm text-salon-gold transition-colors hover:text-salon-ivory"
+              >
+                <Mail className="h-4 w-4" aria-hidden="true" />
+                <span>{FOUNDER_EMAIL}</span>
+              </a>
             </div>
             <div className="grid grid-cols-2 gap-8 sm:grid-cols-4 lg:col-span-8">
               {FOOTER_COLUMNS.map((col) => (

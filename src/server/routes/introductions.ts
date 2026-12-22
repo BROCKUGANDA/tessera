@@ -18,6 +18,17 @@ import { evaluatePolicy } from '../../domain/policyEngine.ts';
 import { blockedEntityDecision, applyProposalAmendment, resolveIntroductionStatus, type BlockRule } from '../../domain/edgeFallbacks.ts';
 import { appendAuditEvent, recordSecurityEvent } from '../services/audit.ts';
 import { draftIntroBriefWithAi, AiUnavailableError } from '../services/ai.ts';
+import { incrementUsage, usageGate } from '../services/entitlements.ts';
+import {
+  fireAndForget,
+  sendApprovalEmail,
+  sendDeclineEmail,
+  sendExpirationEmail,
+  sendIntroductionAmendedEmail,
+  sendIntroductionProposalEmail,
+  sendRevealEmail,
+  sendWithdrawalEmail,
+} from '../services/email.ts';
 
 function toParticipantRecord(r: typeof s.introductionParticipants.$inferSelect): ParticipantRecord {
   return {
@@ -40,6 +51,26 @@ function toParticipantRecord(r: typeof s.introductionParticipants.$inferSelect):
 
 export function createIntroductionsRouter(): Router {
   const router = Router();
+
+  /** Distinct deliverable participant emails (skips synthetic/example addresses). */
+  async function participantEmails(proposalId: string): Promise<string[]> {
+    const rows = await db
+      .select({ email: s.introductionParticipants.email })
+      .from(s.introductionParticipants)
+      .where(eq(s.introductionParticipants.proposalId, proposalId));
+    return [...new Set(
+      rows
+        .map((r) => (r.email || '').trim().toLowerCase())
+        .filter((email) => email.includes('@') && !email.endsWith('.example') && !email.endsWith('@user.local') && !email.endsWith('.invalid')),
+    )];
+  }
+
+  function notifyParticipants(label: string, proposalId: string, sendOne: (email: string) => Promise<boolean>): void {
+    fireAndForget(`${label}-recipients`, async () => {
+      const emails = await participantEmails(proposalId);
+      await Promise.allSettled(emails.map((email) => sendOne(email)));
+    });
+  }
 
   async function loadProjectedProposal(proposalId: string, orgId: string, viewerUserId: string) {
     const [proposal] = await db
@@ -151,6 +182,7 @@ export function createIntroductionsRouter(): Router {
   router.post('/introductions', async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
+      if (!(await usageGate(res, actor.organizationId, 'mutual_intros'))) return;
       const schema = z.object({
         matchId: z.string().optional(),
         personId: z.string().optional(),
@@ -376,6 +408,11 @@ export function createIntroductionsRouter(): Router {
         isDemo: actor.isSandbox,
       });
 
+      if (!actor.isSandbox) {
+        const summaryText = `A potential professional connection has been identified with ${person.anonymizedDescriptor} (${person.industry}, ${person.region}). Their identity and private profile remain undisclosed unless all required participants approve version 1.`;
+        notifyParticipants('proposal-created', proposalId, (email) => sendIntroductionProposalEmail(email, title, summaryText));
+      }
+
       const projected = await loadProjectedProposal(proposalId, actor.organizationId, actor.userId);
       res.status(201).json({ introduction: projected });
     } catch (err) {
@@ -463,6 +500,9 @@ export function createIntroductionsRouter(): Router {
             .update(s.introductionProposals)
             .set({ state: 'expired', updatedAt: new Date() })
             .where(eq(s.introductionProposals.id, proposalId));
+          if (!actor.isSandbox) {
+            notifyParticipants('proposal-expired', proposalId, (email) => sendExpirationEmail(email, proposal.title));
+          }
         }
         res.status(409).json({ error: evalResult.reason, code: evalResult.code });
         return;
@@ -637,6 +677,17 @@ export function createIntroductionsRouter(): Router {
         isDemo: actor.isSandbox,
       });
 
+      if (!actor.isSandbox) {
+        if (evalResult.shouldReveal) {
+          notifyParticipants('proposal-revealed', proposalId, (email) => sendRevealEmail(email, proposal.title));
+          await incrementUsage(actor.organizationId, 'mutual_intros', 1).catch((e) =>
+            console.error('Mutual intro usage increment failed:', e instanceof Error ? e.message : e),
+          );
+        } else {
+          notifyParticipants('proposal-approved', proposalId, (email) => sendApprovalEmail(email, proposal.title));
+        }
+      }
+
       const projected = await loadProjectedProposal(proposalId, actor.organizationId, actor.userId);
       res.json({ introduction: projected, revealed: Boolean(evalResult.shouldReveal) });
     } catch (err) {
@@ -742,6 +793,11 @@ export function createIntroductionsRouter(): Router {
         correlationId: req.correlationId,
         isDemo: actor.isSandbox,
       });
+      if (!actor.isSandbox) {
+        notifyParticipants('proposal-amended', proposalId, (email) =>
+          sendIntroductionAmendedEmail(email, parsed.data.title || proposal.title, amendment.nextVersion!),
+        );
+      }
       const projected = await loadProjectedProposal(proposalId, actor.organizationId, actor.userId);
       res.json({ introduction: projected, previousVersion: oldVersion, nextVersion: amendment.nextVersion });
     } catch (err) {
@@ -850,6 +906,9 @@ export function createIntroductionsRouter(): Router {
         isDemo: actor.isSandbox,
       });
 
+      if (!actor.isSandbox) {
+        notifyParticipants('proposal-declined', proposalId, (email) => sendDeclineEmail(email, proposal.title));
+      }
       const projected = await loadProjectedProposal(proposalId, actor.organizationId, actor.userId);
       res.json({ introduction: projected });
     } catch {
@@ -930,6 +989,9 @@ export function createIntroductionsRouter(): Router {
         isDemo: actor.isSandbox,
       });
 
+      if (!actor.isSandbox) {
+        notifyParticipants('proposal-withdrawn', proposalId, (email) => sendWithdrawalEmail(email, proposal.title));
+      }
       const projected = await loadProjectedProposal(proposalId, actor.organizationId, actor.userId);
       res.json({ introduction: projected });
     } catch {
@@ -1094,6 +1156,7 @@ export function createIntroductionsRouter(): Router {
   router.post('/introductions/:id/brief', async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
+      if (!(await usageGate(res, actor.organizationId, 'ai_tasks'))) return;
       const proposalId = String(req.params.id);
       const projected = await loadProjectedProposal(proposalId, actor.organizationId, actor.userId);
       if (!projected || !projected.isRevealed) {
@@ -1111,6 +1174,9 @@ export function createIntroductionsRouter(): Router {
         .update(s.introductionRooms)
         .set({ brief: result.data.brief, suggestedTopics: result.data.suggestedTopics })
         .where(eq(s.introductionRooms.proposalId, proposalId));
+      await incrementUsage(actor.organizationId, 'ai_tasks', 1).catch((e) =>
+        console.error('AI task usage increment failed:', e instanceof Error ? e.message : e),
+      );
       res.json({ ...result.data, model: result.model });
     } catch (err) {
       if (err instanceof AiUnavailableError) {

@@ -7,7 +7,7 @@ import * as s from '../../db/schema.ts';
 import { computeRelationshipHealth, generateIcsCalendar } from '../../domain/billingAndTools.ts';
 import type { AuthedRequest } from '../middleware/auth.ts';
 import { appendAuditEvent } from '../services/audit.ts';
-import { featureGate, usageGate } from '../services/entitlements.ts';
+import { featureGate, incrementUsage, usageGate } from '../services/entitlements.ts';
 import {
   AiUnavailableError,
   draftMessageWithAi,
@@ -810,6 +810,8 @@ export function createWorkspaceRouter(): Router {
   // --- AI CONCIERGE (GEMINI) ---
   router.post('/ai/draft-message', async (req: AuthedRequest, res) => {
     try {
+      const actor = req.actor!;
+      if (!(await usageGate(res, actor.organizationId, 'ai_tasks'))) return;
       const schema = z.object({
         kind: z.enum(['double_opt_in', 'connector_ask', 'follow_up', 'decline_note', 'meeting_agenda']).default('double_opt_in'),
         topic: z.string().min(3).max(300),
@@ -822,6 +824,9 @@ export function createWorkspaceRouter(): Router {
         return;
       }
       const result = await draftMessageWithAi(parsed.data);
+      await incrementUsage(actor.organizationId, 'ai_tasks', 1).catch((e) =>
+        console.error('AI task usage increment failed:', e instanceof Error ? e.message : e),
+      );
       res.json({ ...result.data, model: result.model, latencyMs: result.latencyMs });
     } catch (err) {
       if (err instanceof AiUnavailableError) {
@@ -834,6 +839,8 @@ export function createWorkspaceRouter(): Router {
 
   router.post('/ai/meeting-prep', async (req: AuthedRequest, res) => {
     try {
+      const actor = req.actor!;
+      if (!(await usageGate(res, actor.organizationId, 'ai_tasks'))) return;
       const schema = z.object({
         title: z.string().min(3).max(200),
         attendeeLabel: z.string().min(2).max(200),
@@ -845,6 +852,9 @@ export function createWorkspaceRouter(): Router {
         return;
       }
       const result = await generateMeetingPrepWithAi(parsed.data);
+      await incrementUsage(actor.organizationId, 'ai_tasks', 1).catch((e) =>
+        console.error('AI task usage increment failed:', e instanceof Error ? e.message : e),
+      );
       res.json({ ...result.data, model: result.model, latencyMs: result.latencyMs });
     } catch (err) {
       if (err instanceof AiUnavailableError) {

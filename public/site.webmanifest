@@ -1,13 +1,28 @@
 {
-  "name": "Tessera",
+  "name": "Tessera — Agentic Relationship Intelligence",
   "short_name": "Tessera",
-  "description": "Agentic Relationship Intelligence by AI Azimara",
+  "description": "Mutual-consent relationship intelligence by AI Azimara. Discover privately, evaluate intelligently, request permission, connect mutually.",
+  "id": "/",
   "start_url": "/",
+  "scope": "/",
   "display": "standalone",
+  "display_override": ["window-controls-overlay", "standalone", "minimal-ui"],
+  "orientation": "any",
   "background_color": "#25161F",
   "theme_color": "#25161F",
+  "lang": "en",
+  "dir": "ltr",
+  "categories": ["business", "productivity", "networking"],
   "icons": [
-    { "src": "/favicon.svg", "sizes": "any", "type": "image/svg+xml" },
-    { "src": "/apple-touch-icon.svg", "sizes": "180x180", "type": "image/svg+xml" }
+    { "src": "/favicon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" },
+    { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" },
+    { "src": "/apple-touch-icon.png", "sizes": "180x180", "type": "image/png" }
+  ],
+  "shortcuts": [
+    { "name": "Pricing", "short_name": "Pricing", "url": "/pricing", "description": "Compare Tessera plans and entitlements" },
+    { "name": "Request a Demo", "short_name": "Demo", "url": "/request-demo", "description": "Request a private Tessera walkthrough" },
+    { "name": "Sign In", "short_name": "Sign In", "url": "/auth/sign-in", "description": "Enter your Tessera workspace" }
   ]
 }

@@ -15,6 +15,7 @@ import {
   type BillingCycle,
   type CurrencyCode,
 } from '../../domain/billingAndTools';
+import { PLAN_USAGE_LIMITS, USAGE_METRIC_LABELS, USAGE_METRIC_KEYS, formatUsageLimit } from '../../domain/entitlements';
 
 function EditorialHero({
   eyebrow,
@@ -412,7 +413,7 @@ export function TrustPage() {
 
 export function SecurityPage() {
   const controls = [
-    ['Identity & Sessions', 'Production accounts authenticate via Firebase Authentication (Google OAuth) with server-verified ID tokens. Demonstration sandbox sessions use isolated, in-memory-only signed tokens pinned strictly to synthetic demo data.'],
+    ['Identity & Sessions', 'Production accounts authenticate through first-party email and password sign-in with salted scrypt password hashing, signed short-lived sessions, role-based access control and passkeys. Demonstration sandbox sessions use isolated, in-memory-only signed tokens pinned strictly to synthetic demo data.'],
     ['Tenant Isolation', 'Every organization-scoped API query applies an explicit verified organizationId constraint. Platform operations views return aggregate tenant metadata only and never private agent memories or messages.'],
     ['Consent Replay & Version Lock', 'Approvals bind to an exact proposal version number. Replayed approvals, stale versions, expired proposals, and post-reveal withdrawals are rejected with HTTP 409 and recorded as security events.'],
     ['A2A Gateway Defense', 'Outbound and inbound A2A discovery requests require HMAC-SHA256 signatures, 5-minute timestamp freshness windows, PostgreSQL single-use nonce replay rejection, and strict outbound URL validation blocking private/loopback ranges.'],
@@ -495,6 +496,10 @@ export function PricingPage() {
     ['Included seats', '1', '15', '50', '250'],
     ['Extra seat pricing', '$65 / mo', '$35 / mo', '$28 / mo', '$18 / mo'],
     ['Active standing intentions', '5', '40', '150', 'Unlimited'],
+    ...USAGE_METRIC_KEYS.map((metricKey) => [
+      USAGE_METRIC_LABELS[metricKey].label,
+      ...plans.map((p) => formatUsageLimit(PLAN_USAGE_LIMITS[p.key][metricKey])),
+    ]),
     ['Agent autonomy ceiling', 'Levels 0–3', 'Levels 0–3', 'Levels 0–3', 'Configurable 0–3'],
     ['Mutual-consent rooms', 'Included', 'Included', 'Included', 'Included'],
     ['Workflow hubs (Templates, Salons, .ics)', 'Included', 'Included', 'Included', 'Included'],
@@ -540,7 +545,7 @@ export function PricingPage() {
                 Annual (save 20%)
               </button>
             </div>
-            <div className="flex items-center gap-3">
+            <div className="flex flex-col items-stretch gap-1.5 sm:flex-row sm:items-center sm:gap-3">
               <label htmlFor="pricing-currency" className="text-xs font-medium text-[#4E3D41]">
                 Display currency
               </label>
@@ -548,7 +553,7 @@ export function PricingPage() {
                 id="pricing-currency"
                 value={currency}
                 onChange={(e) => setCurrency(e.target.value as CurrencyCode)}
-                className="h-9 rounded-[4px] border border-[#C5B3A2] bg-white px-2.5 text-xs text-[#211B1D]"
+                className="h-10 w-full rounded-[4px] border border-[#C5B3A2] bg-white px-2.5 text-xs text-[#211B1D] sm:h-9 sm:w-auto"
               >
                 {Object.values(CURRENCIES).map((c) => (
                   <option key={c.code} value={c.code}>
@@ -566,10 +571,10 @@ export function PricingPage() {
               return (
                 <div
                   key={p.key}
-                  className={`flex flex-col justify-between gap-6 rounded-[6px] border p-6 ${
+                  className={`card-lift flex flex-col justify-between gap-6 rounded-[8px] border p-6 ${
                     isFeatured
-                      ? 'border-[#4B303B] bg-[#25161F] text-salon-ivory'
-                      : 'border-[#DFD2C5] bg-white text-[#211B1D]'
+                      ? 'border-[#4B303B] bg-[#25161F] text-salon-ivory shadow-[0_24px_60px_-34px_rgba(37,22,31,0.7)]'
+                      : 'border-[#DFD2C5] bg-white text-[#211B1D] hover:border-[#B9A18F]'
                   }`}
                 >
                   <div className="space-y-4">
@@ -644,10 +649,17 @@ export function PricingPage() {
             </table>
           </div>
           <p className="text-xs leading-relaxed text-[#614E53]">
-            Commercial checkout runs through Paystack (Card, Bank Transfer, USSD, Mobile Money, and
+            Usage allowances (active agents, discovery runs, mutual introductions, A2A requests and AI
+            tasks) are enforced server-side, reset each calendar month and update automatically when you
+            change plans. Commercial checkout runs through Paystack (Card, Bank Transfer, USSD, Mobile Money, and
             Direct Bank). NGN, USD, GHS, KES, and ZAR settle directly; {!curDef.paystackSupported ? `${curDef.code} quotes are indicative and settle in USD. ` : 'GBP and EUR display indicative conversions settled in USD. '}
             Live Paystack charges require server-side PAYSTACK_SECRET_KEY configuration; demonstration
-            sandbox sessions use an isolated checkout without charging any card.
+            sandbox sessions use an isolated checkout without charging any card. Questions about
+            procurement or Enterprise? Write to{' '}
+            <a href="mailto:founder@aiazimara.com" className="font-medium text-[#4B303B] underline">
+              founder@aiazimara.com
+            </a>
+            .
           </p>
         </div>
       </section>

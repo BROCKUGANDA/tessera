@@ -42,8 +42,10 @@ export const users = pgTable(
   'users',
   {
     id: text('id').primaryKey(),
-    uid: text('uid').notNull().unique(), // Firebase Auth UID or demo_<slug>
+    uid: text('uid').notNull().unique(), // local_<random> or demo_<slug>
     email: text('email').notNull(),
+    passwordHash: text('password_hash'), // scrypt hash for first-party email/password auth
+    passwordSalt: text('password_salt'), // per-user random salt (hex)
     displayName: text('display_name').notNull(),
     emailVerified: boolean('email_verified').notNull().default(false),
     platformRole: text('platform_role').notNull().default('user'), // user | platform_admin

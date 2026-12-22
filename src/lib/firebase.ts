@@ -1,45 +1,7 @@
-import { initializeApp, getApps, getApp } from 'firebase/app';
-import {
-  createUserWithEmailAndPassword,
-  getAuth,
-  GoogleAuthProvider,
-  sendEmailVerification,
-  sendPasswordResetEmail,
-  signInWithEmailAndPassword,
-  signInWithPopup,
-  signOut,
-  updateProfile,
-} from 'firebase/auth';
-import firebaseConfig from '../../firebase-applet-config.json';
+// Lightweight same-origin API client and session-token storage.
+// Interactive authentication is handled by first-party email/password auth with
+// signed bearer session tokens; sandbox previews use their own isolated token.
 
-const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
-export const auth = getAuth(app);
-export const googleAuthProvider = new GoogleAuthProvider();
-googleAuthProvider.setCustomParameters({ prompt: 'select_account' });
-
-export const signInWithGoogle = () => signInWithPopup(auth, googleAuthProvider);
-export const signInWithEmail = (email: string, password: string) =>
-  signInWithEmailAndPassword(auth, email.trim(), password);
-export const signUpWithEmail = async (displayName: string, email: string, password: string) => {
-  const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
-  if (displayName.trim()) {
-    await updateProfile(cred.user, { displayName: displayName.trim() }).catch((e) => console.error('[Tessera] profile update failed:', e));
-  }
-  await sendEmailVerification(cred.user).catch((e) => console.error('[Tessera] verification email failed:', e));
-  return cred;
-};
-export const requestPasswordReset = (email: string) => sendPasswordResetEmail(auth, email.trim());
-export const resendVerificationEmail = async () => {
-  if (!auth.currentUser) throw new Error('No active signed-in user.');
-  await sendEmailVerification(auth.currentUser);
-};
-export const logOut = async () => {
-  setSsoSessionToken(null);
-  setSandboxToken(null);
-  await signOut(auth);
-};
-
-// In-memory-only sandbox bearer token (NEVER stored in localStorage/sessionStorage).
 let sandboxTokenMemory: string | null = null;
 
 export function setSandboxToken(token: string | null): void {
@@ -50,30 +12,32 @@ export function getSandboxToken(): string | null {
   return sandboxTokenMemory;
 }
 
-// WorkOS SSO session token (short-lived HS256 JWT issued by the server).
-// Kept in sessionStorage so a refresh in the same tab keeps the session,
-// and cleared on sign-out.
-const SSO_SESSION_KEY = 'tessera_sso_session';
-let ssoSessionMemory: string | null = null;
+const SESSION_TOKEN_KEY = 'tessera_session_token';
+let sessionTokenMemory: string | null = null;
 
 export function setSsoSessionToken(token: string | null): void {
-  ssoSessionMemory = token;
+  sessionTokenMemory = token;
   try {
-    if (token) window.sessionStorage.setItem(SSO_SESSION_KEY, token);
-    else window.sessionStorage.removeItem(SSO_SESSION_KEY);
+    if (token) window.sessionStorage.setItem(SESSION_TOKEN_KEY, token);
+    else window.sessionStorage.removeItem(SESSION_TOKEN_KEY);
   } catch {
     // Storage restricted: memory-only fallback.
   }
 }
 
 export function getSsoSessionToken(): string | null {
-  if (ssoSessionMemory) return ssoSessionMemory;
+  if (sessionTokenMemory) return sessionTokenMemory;
   try {
-    ssoSessionMemory = window.sessionStorage.getItem(SSO_SESSION_KEY);
+    sessionTokenMemory = window.sessionStorage.getItem(SESSION_TOKEN_KEY);
   } catch {
-    ssoSessionMemory = null;
+    sessionTokenMemory = null;
   }
-  return ssoSessionMemory;
+  return sessionTokenMemory;
+}
+
+export async function logOut(): Promise<void> {
+  setSandboxToken(null);
+  setSsoSessionToken(null);
 }
 
 export async function apiFetch(input: string, init: RequestInit = {}): Promise<Response> {
@@ -84,6 +48,9 @@ export async function apiFetch(input: string, init: RequestInit = {}): Promise<R
 
   if (sandboxTokenMemory) {
     headers.set('Authorization', `Bearer ${sandboxTokenMemory}`);
+  } else {
+    const sessionToken = getSsoSessionToken();
+    if (sessionToken) headers.set('Authorization', `Bearer ${sessionToken}`);
   }
 
   return fetch(input, { ...init, headers, credentials: init.credentials ?? 'same-origin' });

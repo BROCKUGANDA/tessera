@@ -9,11 +9,6 @@ const REQUIRED_PRODUCTION_SETTINGS = [
   'SQL_DB_NAME',
   'SESSION_SECRET',
   'APP_URL',
-  'APP_BASE_URL',
-  'AUTH0_DOMAIN',
-  'AUTH0_CLIENT_ID',
-  'AUTH0_CLIENT_SECRET',
-  'AUTH0_SECRET',
   'CORS_ORIGIN',
   'WEBAUTHN_RP_ID',
   'WEBAUTHN_ORIGIN',
@@ -79,16 +74,6 @@ export function validateProductionConfig(env: Environment): string[] {
   const appUrl = (env['APP_URL'] || '').trim();
   if (appUrl && !parseHttpsOrigin(appUrl)) {
     problems.push('APP_URL must be a production HTTPS origin without a path.');
-  }
-
-  const auth0AppBaseUrl = (env['APP_BASE_URL'] || '').trim();
-  if (auth0AppBaseUrl && !parseHttpsOrigin(auth0AppBaseUrl)) {
-    problems.push('APP_BASE_URL must be a production HTTPS origin without a path or port 80.');
-  } else if (appUrl && auth0AppBaseUrl && appUrl !== auth0AppBaseUrl) {
-    problems.push('APP_BASE_URL must match APP_URL.');
-  }
-  if ((env['AUTH0_SECRET'] || '').trim().length < 32) {
-    problems.push('AUTH0_SECRET must be at least 32 characters in production.');
   }
 
   const corsOrigins = (env['CORS_ORIGIN'] || '').split(',').map((origin) => origin.trim()).filter(Boolean);

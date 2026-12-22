@@ -22,8 +22,8 @@ import { encryptWebhookSecret, decryptWebhookSecret } from '../services/webhookS
 import { contactImportRequestSchema } from '../services/contactImport.ts';
 import { requireRole, type AuthedRequest } from '../middleware/auth.ts';
 import { appendAuditEvent } from '../services/audit.ts';
-import { sendComplianceRequestConfirmationEmail, sendInvitationEmail, sendOpsNotificationEmail, supportOpsEmail } from '../services/email.ts';
-import { featureGate, seatRoom, usageGate } from '../services/entitlements.ts';
+import { fireAndForget, sendComplianceRequestConfirmationEmail, sendInvitationAcceptedEmail, sendInvitationEmail, sendOpsNotificationEmail, supportOpsEmail } from '../services/email.ts';
+import { featureGate, seatRoom } from '../services/entitlements.ts';
 import { roleConsumesSeat } from '../../domain/entitlements.ts';
 
 function getAppOrigin(req: Request): string {
@@ -423,8 +423,21 @@ export function createEnterpriseRouter(): Router {
           .from(s.organizations)
           .where(eq(s.organizations.id, actor.organizationId))
           .limit(1);
-        void sendInvitationEmail(created.email, orgRow?.name || 'Tessera Workspace', inviteUrl).catch((e) =>
-          console.error('Invitation email failed:', e instanceof Error ? e.message : e),
+        const orgName = orgRow?.name || 'Tessera Workspace';
+        const roleLabel = created.roleKey.replace(/_/g, ' ');
+        fireAndForget('invitation-user', () => sendInvitationEmail(created.email, orgName, inviteUrl, actor.displayName, roleLabel));
+        fireAndForget('invitation-founder', () =>
+          sendOpsNotificationEmail(
+            supportOpsEmail(),
+            `Workspace invitation sent: ${created.email} → ${orgName}`,
+            created.id,
+            [
+              ['Workspace', orgName],
+              ['Invitee', created.email],
+              ['Role', roleLabel],
+              ['Invited by', actor.displayName],
+            ],
+          ),
         );
       }
       res.status(201).json({ invitation: created, inviteUrl });
@@ -655,6 +668,30 @@ export function createEnterpriseRouter(): Router {
         correlationId: req.correlationId,
         isDemo: inv.isDemo,
       });
+      if (!inv.isDemo) {
+        const [orgRow] = await db
+          .select({ name: s.organizations.name })
+          .from(s.organizations)
+          .where(eq(s.organizations.id, inv.organizationId))
+          .limit(1);
+        const orgName = orgRow?.name || 'Tessera Workspace';
+        fireAndForget('invitation-accepted-user', () =>
+          sendInvitationAcceptedEmail(actor.email, actor.displayName, orgName, inv.roleKey.replace(/_/g, ' ')),
+        );
+        fireAndForget('invitation-accepted-founder', () =>
+          sendOpsNotificationEmail(
+            supportOpsEmail(),
+            `Workspace invitation accepted: ${actor.email} → ${orgName}`,
+            inv.id,
+            [
+              ['Workspace', orgName],
+              ['Member', actor.displayName],
+              ['Email', actor.email],
+              ['Role', inv.roleKey],
+            ],
+          ),
+        );
+      }
 
       res.json({ ok: true, organizationId: inv.organizationId, roleKey: inv.roleKey });
     } catch {
@@ -1013,8 +1050,23 @@ export function createEnterpriseRouter(): Router {
         .returning();
       const label =
         ({ dpa: 'DPA', security_pack: 'Security architecture pack', dsar_export: 'Data subject access export', dsar_delete: 'Data subject deletion' } as Record<string, string>)[parsed.data.requestType] || parsed.data.requestType;
-      void sendComplianceRequestConfirmationEmail(actor.email, actor.displayName, label).catch((e) => console.error('Compliance request confirmation email failed:', e instanceof Error ? e.message : e));
-      void sendOpsNotificationEmail(supportOpsEmail(), `Compliance request ${label} from ${org?.name || 'a workspace'}`, created.id).catch((e) => console.error('Compliance request ops notification failed:', e instanceof Error ? e.message : e));
+      fireAndForget('compliance-user', () =>
+        sendComplianceRequestConfirmationEmail(actor.email, actor.displayName, label, created.id),
+      );
+      fireAndForget('compliance-founder', () =>
+        sendOpsNotificationEmail(
+          supportOpsEmail(),
+          `Compliance request ${label} from ${org?.name || 'a workspace'}`,
+          created.id,
+          [
+            ['Type', label],
+            ['Requester', actor.displayName],
+            ['Email', actor.email],
+            ['Workspace', org?.name || '—'],
+          ],
+          parsed.data.notes || undefined,
+        ),
+      );
       await appendAuditEvent({
         organizationId: actor.organizationId,
         actorUserId: actor.userId,

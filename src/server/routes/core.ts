@@ -8,7 +8,7 @@ import type { AuthedRequest } from '../middleware/auth.ts';
 import { validateIntentDraft } from '../../domain/intentValidator.ts';
 import { clampAutonomyLevel } from '../../domain/policyEngine.ts';
 import { appendAuditEvent } from '../services/audit.ts';
-import { requireIntentRoom } from '../services/entitlements.ts';
+import { incrementUsage, requireIntentRoom, usageGate } from '../services/entitlements.ts';
 import {
   extractIntentWithAi,
   summarizeHomeWithAi,
@@ -331,6 +331,7 @@ export function createCoreRouter(): Router {
   router.post('/home/summary', async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
+      if (!(await usageGate(res, actor.organizationId, 'ai_tasks'))) return;
       const [intros, intents] = await Promise.all([
         db.select().from(s.introductionProposals).where(eq(s.introductionProposals.organizationId, actor.organizationId)),
         db.select().from(s.intents).where(eq(s.intents.organizationId, actor.organizationId)),
@@ -350,6 +351,9 @@ export function createCoreRouter(): Router {
           title: p.title,
         })),
       });
+      await incrementUsage(actor.organizationId, 'ai_tasks', 1).catch((e) =>
+        console.error('AI task usage increment failed:', e instanceof Error ? e.message : e),
+      );
 
       res.json({ ...result.data, model: result.model, latencyMs: result.latencyMs });
     } catch (err) {
@@ -389,13 +393,14 @@ export function createCoreRouter(): Router {
 
   router.post('/intents/extract', async (req: AuthedRequest, res) => {
     try {
+      const actor = req.actor!;
+      if (!(await usageGate(res, actor.organizationId, 'ai_tasks'))) return;
       const prompt = String((req.body as { prompt?: string })?.prompt ?? '').trim();
       if (prompt.length < 10) {
         res.status(400).json({ error: 'Please enter at least 10 characters describing the relationship you seek.' });
         return;
       }
       const result = await extractIntentWithAi(prompt);
-      const actor = req.actor!;
       const [agent] = await db
         .select({ id: s.agents.id })
         .from(s.agents)
@@ -419,6 +424,9 @@ export function createCoreRouter(): Router {
           isDemo: actor.isSandbox,
         });
       }
+      await incrementUsage(actor.organizationId, 'ai_tasks', 1).catch((e) =>
+        console.error('AI task usage increment failed:', e instanceof Error ? e.message : e),
+      );
       res.json({ extracted: result.data, model: result.model, latencyMs: result.latencyMs });
     } catch (err) {
       if (err instanceof AiUnavailableError) {

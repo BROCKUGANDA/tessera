@@ -986,10 +986,11 @@ export async function seedDemoWorkspace(forceReset = false): Promise<void> {
   ]).onConflictDoNothing();
 
   await db.insert(s.usageRecords).values([
-    { id: 'use_1', organizationId: DEMO_ORG_ID, metricKey: 'active_agents', quantity: 8, limitValue: 50, periodLabel: '2026-12' },
-    { id: 'use_2', organizationId: DEMO_ORG_ID, metricKey: 'discovery_runs', quantity: 42, limitValue: 500, periodLabel: '2026-12' },
+    { id: 'use_1', organizationId: DEMO_ORG_ID, metricKey: 'active_agents', quantity: 8, limitValue: 25, periodLabel: '2026-12' },
+    { id: 'use_2', organizationId: DEMO_ORG_ID, metricKey: 'discovery_runs', quantity: 42, limitValue: 1000, periodLabel: '2026-12' },
     { id: 'use_3', organizationId: DEMO_ORG_ID, metricKey: 'mutual_intros', quantity: 14, limitValue: 200, periodLabel: '2026-12' },
-    { id: 'use_4', organizationId: DEMO_ORG_ID, metricKey: 'a2a_requests', quantity: 19, limitValue: 250, periodLabel: '2026-12' },
+    { id: 'use_4', organizationId: DEMO_ORG_ID, metricKey: 'a2a_requests', quantity: 19, limitValue: 1000, periodLabel: '2026-12' },
+    { id: 'use_5', organizationId: DEMO_ORG_ID, metricKey: 'ai_tasks', quantity: 12, limitValue: 2000, periodLabel: '2026-12' },
   ]).onConflictDoNothing();
 
   await db.insert(s.invoices).values([
@@ -1049,15 +1050,17 @@ export async function provisionRealUserWorkspace(
   userId: string,
   email: string,
   displayName: string,
+  workspaceRole: 'org_admin' | 'member' = 'org_admin',
 ): Promise<string> {
   await ensureRolesAndFlags();
   const orgId = `org_${userId}`;
   const slug = `ws-${userId.slice(0, 12).toLowerCase()}`;
+  const workspaceName = `${displayName}'s ${workspaceRole === 'member' ? 'Private ' : ''}Workspace`;
 
   await db.insert(s.organizations).values({
     id: orgId,
     slug,
-    name: `${displayName}'s Workspace`,
+    name: workspaceName,
     industry: 'Professional Network',
     sizeTier: '1-10',
     region: 'Global',
@@ -1080,7 +1083,7 @@ export async function provisionRealUserWorkspace(
     userId,
     fullName: displayName,
     title: 'Member',
-    currentOrganization: `${displayName}'s Workspace`,
+    currentOrganization: workspaceName,
     verificationStatus: 'pending',
     fieldVisibility: {
       fullName: 'public',
@@ -1096,7 +1099,7 @@ export async function provisionRealUserWorkspace(
     id: `om_${userId}`,
     organizationId: orgId,
     userId,
-    roleKey: 'org_admin',
+    roleKey: workspaceRole,
     department: 'Primary',
     sharePersonalNetworkForOrg: false,
     status: 'active',

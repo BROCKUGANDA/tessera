@@ -14,8 +14,8 @@ import type { RoleKey } from '../../domain/policyEngine.ts';
 import { hashSecretToken } from '../../domain/securityGuards.ts';
 import { shouldBootstrapPlatformAdmin } from '../services/adminBootstrap.ts';
 import { resolveActiveApiKeyOwner } from '../services/apiKeyOwner.ts';
+import { verifySessionJwt } from '../services/sessionJwt.ts';
 import { recordSecurityEvent } from '../services/audit.ts';
-import { getAuth0IdentityKey, isTrustedMutationOrigin } from '../services/auth0.ts';
 
 // Ephemeral in-memory HMAC secret for isolated sandbox preview tokens (never written to disk or .env.example).
 const SANDBOX_SIGNING_KEY =
@@ -207,109 +207,73 @@ export async function requireAuth(
     }
   }
 
-  // Normal user sessions are accepted only from the Auth0 SDK's server-verified cookie.
-  const oidc = req.oidc;
-  if (!oidc?.isAuthenticated() || !oidc.user) {
-    res.status(401).json({ error: 'Authentication required. Please sign in.' });
-    return;
-  }
-  if (!isTrustedMutationOrigin(req.method, req.get('origin'), process.env['APP_BASE_URL'] || '')) {
-    res.status(403).json({ error: 'Cookie-authenticated requests must originate from the application origin.' });
-    return;
-  }
-
-  const profile = oidc.user as Record<string, unknown>;
-  const claims = oidc.idTokenClaims as Record<string, unknown> | undefined;
-  const issuer = typeof claims?.iss === 'string' ? claims.iss : '';
-  const subject = typeof profile['sub'] === 'string' ? profile['sub'] : '';
-  if (!issuer || !subject) {
-    res.status(401).json({ error: 'The Auth0 session is missing required identity claims.' });
-    return;
-  }
-
-  const uid = getAuth0IdentityKey(issuer, subject);
-  const emailFromProfile = typeof profile['email'] === 'string' ? profile['email'].trim().toLowerCase() : '';
-  const email = emailFromProfile || `auth0-${crypto.createHash('sha256').update(uid).digest('hex')}@user.local`;
-  const displayName =
-    (typeof profile['name'] === 'string' && profile['name'].trim()) ||
-    (typeof profile['nickname'] === 'string' && profile['nickname'].trim()) ||
-    (emailFromProfile ? emailFromProfile.split('@')[0] : 'Member');
-  const emailVerified = profile['email_verified'] === true;
-
-  try {
-    const [userRow] = await db
-      .insert(s.users)
-      .values({
-        id: `usr_${crypto.randomBytes(10).toString('hex')}`,
-        uid,
-        email,
-        displayName,
-        emailVerified,
-        platformRole: shouldBootstrapPlatformAdmin(email, emailVerified) ? 'platform_admin' : 'user',
-        onboardingCompleted: false,
-        isDemo: false,
-      })
-      .onConflictDoUpdate({
-        target: s.users.uid,
-        set: { email, displayName, emailVerified, updatedAt: new Date() },
-      })
-      .returning();
-
-    await scopeRequestTenant(userRow.activeOrganizationId ?? `org_${userRow.id}`);
-    let orgId = userRow.activeOrganizationId;
-    if (!orgId) {
-      orgId = await provisionRealUserWorkspace(userRow.id, userRow.email, userRow.displayName);
-      await db
-        .update(s.users)
-        .set({ activeOrganizationId: orgId, updatedAt: new Date() })
-        .where(eq(s.users.id, userRow.id));
+  // Path 2: Tessera passkey session JWT (HS256 signed with SESSION_SECRET).
+  if (token) {
+    const sessionClaims = verifySessionJwt(token);
+    if (sessionClaims) {
+      try {
+        // Pre-scope the claimed org before any membership lookup; the session's
+        // org is re-validated against live membership below.
+        await scopeRequestTenant(sessionClaims.org);
+        const [userRow] = await db.select().from(s.users).where(eq(s.users.id, sessionClaims.sub));
+        if (!userRow) {
+          res.status(401).json({ error: 'Session references an unknown user.' });
+          return;
+        }
+        if (userRow.status === 'deactivated') {
+          res.status(403).json({ error: 'This account has been deactivated.' });
+          return;
+        }
+        const isAdmin = userRow.platformRole === 'platform_admin';
+        // Honour workspace switches (e.g. accepting an invitation) immediately:
+        // the JWT identifies the user, while the live active organization is
+        // re-validated against membership on every request.
+        const activeOrgId = userRow.activeOrganizationId || sessionClaims.org;
+        if (activeOrgId !== sessionClaims.org) {
+          await scopeRequestTenant(activeOrgId);
+        }
+        const [membershipSso] = await db
+          .select()
+          .from(s.organizationMembers)
+          .where(
+            and(
+              eq(s.organizationMembers.organizationId, activeOrgId),
+              eq(s.organizationMembers.userId, userRow.id),
+            ),
+          );
+        if ((!membershipSso || membershipSso.status !== 'active') && !isAdmin) {
+          res.status(403).json({
+            error: membershipSso
+              ? 'Your membership in this workspace is not active. Contact your workspace administrator.'
+              : 'Your session is no longer valid for this organization.',
+          });
+          return;
+        }
+        req.actor = {
+          userId: userRow.id,
+          uid: `sso_${userRow.uid}`,
+          email: userRow.email,
+          displayName: userRow.displayName,
+          organizationId: activeOrgId,
+          role: isAdmin ? 'platform_admin' : ((membershipSso?.roleKey as RoleKey) || 'member'),
+          platformRole: isAdmin ? 'platform_admin' : 'user',
+          isSandbox: false,
+          accountStatus: (userRow.status as AuthActor['accountStatus']) || 'active',
+        };
+        next();
+        return;
+      } catch (err) {
+        console.error('Session JWT identity resolution failed:', err instanceof Error ? err.message : 'Unknown error');
+        res.status(500).json({ error: 'Unable to verify your account access.' });
+        return;
+      }
     }
 
-    const [membership] = await db
-      .select()
-      .from(s.organizationMembers)
-      .where(and(eq(s.organizationMembers.organizationId, orgId), eq(s.organizationMembers.userId, userRow.id)));
-    if (userRow.status === 'deactivated') {
-      res.status(403).json({ error: 'This account has been deactivated.' });
-      return;
-    }
-    const platformAdmin = userRow.platformRole === 'platform_admin';
-    if ((!membership || membership.status !== 'active') && !platformAdmin) {
-      res.status(403).json({
-        error: membership
-          ? 'Your membership in this workspace is not active. Contact your workspace administrator.'
-          : 'Your account is no longer a member of this workspace.',
-      });
-      return;
-    }
-
-    req.actor = {
-      userId: userRow.id,
-      uid,
-      email: userRow.email,
-      displayName: userRow.displayName,
-      organizationId: orgId,
-      role: platformAdmin ? 'platform_admin' : ((membership?.roleKey as RoleKey) || 'member'),
-      platformRole: platformAdmin ? 'platform_admin' : 'user',
-      isSandbox: false,
-      accountStatus: (userRow.status as AuthActor['accountStatus']) || 'active',
-    };
-    next();
-    return;
-  } catch (err) {
-    console.error('Auth0 session identity resolution failed:', err instanceof Error ? err.message : 'Unknown error');
-    await bypassScope(() =>
-      recordSecurityEvent({
-        severity: 'low',
-        eventType: 'auth.auth0_identity_resolution_failed',
-        summary: 'A verified Auth0 session could not be resolved to an active Tessera identity.',
-        isDemo: false,
-      }).catch(() => undefined),
-    );
-    res.status(500).json({ error: 'Unable to verify your account access.' });
+    res.status(401).json({ error: 'Session token is invalid or expired.' });
     return;
   }
 
+  res.status(401).json({ error: 'Authentication required. Please sign in.' });
 }
 
 export function requireRole(...allowed: RoleKey[]) {

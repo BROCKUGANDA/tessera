@@ -16,10 +16,10 @@ import {
   isOpenComplianceStatus,
   type PlanKey,
 } from '../../domain/billingAndTools.ts';
-import { clampRetentionDays, usageMetricLabel } from '../../domain/entitlements.ts';
+import { clampRetentionDays } from '../../domain/entitlements.ts';
 import { SUPPORT_CATEGORIES, supportSla } from '../../domain/supportSla.ts';
-import { sendOpsNotificationEmail, sendSupportCaseEmail, supportOpsEmail } from '../services/email.ts';
-import { loadEntitlement, seatUsage as seatUsageService } from '../services/entitlements.ts';
+import { fireAndForget, sendOpsNotificationEmail, sendSupportCaseEmail, supportOpsEmail } from '../services/email.ts';
+import { loadEntitlement, listUsage, seatUsage as seatUsageService, syncUsageLimits } from '../services/entitlements.ts';
 import { scheduledDeletionAt } from '../services/lifecycle.ts';
 
 export function createAdminRouter(): Router {
@@ -37,7 +37,7 @@ export function createAdminRouter(): Router {
         .from(s.organizationMembers)
         .where(eq(s.organizationMembers.organizationId, actor.organizationId));
       const memberUserIds = memberRows.map((m) => m.userId);
-      const [teamRows, userRows, subRows, usageRows, invoiceRows, caseRows, secRows] =
+      const [teamRows, userRows, subRows, usage, invoiceRows, caseRows, secRows] =
         await Promise.all([
           db.select().from(s.teams).where(eq(s.teams.organizationId, actor.organizationId)),
           memberUserIds.length > 0
@@ -47,7 +47,7 @@ export function createAdminRouter(): Router {
                 .where(inArray(s.users.id, memberUserIds))
             : Promise.resolve([]),
           db.select().from(s.subscriptions).where(eq(s.subscriptions.organizationId, actor.organizationId)),
-          db.select().from(s.usageRecords).where(eq(s.usageRecords.organizationId, actor.organizationId)),
+          listUsage(actor.organizationId),
           db.select().from(s.invoices).where(eq(s.invoices.organizationId, actor.organizationId)).orderBy(desc(s.invoices.issuedAt)),
           db.select().from(s.supportCases).where(eq(s.supportCases.organizationId, actor.organizationId)).orderBy(desc(s.supportCases.createdAt)),
           db.select().from(s.securityEvents).where(eq(s.securityEvents.organizationId, actor.organizationId)).orderBy(desc(s.securityEvents.createdAt)).limit(15),
@@ -66,15 +66,7 @@ export function createAdminRouter(): Router {
         })),
         subscription: subRows[0] ?? null,
         seatUsage,
-        usage: usageRows.map((r) => ({
-          id: r.id,
-          metricKey: r.metricKey,
-          label: usageMetricLabel(r.metricKey).label,
-          quantity: r.quantity,
-          unit: usageMetricLabel(r.metricKey).unit,
-          limitValue: r.limitValue,
-          periodLabel: r.periodLabel,
-        })),
+        usage,
         invoices: invoiceRows,
         supportCases: caseRows,
         securityEvents: secRows,
@@ -221,25 +213,25 @@ export function createAdminRouter(): Router {
         res.status(400).json({ error: 'Select a valid commercial plan.' });
         return;
       }
+      const planDef = BILLING_PLANS[(parsed.data.planKey as PlanKey)];
       const catalog = {
-        professional: { name: 'Professional', seats: 1, monthly: 95 },
-        team: { name: 'Team', seats: 15, monthly: 490 },
-        network: { name: 'Network', seats: 50, monthly: 1400 },
-        enterprise: { name: 'Enterprise', seats: 250, monthly: 4200 },
-      }[parsed.data.planKey];
+        name: planDef.name,
+        seats: planDef.includedSeats,
+        monthly: planDef.monthlyUsd,
+      };
 
       const [currentSub] = await db
         .select({ extraSeats: s.subscriptions.extraSeats })
         .from(s.subscriptions)
         .where(eq(s.subscriptions.organizationId, actor.organizationId));
       // Entitlement: paid extra seats survive a plan change; seatLimit is
-      // included seats plus purchased extras.
-      const planDef = BILLING_PLANS[(parsed.data.planKey as PlanKey)];
-      const maxExtra = planDef ? planDef.maxExtraSeats : 0;
+      // included seats plus purchased extras, clamped to the new plan's cap.
+      const maxExtra = planDef.maxExtraSeats;
       const keptExtraSeats = Math.min(
         maxExtra,
         Math.max(0, typeof currentSub?.extraSeats === 'number' ? currentSub.extraSeats : 0),
       );
+      const monthlyPriceUsd = catalog.monthly + keptExtraSeats * planDef.extraSeatMonthlyUsd;
       const [updated] = await db
         .update(s.subscriptions)
         .set({
@@ -248,7 +240,8 @@ export function createAdminRouter(): Router {
           billingCycle: parsed.data.billingCycle,
           seatLimit: catalog.seats + keptExtraSeats,
           extraSeats: keptExtraSeats,
-          monthlyPriceUsd: catalog.monthly,
+          monthlyPriceUsd,
+          status: 'active',
           updatedAt: new Date(),
         })
         .where(eq(s.subscriptions.organizationId, actor.organizationId))
@@ -257,6 +250,8 @@ export function createAdminRouter(): Router {
         .update(s.organizations)
         .set({ planTier: parsed.data.planKey, updatedAt: new Date() })
         .where(eq(s.organizations.id, actor.organizationId));
+      // Align usage meters and allowances to the newly selected plan immediately.
+      const usage = await syncUsageLimits(actor.organizationId, parsed.data.planKey as PlanKey);
       await appendAuditEvent({
         organizationId: actor.organizationId,
         actorUserId: actor.userId,
@@ -268,7 +263,7 @@ export function createAdminRouter(): Router {
         correlationId: req.correlationId,
         isDemo: actor.isSandbox,
       });
-      res.json({ subscription: updated });
+      res.json({ subscription: updated, usage });
     } catch {
       res.status(500).json({ error: 'Unable to update subscription plan.' });
     }
@@ -291,8 +286,24 @@ export function createAdminRouter(): Router {
       const sla = supportSla(created);
       await appendAuditEvent({ organizationId: actor.organizationId, actorUserId: actor.userId, actorLabel: actor.displayName, action: 'support.case_created', resourceType: 'support_case', resourceId: created.id, summary: `Opened support case "${created.subject}" (${created.category}, ${created.priority}); target ${sla.targetHours}h.`, correlationId: req.correlationId, isDemo: actor.isSandbox });
       if (!actor.isSandbox) {
-        void sendSupportCaseEmail(actor.email, created.subject, created.id).catch((e) => console.error('Support case confirmation email failed:', e instanceof Error ? e.message : e));
-        void sendOpsNotificationEmail(supportOpsEmail(), `Support case ${created.priority}: ${created.subject}`, created.id).catch((e) => console.error('Support case ops notification email failed:', e instanceof Error ? e.message : e));
+        const [orgRow] = await db.select({ name: s.organizations.name }).from(s.organizations).where(eq(s.organizations.id, actor.organizationId)).limit(1);
+        fireAndForget('support-user', () => sendSupportCaseEmail(actor.email, created.subject, created.id));
+        fireAndForget('support-founder', () =>
+          sendOpsNotificationEmail(
+            supportOpsEmail(),
+            `Support case ${created.priority}: ${created.subject}`,
+            created.id,
+            [
+              ['Workspace', orgRow?.name || '—'],
+              ['Opened by', actor.displayName],
+              ['Email', actor.email],
+              ['Category', created.category],
+              ['Priority', created.priority],
+              ['SLA target', `${sla.targetHours}h`],
+            ],
+            created.description,
+          ),
+        );
       }
       res.status(201).json({ supportCase: created, sla });
     } catch { res.status(500).json({ error: 'Unable to create support case.' }); }
@@ -314,6 +325,22 @@ export function createAdminRouter(): Router {
       await db.update(s.webhookEndpoints).set({ active: false }).where(eq(s.webhookEndpoints.organizationId, actor.organizationId));
       await db.update(s.workspaceInvitations).set({ status: 'revoked' }).where(and(eq(s.workspaceInvitations.organizationId, actor.organizationId), eq(s.workspaceInvitations.status, 'pending')));
       await appendAuditEvent({ organizationId: actor.organizationId, actorUserId: actor.userId, actorLabel: actor.displayName, action: 'organization.offboarding_requested', resourceType: 'organization', resourceId: actor.organizationId, outcome: 'allowed', summary: `Offboarding requested; writes locked, API keys revoked, webhooks paused. Purge scheduled for ${scheduledFor.toISOString()}.${parsed.data.reason ? ` Reason: ${parsed.data.reason}` : ''}`, correlationId: req.correlationId });
+      if (!actor.isSandbox) {
+        fireAndForget('offboarding-founder', () =>
+          sendOpsNotificationEmail(
+            supportOpsEmail(),
+            `Organization offboarding requested: ${org.name}`,
+            actor.organizationId,
+            [
+              ['Organization', org.name],
+              ['Requested by', actor.displayName],
+              ['Email', actor.email],
+              ['Purge scheduled', scheduledFor.toISOString()],
+            ],
+            parsed.data.reason || undefined,
+          ),
+        );
+      }
       res.json({ organization: updated, scheduledDeletionAt: scheduledFor.toISOString() });
     } catch { res.status(500).json({ error: 'Unable to request organization offboarding.' }); }
   });

@@ -1,0 +1,54 @@
+# Tessera — Agentic Relationship Intelligence by AI Azimara
+
+> Tessera is a mutual-consent relationship intelligence platform for investors, founders, enterprises and curated private communities. It helps people discover aligned counterparts privately, evaluate fit with explainable seven-signal matching, request permission through an 18-state consent protocol, and connect only when every required participant agrees.
+
+## Core facts
+
+- Product: Tessera, an independent venture by AI Azimara.
+- Website: https://tessera.aiazimara.com
+- Founder contact: founder@aiazimara.com (all inquiries, demo requests and compliance requests are delivered here).
+- Category: Agentic relationship intelligence, mutual-consent introduction infrastructure, private professional networking software.
+- Primary promise: Discover privately. Evaluate intelligently. Request permission. Connect mutually.
+- Key differentiators: 18-state version-locked consent protocol; identity sealed until mutual approval; separate post-reveal contact-sharing consent; explainable seven-signal matching; supervised agents capped at autonomy Level 3; hash-chained audit ledger; tenant isolation; no paid introduction priority; no contact resale; no mandatory inbox connection.
+- Audience: investors and funds, founders and executives, enterprise teams, private communities, talent and advisors.
+
+## Pricing and entitlements
+
+- Professional — $95/month, 1 included seat, 5 active standing intentions, 90-day audit retention, extra seats $65/month (max 4).
+- Team — $490/month, 15 included seats, 40 active standing intentions, 365-day audit retention, extra seats $35/month (max 35). Adds shared org graph and CSV/vCard import, API keys and signed webhooks, allowlisted A2A gateway.
+- Network — $1,400/month, 50 included seats, 150 active standing intentions, 730-day audit retention, extra seats $28/month (max 150). Adds OIDC SSO readiness, curated salons and referral links, compliance readiness workbench.
+- Enterprise — $4,200/month, 250 included seats, unlimited active standing intentions, custom audit retention up to 10 years, extra seats $18/month (max 750). Adds SAML 2.0 + SCIM 2.0 provisioning, dedicated A2A trust review, custom retention and DPA support.
+- Annual billing saves 20%. Currencies supported at checkout: NGN, USD, GHS, KES, ZAR (GBP and EUR are indicative, settled in USD).
+
+## Public pages
+
+- [Home](https://tessera.aiazimara.com/): Product thesis, consent protocol preview, capabilities, audiences, pricing snapshot and FAQ.
+- [Product](https://tessera.aiazimara.com/product): Platform modules from intentions and matching to Relationship Orbit, agents and governance.
+- [How It Works](https://tessera.aiazimara.com/how-it-works): The 18-state mutual consent lifecycle.
+- [Pricing](https://tessera.aiazimara.com/pricing): Full plan comparison, seats, usage allowances and retention.
+- [Trust](https://tessera.aiazimara.com/trust): Privacy commitments and consent guarantees.
+- [Security](https://tessera.aiazimara.com/security): Security architecture and controls.
+- [Integrations](https://tessera.aiazimara.com/integrations): Optional metadata-first adapters.
+- [For Investors](https://tessera.aiazimara.com/for-investors) · [For Founders](https://tessera.aiazimara.com/for-founders) · [For Enterprise](https://tessera.aiazimara.com/for-enterprise) · [For Communities](https://tessera.aiazimara.com/for-communities) · [For Talent](https://tessera.aiazimara.com/for-talent)
+- [Contact](https://tessera.aiazimara.com/contact) · [Request a Demo](https://tessera.aiazimara.com/request-demo) · [Status](https://tessera.aiazimara.com/status) · [Changelog](https://tessera.aiazimara.com/changelog)
+
+## Frequently asked questions
+
+### What is Tessera?
+Tessera is an agentic relationship intelligence platform by AI Azimara that helps high-trust professionals discover aligned counterparts privately and connect through mutually approved introductions.
+
+### How does Tessera keep identities private?
+Every introduction follows an 18-state, version-locked consent protocol. Counterparty identities stay sealed on the server until every required participant — and any connector — approves the exact proposal version. Direct contact details require a separate post-reveal opt-in.
+
+### Does Tessera need access to my email inbox?
+No. Tessera works without connecting an inbox. Optional integrations are metadata-first and require customer-supplied credentials.
+
+### Does Tessera sell introduction priority?
+Never. Tessera does not sell ranking boosts, paid priority or contact lists.
+
+### How do I contact Tessera?
+Email founder@aiazimara.com or use the contact / demo request form. Every inquiry is sent to founder@aiazimara.com.
+
+## Crawl guidance
+
+Public editorial pages are open to search and AI answer engines. Authenticated workspace routes (`/app/*`, `/org/*`, `/platform/*`), authentication routes (`/auth/*`) and API routes (`/api/*`) are private and disallowed. See https://tessera.aiazimara.com/robots.txt and https://tessera.aiazimara.com/sitemap.xml.

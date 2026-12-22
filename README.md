@@ -8,8 +8,8 @@ Tessera is a full-stack, mutual-consent relationship intelligence platform: stru
 
 - **Frontend:** React 19, Vite, React Router 7, Tailwind CSS v4, Recharts, lucide-react
 - **Backend:** Express (TypeScript, run with `tsx`), Zod validation, Drizzle ORM on PostgreSQL
-- **Auth:** WorkOS User Management (email/password + Google OAuth) as primary; Firebase Auth ID tokens as fallback; signed session JWTs; TOTP MFA and WebAuthn passkey APIs; isolated sandbox persona tokens
-- **Integrations:** Gemini (server-side AI orchestration), Resend (transactional email), Paystack (billing), SCIM 2.0, outbound webhooks, A2A/MCP
+- **Auth:** First-party email/password authentication with salted scrypt password hashing, signed HS256 session JWTs, role-based access control (`member`, `relationship_manager`, `org_admin`, `platform_admin`), role-aware dashboard routing, password recovery and isolated synthetic sandbox persona tokens. No external identity provider is required.
+- **Integrations:** Gemini (server-side AI orchestration), Resend (branded transactional email — every inquiry, demo, compliance, support, billing and account event routes to `founder@aiazimara.com` and a matching user confirmation), Paystack (billing), SCIM 2.0, outbound webhooks, A2A/MCP
 - **Data protection:** Per-request PostgreSQL tenant client + row-level security (RLS) policies, encrypted secrets at rest, hash-chained audit ledger
 
 ## Quick start
@@ -68,8 +68,7 @@ See [`.env.example`](./.env.example) for the full annotated list. Minimum for a 
 
 - `SQL_HOST`, `SQL_PORT`, `SQL_USER`, `SQL_PASSWORD`, `SQL_DB_NAME`, `SQL_SSL`
 - `SESSION_SECRET` (32+ random characters) — required for SSO/passkey session JWTs
-- `WORKOS_API_KEY` + `WORKOS_CLIENT_ID` — primary email/password and Google sign-in; absent → email sign-in returns 503 and the client falls back to Firebase where configured
-- `FIREBASE_PROJECT_ID`, `FIREBASE_CLIENT_EMAIL`, `FIREBASE_PRIVATE_KEY` — Firebase ID token fallback
+- `SESSION_SECRET` (32+ random characters) — signs session and password-reset tokens (required)
 - `GEMINI_API_KEY`, `RESEND_API_KEY`, `PAYSTACK_*` — optional feature modules
 
 ## Project layout
@@ -82,8 +81,8 @@ src/
   domain/                    Pure domain logic + tests (consent state machine, policy, matching, entitlements, retry)
   server/
     middleware/              Auth (sandbox/SSO/Firebase/API keys), rate limiting, metrics, tenant status
-    routes/                  Versioned API routers (core, discovery, introductions, agents, admin, billing, enterprise, workspace, extensions, collaboration, MFA, passkeys, WorkOS SSO)
-    services/                AI, audit ledger, email, entitlements, Paystack, WorkOS, A2A gateway, MCP, retry consumer, encryption
+    routes/                  Versioned API routers (core, discovery, introductions, agents, admin, billing, enterprise, workspace, extensions, collaboration, MFA, passkeys)
+    services/                AI, audit ledger, email, entitlements, Paystack, localAuth, sessionJwt, A2A gateway, MCP, retry consumer, encryption
   pages/                     Public site, auth/onboarding, workbench (/app), enterprise admin (/org), platform ops (/platform)
   components/                Layout shells, command palette, UI kit, signature visualizations
 ```
@@ -92,9 +91,10 @@ src/
 
 - **Consent protocol:** Introduction proposals move through explicit states; approvals are version-locked, amendments bump the version and invalidate prior approvals, declined/withdrawn proposals never reveal identities, and a connector gate can require intermediary approval.
 - **Tenant isolation:** Every `/api` request checks out a dedicated PostgreSQL client scoped to `app.tenant_id`; API responses are `no-store`; suspended or pending-deletion tenants keep read/export access but write endpoints return `423 TENANT_LOCKED`.
-- **Auth sessions:** WorkOS email/password and SSO issue a signed HS256 session JWT stored in `sessionStorage` for the browser tab; refreshing restores the session via `/api/v1/me`. Admin access requires a verified email.
+- **Auth sessions:** First-party email/password sign-in (`/api/public/auth/sign-in`) issues a signed HS256 session JWT stored in `sessionStorage` and attached as a Bearer token. Passwords are salted and scrypt-hashed; reset tokens are HMAC-signed and expire after one hour. Sign-up creates a private workspace and routes by role: `member` → `/app/home`, `org_admin` → `/org/overview`, `platform_admin` → `/platform/tenants`. Server-side RBAC gates remain enforced on every request.
 - **Sandbox:** `POST /api/sandbox/session` seeds an isolated synthetic workspace pinned to the demo tenant; persona switching is limited to sandbox sessions and the in-memory token clears on refresh/sign-out.
-- **Billing:** Paystack initialization, verification, webhook settlement (HMAC-SHA512 over raw bytes, idempotent activation), invoices, receipts, and plan/seat feature gates. Sandbox checkout completion is restricted to sandbox sessions.
+- **Billing:** Paystack initialization, verification, webhook settlement (HMAC-SHA512 over raw bytes, idempotent activation), invoices, receipts, and plan/seat feature gates. Sandbox checkout completion is restricted to sandbox sessions. Usage allowances (active agents, discovery runs, mutual introductions, A2A requests and AI tasks) are defined per plan, enforced server-side with atomic metering, and re-synchronised whenever a subscription activates or changes plan.
+- **Email & SEO:** Branded Tessera email templates (aubergine, champagne and ivory, responsive + dark-mode aware) cover user confirmations and founder notifications fire-and-forget. Public pages receive server-rendered per-route titles, descriptions, canonical URLs, Open Graph/Twitter tags and JSON-LD (Organization, WebSite, SoftwareApplication, FAQPage, Product offers), plus `/sitemap.xml`, `/robots.txt` and `/llms.txt` for search and answer engines.
 - **Directory & integrations:** SCIM 2.0 with hashed bearer tokens or signed JWT bearer auth; API keys are read-only and stored hashed; outbound webhooks and remote-agent OAuth secrets are encrypted at rest when `WEBHOOK_SECRET_ENCRYPTION_KEY` is set.
 
 ## Testing & verification
@@ -119,7 +119,7 @@ Then call `/api/v1/me`, `/api/v1/home`, `/api/v1/org/overview` with `Authorizati
 
 - **Render:** `render.yaml` defines a Node web service with health check `/api/health` and generated `SESSION_SECRET`/`JWT_SECRET`/`HMAC_SECRET`. Set the `sync: false` secrets in the Render dashboard.
 - **Self-hosted:** GitHub Actions (`.github/workflows/ci.yml`) runs lint, tests, and build; `deploy.yml` restarts the `tessera` systemd service on a self-hosted runner. Run production behind TLS with `NODE_ENV=production` and `SQL_SSL=require` (or `verify-full` with `SQL_SSL_CA`).
-- **Webhooks:** register `https://<host>/api/webhooks/paystack` (HMAC-SHA512) and `https://<host>/api/webhooks/workos` (WorkOS-Signature).
+- **Webhooks:** register `https://<host>/api/webhooks/paystack` (HMAC-SHA512).
 
 ## Security notes
 

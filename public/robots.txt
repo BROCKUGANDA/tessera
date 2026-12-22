@@ -4,5 +4,66 @@ Disallow: /app/
 Disallow: /org/
 Disallow: /platform/
 Disallow: /api/
+Disallow: /auth/
+Disallow: /checkout
+
+# AI answer engines and search crawlers are welcome on public editorial pages.
+User-agent: GPTBot
+Allow: /
+Disallow: /app/
+Disallow: /org/
+Disallow: /platform/
+Disallow: /api/
+Disallow: /auth/
+
+User-agent: OAI-SearchBot
+Allow: /
+Disallow: /app/
+Disallow: /org/
+Disallow: /platform/
+Disallow: /api/
+Disallow: /auth/
+
+User-agent: ChatGPT-User
+Allow: /
+Disallow: /app/
+Disallow: /org/
+Disallow: /platform/
+Disallow: /api/
+Disallow: /auth/
+
+User-agent: ClaudeBot
+Allow: /
+Disallow: /app/
+Disallow: /org/
+Disallow: /platform/
+Disallow: /api/
+Disallow: /auth/
+
+User-agent: Claude-SearchBot
+Allow: /
+Disallow: /app/
+Disallow: /org/
+Disallow: /platform/
+Disallow: /api/
+Disallow: /auth/
+
+User-agent: PerplexityBot
+Allow: /
+Disallow: /app/
+Disallow: /org/
+Disallow: /platform/
+Disallow: /api/
+Disallow: /auth/
+
+User-agent: Google-Extended
+Allow: /
+
+User-agent: Applebot-Extended
+Allow: /
+
+User-agent: CCBot
+Allow: /
 
 Sitemap: https://tessera.aiazimara.com/sitemap.xml
+Host: https://tessera.aiazimara.com

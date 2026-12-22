@@ -105,16 +105,69 @@ export function seatLimitMessage(limit: number, used: number): string {
 // ---------------------------------------------------------------------------
 // Usage bars (usage_records.metric_key rows on the pricing-adjacent metering).
 // ---------------------------------------------------------------------------
-export const USAGE_METRIC_LABELS: Record<string, { label: string; unit: string }> = {
-  active_agents: { label: 'Active agents', unit: 'agents' },
-  discovery_runs: { label: 'Discovery runs', unit: 'runs' },
-  mutual_intros: { label: 'Mutual introductions', unit: 'intros' },
-  a2a_requests: { label: 'A2A requests', unit: 'requests' },
-  ai_tasks: { label: 'AI tasks', unit: 'tasks' },
+export const USAGE_METRIC_KEYS = ['active_agents', 'discovery_runs', 'mutual_intros', 'a2a_requests', 'ai_tasks'] as const;
+export type UsageMetricKey = (typeof USAGE_METRIC_KEYS)[number];
+
+export const USAGE_METRIC_LABELS: Record<string, { label: string; unit: string; description: string }> = {
+  active_agents: { label: 'Active agents', unit: 'agents', description: 'Agents currently switched on in this workspace' },
+  discovery_runs: { label: 'Discovery runs', unit: 'runs / month', description: 'Private matching runs across active intentions' },
+  mutual_intros: { label: 'Mutual introductions', unit: 'intros / month', description: 'Proposals that reach coordinated mutual reveal' },
+  a2a_requests: { label: 'A2A requests', unit: 'requests / month', description: 'Allowlisted agent-to-agent overlap queries' },
+  ai_tasks: { label: 'AI tasks', unit: 'tasks / month', description: 'Structured AI drafts, summaries and briefs' },
 };
 
-export function usageMetricLabel(metricKey: string): { label: string; unit: string } {
-  return USAGE_METRIC_LABELS[metricKey] ?? { label: metricKey.replace(/_/g, ' '), unit: 'units' };
+/**
+ * Plan-level usage allowances. These are enforced server-side by
+ * usageGate()/usageLimitForPlan() and mirrored in the public pricing table,
+ * the org overview entitlement meters, and the billing tab. Infinity means
+ * unlimited for that metric.
+ */
+export const PLAN_USAGE_LIMITS: Record<PlanKey, Record<UsageMetricKey, number>> = {
+  professional: {
+    active_agents: 1,
+    discovery_runs: 50,
+    mutual_intros: 10,
+    a2a_requests: 0,
+    ai_tasks: 100,
+  },
+  team: {
+    active_agents: 5,
+    discovery_runs: 250,
+    mutual_intros: 50,
+    a2a_requests: 250,
+    ai_tasks: 500,
+  },
+  network: {
+    active_agents: 25,
+    discovery_runs: 1000,
+    mutual_intros: 200,
+    a2a_requests: 1000,
+    ai_tasks: 2000,
+  },
+  enterprise: {
+    active_agents: 50,
+    discovery_runs: 5000,
+    mutual_intros: 1000,
+    a2a_requests: 5000,
+    ai_tasks: 10000,
+  },
+};
+
+export function usageLimitForPlan(planKey: PlanKey | string | null | undefined, metricKey: string): number {
+  const plan = (planKey && planKey in PLAN_USAGE_LIMITS ? planKey : 'professional') as PlanKey;
+  const limits = PLAN_USAGE_LIMITS[plan];
+  if (metricKey in limits) return limits[metricKey as UsageMetricKey];
+  return 0;
+}
+
+export function formatUsageLimit(limit: number): string {
+  if (!Number.isFinite(limit)) return 'Unlimited';
+  if (limit <= 0) return 'Not included';
+  return limit.toLocaleString('en-US');
+}
+
+export function usageMetricLabel(metricKey: string): { label: string; unit: string; description: string } {
+  return USAGE_METRIC_LABELS[metricKey] ?? { label: metricKey.replace(/_/g, ' '), unit: 'units', description: '' };
 }
 
 export function usageBarPercent(quantity: number, limitValue: number): number {
@@ -123,5 +176,6 @@ export function usageBarPercent(quantity: number, limitValue: number): number {
 }
 
 export function usageOverLimit(quantity: number, limitValue: number): boolean {
-  return limitValue > 0 && quantity >= limitValue;
+  if (!Number.isFinite(limitValue)) return false;
+  return limitValue <= 0 ? quantity > 0 || limitValue === 0 : quantity >= limitValue;
 }

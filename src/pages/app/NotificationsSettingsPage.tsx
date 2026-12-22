@@ -418,7 +418,7 @@ export function SettingsPage() {
                 <>
                   <Button size="sm" variant="secondary" onClick={handleSendReset}>
                     <KeyRound className="h-3.5 w-3.5" />
-                    <span>Open Auth0 password recovery</span>
+                    <span>Change password</span>
                   </Button>
                   {me?.user?.emailVerified ? (
                     <StatusLine tone="ok" label="Email verified" />

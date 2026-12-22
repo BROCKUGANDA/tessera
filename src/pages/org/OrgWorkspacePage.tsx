@@ -399,18 +399,24 @@ export function OrgWorkspacePage() {
               </div>
               {(data.usage ?? []).map((u) => {
                 const limit = typeof u.limitValue === 'number' ? u.limitValue : 0;
+                const unlimited = !Number.isFinite(limit);
+                const notIncluded = !unlimited && limit <= 0;
+                const pct = unlimited || notIncluded ? 0 : Math.max(0, Math.min(100, Math.round((u.quantity / limit) * 100)));
+                const atLimit = !unlimited && (notIncluded ? u.quantity > 0 : u.quantity >= limit);
                 return (
                   <div key={u.id} className="space-y-1.5">
                     <div className="flex items-center justify-between gap-2 text-ink-secondary">
                       <span>{u.label}</span>
-                      <span className={limit > 0 && u.quantity >= limit ? 'text-warm' : ''}>
-                        {u.quantity} / {limit > 0 ? limit : 'unmetered'} {u.unit} · {u.periodLabel || 'current period'}
+                      <span className={atLimit ? 'font-medium text-tone-danger' : ''}>
+                        {u.quantity} / {notIncluded ? 'Not included' : unlimited ? 'Unlimited' : limit} {u.unit} · {u.periodLabel || 'current period'}
                       </span>
                     </div>
-                    {limit > 0 ? (
-                      <Progress value={u.quantity} max={limit} />
+                    {notIncluded ? (
+                      <p className="text-[11px] text-ink-muted">Upgrade your plan to unlock this allowance.</p>
+                    ) : unlimited ? (
+                      <div className="h-1.5 w-full overflow-hidden rounded-[2px] bg-tone-ok/25" />
                     ) : (
-                      <div className="h-1.5 w-full overflow-hidden rounded-[2px] bg-line" />
+                      <Progress value={pct} max={100} />
                     )}
                   </div>
                 );

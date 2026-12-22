@@ -14,7 +14,7 @@
 import 'dotenv/config';
 import crypto from 'node:crypto';
 import pg from 'pg';
-import { mintSessionJwt } from '../src/server/services/workos.ts';
+import { mintSessionJwt } from '../src/server/services/sessionJwt.ts';
 import { runLifecycleJobs } from '../src/server/services/lifecycle.ts';
 import { pool } from '../src/db/index.ts';
 

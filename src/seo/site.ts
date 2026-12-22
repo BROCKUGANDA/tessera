@@ -1,0 +1,444 @@
+import { BILLING_PLANS } from '../domain/billingAndTools.ts';
+
+export const SITE_ORIGIN = 'https://tessera.aiazimara.com';
+export const SITE_NAME = 'Tessera by AI Azimara';
+export const FOUNDER_EMAIL = 'founder@aiazimara.com';
+export const OG_IMAGE = `${SITE_ORIGIN}/og-image.png`;
+
+export interface RouteSeoEntry {
+  title: string;
+  description: string;
+  keywords: string;
+  priority: number;
+  changefreq: 'weekly' | 'monthly' | 'yearly';
+  noindex?: boolean;
+}
+
+export const PUBLIC_ROUTES: Record<string, RouteSeoEntry> = {
+  '/': {
+    title: 'Tessera — Agentic Relationship Intelligence by AI Azimara',
+    description:
+      'Tessera is mutual-consent relationship intelligence for investors, founders, enterprises and private communities. Discover privately, evaluate with explainable matching, request permission and connect only when everyone agrees.',
+    keywords:
+      'agentic relationship intelligence, mutual consent introductions, private professional network, explainable matching, relationship intelligence platform, AI Azimara, Tessera',
+    priority: 1,
+    changefreq: 'weekly',
+  },
+  '/product': {
+    title: 'Product Overview — Private Discovery & Mutual Introductions | Tessera',
+    description:
+      'Explore Tessera’s platform: standing intentions, explainable seven-signal matching, the 18-state consent protocol, Relationship Orbit, supervised agents and enterprise governance.',
+    keywords:
+      'relationship intelligence product, consent protocol, explainable matching, supervised agents, relationship orbit, private network software',
+    priority: 0.9,
+    changefreq: 'monthly',
+  },
+  '/how-it-works': {
+    title: 'How It Works — The 18-State Mutual Consent Protocol | Tessera',
+    description:
+      'See how Tessera keeps identities sealed until every required participant approves the exact proposal version, with connector gates, version locks and separate contact-sharing consent.',
+    keywords:
+      'mutual consent protocol, blind introduction workflow, consent state machine, connector gated introduction, private introductions',
+    priority: 0.9,
+    changefreq: 'monthly',
+  },
+  '/for-investors': {
+    title: 'Relationship Intelligence for Investors & Funds | Tessera',
+    description:
+      'Surface high-conviction founders, co-investors and diligence advisors without exposing your pipeline. Mandate-driven discovery with partner privacy preserved.',
+    keywords:
+      'investor sourcing platform, private deal flow, venture fund relationship intelligence, co-investor introductions, founder discovery',
+    priority: 0.8,
+    changefreq: 'monthly',
+  },
+  '/for-founders': {
+    title: 'Relationship Intelligence for Founders & Executives | Tessera',
+    description:
+      'Meet aligned investors, design partners and senior operators through mutually approved introductions — without cold outbound or unsolicited exposure.',
+    keywords:
+      'founder investor introductions, executive networking, warm introductions, private fundraising network, founder relationships',
+    priority: 0.8,
+    changefreq: 'monthly',
+  },
+  '/for-enterprise': {
+    title: 'Enterprise Relationship Intelligence, SSO/SCIM & Governance | Tessera',
+    description:
+      'Coordinate partner alliances, executive recruiting and strategic accounts while keeping every colleague’s private contacts sealed by default. SSO, SCIM, audit ledger and retention controls.',
+    keywords:
+      'enterprise relationship intelligence, SSO SCIM, partner alliance software, executive recruiting network, enterprise governance, audit ledger',
+    priority: 0.8,
+    changefreq: 'monthly',
+  },
+  '/for-communities': {
+    title: 'Curated Member Introductions for Private Communities | Tessera',
+    description:
+      'Run member-to-member introductions for investor guilds, alumni networks and fellowships with connector-gated stewardship and consent records.',
+    keywords:
+      'private community matching, membership network software, curated introductions, alumni network matching, guild member matching',
+    priority: 0.8,
+    changefreq: 'monthly',
+  },
+  '/for-talent': {
+    title: 'Board Seats, Advisory Mandates & Research Collaborations | Tessera',
+    description:
+      'Signal availability selectively for board seats, advisory mandates and research collaborations — and stay in control of who can reach you.',
+    keywords:
+      'board seat opportunities, advisory mandates, executive talent network, research collaborations, private talent matching',
+    priority: 0.8,
+    changefreq: 'monthly',
+  },
+  '/trust': {
+    title: 'Trust, Privacy & Mutual Consent | Tessera',
+    description:
+      'Read Tessera’s privacy commitments: zero unconsented disclosure, tenant isolation, metadata-first integrations, no contact resale, no paid introduction priority and a verifiable audit ledger.',
+    keywords:
+      'trust center, privacy-first relationship intelligence, mutual consent privacy, data protection, no contact resale',
+    priority: 0.8,
+    changefreq: 'monthly',
+  },
+  '/security': {
+    title: 'Security Architecture & Controls | Tessera',
+    description:
+      'A factual overview of Tessera’s security controls: first-party email/password authentication with RBAC, tenant-scoped PostgreSQL access, hash-chained audit logs, A2A replay protection and prompt-injection hygiene.',
+    keywords:
+      'relationship intelligence security, tenant isolation, audit hash chain, A2A security, prompt injection protection, secure introductions',
+    priority: 0.8,
+    changefreq: 'monthly',
+  },
+  '/integrations': {
+    title: 'Integrations — Optional, Metadata-First by Design | Tessera',
+    description:
+      'Tessera works without connecting an inbox. Optional customer-credentialed adapters cover Google Workspace, Microsoft 365, Salesforce, HubSpot, Slack, SAML/OIDC SSO and SCIM.',
+    keywords:
+      'relationship intelligence integrations, Google Workspace metadata, Microsoft 365, Salesforce, HubSpot, Slack, SAML, SCIM',
+    priority: 0.7,
+    changefreq: 'monthly',
+  },
+  '/pricing': {
+    title: 'Pricing & Editions — Professional, Team, Network, Enterprise | Tessera',
+    description:
+      'Transparent Tessera pricing: Professional $95/mo, Team $490/mo, Network $1,400/mo and Enterprise $4,200/mo. Compare seats, active intentions, retention, SSO/SCIM and usage allowances. Never paid introduction priority.',
+    keywords:
+      'Tessera pricing, relationship intelligence pricing, private network software pricing, consent platform plans, enterprise SSO plans',
+    priority: 0.9,
+    changefreq: 'weekly',
+  },
+  '/about': {
+    title: 'About Tessera & AI Azimara',
+    description:
+      'Tessera is an independent venture by AI Azimara building mutual-consent relationship intelligence for high-trust professional networks.',
+    keywords: 'AI Azimara, Tessera, relationship intelligence company, mutual consent technology',
+    priority: 0.6,
+    changefreq: 'yearly',
+  },
+  '/contact': {
+    title: 'Contact Tessera — Speak with the Founder | AI Azimara',
+    description:
+      'Questions about architecture, partnerships, security reviews or licensing? Contact Tessera founder at founder@aiazimara.com or send a concise note through the contact form.',
+    keywords: 'contact Tessera, AI Azimara contact, founder email, relationship intelligence inquiry',
+    priority: 0.6,
+    changefreq: 'monthly',
+  },
+  '/request-demo': {
+    title: 'Request a Private Tessera Walkthrough | AI Azimara',
+    description:
+      'Request a tailored Tessera briefing for your organization. Share governance requirements and network scope; every request reaches founder@aiazimara.com.',
+    keywords: 'Tessera demo, request walkthrough, enterprise relationship intelligence demo, private briefing',
+    priority: 0.8,
+    changefreq: 'monthly',
+  },
+  '/status': {
+    title: 'System Status & Availability | Tessera',
+    description: 'Live availability probe for Tessera core services, PostgreSQL, AI orchestration and billing gateway.',
+    keywords: 'Tessera status, platform availability, system status',
+    priority: 0.4,
+    changefreq: 'weekly',
+  },
+  '/changelog': {
+    title: 'Changelog & Release Notes | Tessera',
+    description: 'Architectural milestones, governance controls and workflow expansions shipped in Tessera.',
+    keywords: 'Tessera changelog, release notes, product updates',
+    priority: 0.5,
+    changefreq: 'weekly',
+  },
+  '/privacy': {
+    title: 'Privacy Notice | Tessera by AI Azimara',
+    description: 'How Tessera collects, uses, protects and retains personal data, and how to exercise your privacy rights.',
+    keywords: 'Tessera privacy notice, data protection, privacy rights, AI Azimara privacy',
+    priority: 0.3,
+    changefreq: 'yearly',
+  },
+  '/terms': {
+    title: 'Terms of Service | Tessera by AI Azimara',
+    description: 'Terms governing access to Tessera’s relationship intelligence platform and subscription services.',
+    keywords: 'Tessera terms of service, platform terms, AI Azimara terms',
+    priority: 0.3,
+    changefreq: 'yearly',
+  },
+};
+
+const AUTH_TITLES: Record<string, string> = {
+  '/auth/sign-in': 'Sign In — Tessera',
+  '/auth/sign-up': 'Create Account — Tessera',
+  '/auth/verify': 'Verify Email — Tessera',
+  '/auth/recover': 'Recover Password — Tessera',
+  '/auth/reset': 'Reset Password — Tessera',
+  '/auth/invitation': 'Workspace Invitation — Tessera',
+  '/auth/complete-profile': 'Complete Profile — Tessera',
+  '/auth/sso-complete': 'Completing Sign-In — Tessera',
+  '/auth/mfa': 'Two-Factor Verification — Tessera',
+};
+
+export interface SeoDocument {
+  title: string;
+  description: string;
+  keywords: string;
+  robots: string;
+  canonical: string | null;
+  ogImage: string;
+  ogType: string;
+  jsonLd: unknown[];
+}
+
+function normalizePath(pathname: string): string {
+  if (!pathname || pathname === '/') return '/';
+  const trimmed = pathname.split('?')[0].split('#')[0];
+  if (trimmed.length > 1 && trimmed.endsWith('/')) return trimmed.slice(0, -1);
+  return trimmed;
+}
+
+function faqJsonLd() {
+  return {
+    '@context': 'https://schema.org',
+    '@type': 'FAQPage',
+    mainEntity: [
+      {
+        '@type': 'Question',
+        name: 'What is Tessera?',
+        acceptedAnswer: {
+          '@type': 'Answer',
+          text: 'Tessera is an agentic relationship intelligence platform by AI Azimara. It helps investors, founders, enterprises and private communities discover aligned people privately, evaluate fit with explainable matching, request permission and connect only after mutual consent.',
+        },
+      },
+      {
+        '@type': 'Question',
+        name: 'How does Tessera protect privacy before an introduction?',
+        acceptedAnswer: {
+          '@type': 'Answer',
+          text: 'Every introduction follows an 18-state, version-locked consent protocol. Counterparty identities stay sealed on the server until every required participant — and any connector — approves the exact proposal version. Direct contact details require a separate post-reveal opt-in.',
+        },
+      },
+      {
+        '@type': 'Question',
+        name: 'Does Tessera require access to my email inbox?',
+        acceptedAnswer: {
+          '@type': 'Answer',
+          text: 'No. Tessera works without connecting an inbox. Optional integrations are metadata-first and require customer-supplied OAuth or API credentials.',
+        },
+      },
+      {
+        '@type': 'Question',
+        name: 'How much does Tessera cost?',
+        acceptedAnswer: {
+          '@type': 'Answer',
+          text: 'Tessera offers Professional at $95 per month (1 seat), Team at $490 per month (15 seats), Network at $1,400 per month (50 seats) and Enterprise at $4,200 per month (250 seats). Annual billing saves 20%. Tessera never sells introduction priority or ranking boosts.',
+        },
+      },
+      {
+        '@type': 'Question',
+        name: 'How can I contact Tessera?',
+        acceptedAnswer: {
+          '@type': 'Answer',
+          text: 'Email the founder directly at founder@aiazimara.com or use the contact or demo request form on tessera.aiazimara.com. Every inquiry is delivered to founder@aiazimara.com.',
+        },
+      },
+    ],
+  };
+}
+
+function organizationJsonLd() {
+  return {
+    '@context': 'https://schema.org',
+    '@type': 'Organization',
+    '@id': `${SITE_ORIGIN}/#organization`,
+    name: 'AI Azimara',
+    url: 'https://aiazimara.com',
+    email: FOUNDER_EMAIL,
+    brand: { '@type': 'Brand', name: 'Tessera' },
+    contactPoint: [
+      {
+        '@type': 'ContactPoint',
+        contactType: 'founder',
+        email: FOUNDER_EMAIL,
+        availableLanguage: ['English'],
+      },
+    ],
+  };
+}
+
+function softwareJsonLd() {
+  return {
+    '@context': 'https://schema.org',
+    '@type': 'SoftwareApplication',
+    name: 'Tessera',
+    applicationCategory: 'BusinessApplication',
+    operatingSystem: 'Web',
+    url: SITE_ORIGIN,
+    description: PUBLIC_ROUTES['/'].description,
+    publisher: { '@id': `${SITE_ORIGIN}/#organization` },
+    offers: Object.values(BILLING_PLANS).map((plan) => ({
+      '@type': 'Offer',
+      name: `${plan.name} plan`,
+      price: plan.monthlyUsd,
+      priceCurrency: 'USD',
+      url: `${SITE_ORIGIN}/pricing`,
+      description: `${plan.tagline} Includes ${plan.includedSeats} seats, ${plan.activeIntentsLimit}, ${plan.retentionLabel}.`,
+    })),
+  };
+}
+
+function websiteJsonLd() {
+  return {
+    '@context': 'https://schema.org',
+    '@type': 'WebSite',
+    '@id': `${SITE_ORIGIN}/#website`,
+    name: SITE_NAME,
+    url: SITE_ORIGIN,
+    publisher: { '@id': `${SITE_ORIGIN}/#organization` },
+    inLanguage: 'en',
+  };
+}
+
+function breadcrumbJsonLd(pathname: string, title: string) {
+  return {
+    '@context': 'https://schema.org',
+    '@type': 'BreadcrumbList',
+    itemListElement: [
+      { '@type': 'ListItem', position: 1, name: 'Home', item: SITE_ORIGIN },
+      { '@type': 'ListItem', position: 2, name: title.replace(/ — .*$/, '').replace(/ \| .*$/, ''), item: `${SITE_ORIGIN}${pathname}` },
+    ],
+  };
+}
+
+function pricingJsonLd() {
+  return {
+    '@context': 'https://schema.org',
+    '@type': 'Product',
+    name: 'Tessera Relationship Intelligence Platform',
+    description: PUBLIC_ROUTES['/pricing'].description,
+    brand: { '@type': 'Brand', name: 'Tessera' },
+    offers: Object.values(BILLING_PLANS).map((plan) => ({
+      '@type': 'Offer',
+      name: `${plan.name} — ${plan.includedSeats} ${plan.includedSeats === 1 ? 'seat' : 'seats'}`,
+      price: plan.monthlyUsd,
+      priceCurrency: 'USD',
+      availability: 'https://schema.org/InStock',
+      url: `${SITE_ORIGIN}/pricing`,
+    })),
+  };
+}
+
+export function getSeoDocument(pathname: string): SeoDocument {
+  const path = normalizePath(pathname);
+  const entry = PUBLIC_ROUTES[path];
+  if (entry) {
+    const jsonLd: unknown[] = [organizationJsonLd(), websiteJsonLd()];
+    if (path === '/') jsonLd.push(softwareJsonLd(), faqJsonLd());
+    else if (path === '/pricing') jsonLd.push(pricingJsonLd());
+    else jsonLd.push(breadcrumbJsonLd(path, entry.title));
+    return {
+      title: entry.title,
+      description: entry.description,
+      keywords: entry.keywords,
+      robots: 'index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1',
+      canonical: `${SITE_ORIGIN}${path === '/' ? '/' : path}`,
+      ogImage: OG_IMAGE,
+      ogType: path === '/pricing' || path === '/product' ? 'product' : 'website',
+      jsonLd,
+    };
+  }
+
+  const authTitle = AUTH_TITLES[path];
+  const isPrivateArea = path.startsWith('/app') || path.startsWith('/org') || path.startsWith('/platform');
+  const isAuthArea = path.startsWith('/auth');
+  let title = 'Page Not Found — Tessera';
+  if (authTitle) title = authTitle;
+  else if (isPrivateArea) title = 'Workspace — Tessera';
+  else if (isAuthArea) title = 'Account Access — Tessera';
+
+  return {
+    title,
+    description: isPrivateArea
+      ? 'Private Tessera workspace.'
+      : 'Tessera mutual-consent relationship intelligence by AI Azimara.',
+    keywords: '',
+    robots: 'noindex, nofollow, noarchive',
+    canonical: null,
+    ogImage: OG_IMAGE,
+    ogType: 'website',
+    jsonLd: [],
+  };
+}
+
+function escapeAttr(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function escapeText(value: string): string {
+  return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+/** Server-side head tags for crawlers that do not execute JavaScript. */
+export function renderSeoHead(pathname: string): string {
+  const seo = getSeoDocument(pathname);
+  const tags: string[] = [
+    `<title>${escapeText(seo.title)}</title>`,
+    `<meta name="description" content="${escapeAttr(seo.description)}" />`,
+    seo.keywords ? `<meta name="keywords" content="${escapeAttr(seo.keywords)}" />` : '',
+    `<meta name="robots" content="${escapeAttr(seo.robots)}" />`,
+    `<meta name="author" content="AI Azimara" />`,
+    seo.canonical ? `<link rel="canonical" href="${escapeAttr(seo.canonical)}" />` : '',
+    `<meta property="og:site_name" content="${escapeAttr(SITE_NAME)}" />`,
+    `<meta property="og:type" content="${escapeAttr(seo.ogType)}" />`,
+    `<meta property="og:title" content="${escapeAttr(seo.title)}" />`,
+    `<meta property="og:description" content="${escapeAttr(seo.description)}" />`,
+    seo.canonical ? `<meta property="og:url" content="${escapeAttr(seo.canonical)}" />` : '',
+    `<meta property="og:image" content="${escapeAttr(seo.ogImage)}" />`,
+    `<meta property="og:image:width" content="1200" />`,
+    `<meta property="og:image:height" content="630" />`,
+    `<meta property="og:image:alt" content="Tessera by AI Azimara — Agentic Relationship Intelligence" />`,
+    `<meta property="og:locale" content="en_US" />`,
+    `<meta name="twitter:card" content="summary_large_image" />`,
+    `<meta name="twitter:title" content="${escapeAttr(seo.title)}" />`,
+    `<meta name="twitter:description" content="${escapeAttr(seo.description)}" />`,
+    `<meta name="twitter:image" content="${escapeAttr(seo.ogImage)}" />`,
+    `<meta name="twitter:image:alt" content="Tessera by AI Azimara — Agentic Relationship Intelligence" />`,
+  ].filter(Boolean);
+
+  for (const block of seo.jsonLd) {
+    const json = JSON.stringify(block).replace(/</g, '\\u003c');
+    tags.push(`<script type="application/ld+json">${json}</script>`);
+  }
+  return tags.join('\n    ');
+}
+
+export function injectSeoIntoHtml(html: string, pathname: string): string {
+  const head = renderSeoHead(pathname);
+  const marker = /<!--seo:start-->[\s\S]*?<!--seo:end-->/;
+  if (marker.test(html)) return html.replace(marker, `<!--seo:start-->\n    ${head}\n    <!--seo:end-->`);
+  return html.replace('</head>', `    ${head}\n  </head>`);
+}
+
+export function getSitemapXml(lastmod: string = new Date().toISOString().slice(0, 10)): string {
+  const urls = Object.entries(PUBLIC_ROUTES)
+    .map(([path, entry]) => {
+      const loc = `${SITE_ORIGIN}${path === '/' ? '/' : path}`;
+      return `  <url>\n    <loc>${escapeText(loc)}</loc>\n    <lastmod>${lastmod}</lastmod>\n    <changefreq>${entry.changefreq}</changefreq>\n    <priority>${entry.priority.toFixed(1)}</priority>\n  </url>`;
+    })
+    .join('\n');
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls}\n</urlset>\n`;
+}

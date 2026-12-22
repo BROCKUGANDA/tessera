@@ -13,6 +13,30 @@ import { PublicShell } from '../../components/layout/PublicShell';
 import { ASSETS, EditorialImage } from '../../lib/assets.tsx';
 import { Button, useToast } from '../../components/ui';
 import { useAuth } from '../../lib/auth';
+import { FOUNDER_EMAIL } from '../../seo/site';
+
+const HOME_FAQS = [
+  {
+    q: 'What is Tessera?',
+    a: 'Tessera is an agentic relationship intelligence platform by AI Azimara. It helps investors, founders, enterprises and private communities discover aligned people privately, evaluate fit with explainable matching, request permission and connect only after mutual consent.',
+  },
+  {
+    q: 'How does Tessera protect privacy before an introduction?',
+    a: 'Every introduction follows an 18-state, version-locked consent protocol. Counterparty identities stay sealed on the server until every required participant — and any connector — approves the exact proposal version. Direct contact details require a separate post-reveal opt-in.',
+  },
+  {
+    q: 'Does Tessera require access to my email inbox?',
+    a: 'No. Tessera works without connecting an inbox. Optional integrations are metadata-first and require customer-supplied OAuth or API credentials.',
+  },
+  {
+    q: 'How much does Tessera cost?',
+    a: 'Professional is $95/month (1 seat), Team $490/month (15 seats), Network $1,400/month (50 seats) and Enterprise $4,200/month (250 seats). Annual billing saves 20%. Every plan includes clear monthly usage allowances and Tessera never sells introduction priority.',
+  },
+  {
+    q: 'How do I contact the founder?',
+    a: `Email ${FOUNDER_EMAIL} directly or use the contact or demo request form. Every inquiry is delivered to ${FOUNDER_EMAIL} and confirmed by branded email.`,
+  },
+];
 
 const CAPABILITIES = [
   {
@@ -136,6 +160,7 @@ export function HomePage() {
                 size="lg"
                 loading={authenticating}
                 onClick={handleExploreDemo}
+                className="min-w-[200px]"
               >
                 <span>Explore Live Sandbox</span>
                 <ArrowRight className="h-4 w-4" />
@@ -147,7 +172,20 @@ export function HomePage() {
                 <span>Read the consent protocol</span>
                 <ArrowUpRight className="h-3.5 w-3.5" />
               </Link>
+              <Link
+                to="/pricing"
+                className="inline-flex items-center gap-1.5 text-sm font-medium text-salon-blush transition-colors hover:text-salon-gold"
+              >
+                <span>View plans & allowances</span>
+              </Link>
             </div>
+            <p className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-1 text-[11px] text-salon-blush/70">
+              <span>No credit card for sandbox</span>
+              <span aria-hidden="true">·</span>
+              <span>Isolated synthetic data</span>
+              <span aria-hidden="true">·</span>
+              <span>Founder-led: {FOUNDER_EMAIL}</span>
+            </p>
           </div>
 
           {/* Quiet horizontal discipline line */}
@@ -594,7 +632,7 @@ export function HomePage() {
             {PLANS.map((plan) => (
               <div
                 key={plan.name}
-                className="flex flex-col justify-between rounded-[6px] border border-[#DFD2C5] bg-white p-6"
+                className="card-lift flex flex-col justify-between rounded-[8px] border border-[#DFD2C5] bg-white p-6 hover:border-[#B9A18F]"
               >
                 <div className="space-y-3">
                   <h3 className="text-base font-semibold text-[#211B1D]">{plan.name}</h3>
@@ -616,13 +654,60 @@ export function HomePage() {
         </div>
       </section>
 
+      {/* ANSWERS — AEO / FAQ */}
+      <section className="force-light border-t border-[#DFD2C5] bg-[#F1E8DF] py-20 text-[#211B1D] lg:py-24">
+        <div className="mx-auto grid max-w-[1200px] gap-10 px-6 lg:grid-cols-12 lg:px-8">
+          <div className="space-y-3 lg:col-span-4">
+            <p className="text-xs font-semibold uppercase tracking-[0.16em] text-[#8E623B]">
+              Clear Answers
+            </p>
+            <h2 className="font-display text-3xl font-normal leading-tight sm:text-4xl">
+              What people ask before entering the room.
+            </h2>
+            <p className="text-sm leading-relaxed text-[#4E3D41]">
+              Prefer a direct conversation? Write to the founder at{' '}
+              <a href={`mailto:${FOUNDER_EMAIL}`} className="font-medium text-[#4B303B] underline decoration-[#8E623B]/50 underline-offset-2">
+                {FOUNDER_EMAIL}
+              </a>
+              .
+            </p>
+          </div>
+          <div className="divide-y divide-[#CFC0B1] border-y border-[#CFC0B1] lg:col-span-8">
+            {HOME_FAQS.map((item) => (
+              <details key={item.q} className="group py-5 open:pb-6">
+                <summary className="flex cursor-pointer list-none items-center justify-between gap-4 text-left text-base font-semibold text-[#211B1D] marker:content-none [&::-webkit-details-marker]:hidden">
+                  <span>{item.q}</span>
+                  <span
+                    aria-hidden="true"
+                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-[#CFC0B1] bg-white text-lg font-normal leading-none text-[#8E623B] transition-transform group-open:rotate-45"
+                  >
+                    +
+                  </span>
+                </summary>
+                <p className="mt-3 max-w-2xl text-sm leading-relaxed text-[#4E3D41]">{item.a}</p>
+              </details>
+            ))}
+          </div>
+        </div>
+      </section>
+
       {/* CLOSING INVITATION */}
       <section className="salon-grain border-t border-salon-ivory/10 py-20 text-salon-ivory lg:py-24">
         <div className="mx-auto flex max-w-[1200px] flex-col items-start justify-between gap-8 px-6 lg:flex-row lg:items-end lg:px-8">
           <div className="max-w-xl space-y-3">
+            <p className="text-xs font-semibold uppercase tracking-[0.16em] text-salon-gold">
+              Begin Privately
+            </p>
             <h2 className="font-display text-3xl font-normal leading-tight sm:text-5xl">
               Build relationships that compound—without trading away privacy.
             </h2>
+            <p className="text-sm leading-relaxed text-salon-blush">
+              Explore the live sandbox, compare plans, or write directly to the founder at{' '}
+              <a href={`mailto:${FOUNDER_EMAIL}`} className="text-salon-gold underline underline-offset-4">
+                {FOUNDER_EMAIL}
+              </a>
+              .
+            </p>
           </div>
           <div className="flex flex-wrap items-center gap-3">
             <Link to="/auth/sign-in">

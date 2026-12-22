@@ -18,6 +18,7 @@ import {
 import { apiDownload, apiJson } from '../../lib/firebase';
 import { copyText, formatDate, formatDateTime, formatUsd } from '../../lib/format';
 import { CURRENCIES, formatCurrencyMinor, type CurrencyCode } from '../../domain/billingAndTools';
+import { formatUsageLimit, usageBarPercent } from '../../domain/entitlements';
 import {
   Alert,
   Button,
@@ -25,6 +26,7 @@ import {
   Field,
   Input,
   MetaLine,
+  Progress,
   SegmentedControl,
   Select,
   Skeleton,
@@ -1201,6 +1203,17 @@ interface BillingData {
     lastCardBrand: string | null;
     lastCardLast4: string | null;
   } | null;
+  usage?: Array<{
+    id: string;
+    metricKey: string;
+    label: string;
+    unit: string;
+    description?: string;
+    quantity: number;
+    limitValue: number;
+    periodLabel: string;
+    overLimit?: boolean;
+  }>;
   transactions: Array<{
     id: string;
     reference: string;
@@ -1404,6 +1417,49 @@ export function BillingEnterpriseTab({ onReload }: { onReload: () => Promise<voi
           </div>
         )}
       </Surface>
+
+      {(data.usage?.length ?? 0) > 0 && (
+        <Surface className="space-y-4">
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-semibold text-ink">Plan usage & allowances</h3>
+              <p className="text-xs text-ink-muted">Meters reset each calendar month and follow your current {sub?.planName || 'workspace'} plan.</p>
+            </div>
+            <span className="font-mono text-[11px] text-ink-muted">Period {data.usage![0].periodLabel}</span>
+          </div>
+          <div className="grid gap-4 sm:grid-cols-2">
+            {data.usage!.map((u) => {
+              const unlimited = !Number.isFinite(u.limitValue);
+              const notIncluded = Number.isFinite(u.limitValue) && u.limitValue <= 0;
+              const pct = usageBarPercent(u.quantity, u.limitValue);
+              const over = u.overLimit ?? (Number.isFinite(u.limitValue) && (notIncluded ? u.quantity > 0 : u.quantity >= u.limitValue));
+              return (
+                <div key={u.metricKey} className="space-y-2 border-t border-line pt-3">
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span className="text-xs font-medium text-ink">{u.label}</span>
+                    <span className={`font-mono text-[11px] tabular-nums ${over ? 'font-semibold text-tone-danger' : 'text-ink-muted'}`}>
+                      {u.quantity.toLocaleString()} / {notIncluded ? 'Not included' : formatUsageLimit(u.limitValue)}
+                    </span>
+                  </div>
+                  {unlimited ? (
+                    <p className="text-[11px] text-ink-muted">Unlimited on {sub?.planName || 'your'} plan</p>
+                  ) : notIncluded ? (
+                    <p className="text-[11px] text-tone-danger">Upgrade to unlock this allowance.</p>
+                  ) : (
+                    <>
+                      <Progress value={pct} max={100} />
+                      <div className="flex items-center justify-between text-[10px] text-ink-muted">
+                        <span>{u.unit}</span>
+                        <span>{pct}% used</span>
+                      </div>
+                    </>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </Surface>
+      )}
 
       <Surface padding="none" className="overflow-x-auto">
         <div className="border-b border-line px-5 py-3.5">

@@ -9,7 +9,7 @@ import { requireAuth } from '../middleware/auth.ts';
 import { applyTenant } from '../../db/tenant.ts';
 import { rateLimit } from '../middleware/rateLimit.ts';
 import { appendAuditEvent } from '../services/audit.ts';
-import { mintSessionJwt } from '../services/workos.ts';
+import { mintSessionJwt } from '../services/sessionJwt.ts';
 import {
   generateRegistrationOptions,
   verifyRegistrationResponse,

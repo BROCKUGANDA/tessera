@@ -8,8 +8,8 @@ import type { AuthedRequest } from '../middleware/auth.ts';
 import { clampAutonomyLevel, evaluatePolicy } from '../../domain/policyEngine.ts';
 import { validateExternalUrl } from '../../domain/securityGuards.ts';
 import { appendAuditEvent } from '../services/audit.ts';
-import { sendAccountDeletionScheduledEmail } from '../services/email.ts';
-import { featureGate, usageGate } from '../services/entitlements.ts';
+import { fireAndForget, sendAccountDeletionScheduledEmail, sendOpsNotificationEmail, supportOpsEmail } from '../services/email.ts';
+import { featureGate, incrementUsage, syncActiveAgentsUsage, usageGate } from '../services/entitlements.ts';
 import { deletionGraceDays, scheduledDeletionAt } from '../services/lifecycle.ts';
 import { encryptOauthClientSecret } from '../services/a2aOauth.ts';
 import { dispatchA2ADiscovery } from '../services/a2aGateway.ts';
@@ -71,7 +71,20 @@ export function createAgentsRouter(): Router {
         res.status(400).json({ error: 'Autonomy level must be strictly 0 through 3.' });
         return;
       }
-      if (parsed.data.status === 'active' && !(await usageGate(res, actor.organizationId, 'active_agents'))) return;
+      const [existingAgent] = await db
+        .select({ id: s.agents.id, status: s.agents.status, name: s.agents.name })
+        .from(s.agents)
+        .where(and(eq(s.agents.id, id), eq(s.agents.organizationId, actor.organizationId)))
+        .limit(1);
+      if (!existingAgent) {
+        res.status(404).json({ error: 'Agent not found.' });
+        return;
+      }
+      if (parsed.data.status === 'active' && existingAgent.status !== 'active') {
+        // Count live active agents first so the meter and gate reflect the real state.
+        await syncActiveAgentsUsage(actor.organizationId);
+        if (!(await usageGate(res, actor.organizationId, 'active_agents'))) return;
+      }
       const [updated] = await db
         .update(s.agents)
         .set({
@@ -88,6 +101,11 @@ export function createAgentsRouter(): Router {
       if (!updated) {
         res.status(404).json({ error: 'Agent not found.' });
         return;
+      }
+      if (parsed.data.status) {
+        await syncActiveAgentsUsage(actor.organizationId).catch((e) =>
+          console.error('Active agent usage sync failed:', e instanceof Error ? e.message : e),
+        );
       }
       await appendAuditEvent({
         organizationId: actor.organizationId,
@@ -301,6 +319,7 @@ export function createAgentsRouter(): Router {
   router.post('/a2a/discover', async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
+      if (!(await featureGate(res, actor.organizationId, 'a2aGatewayAllowlist'))) return;
       if (!(await usageGate(res, actor.organizationId, 'a2a_requests'))) return;
       const schema = z.object({
         remoteAgentId: z.string().min(2),
@@ -346,6 +365,11 @@ export function createAgentsRouter(): Router {
         correlationId: req.correlationId,
         isDemo: actor.isSandbox,
       });
+      if (result.status >= 200 && result.status < 300) {
+        await incrementUsage(actor.organizationId, 'a2a_requests', 1).catch((e) =>
+          console.error('A2A usage increment failed:', e instanceof Error ? e.message : e),
+        );
+      }
       res.status(result.status).json(result);
     } catch {
       res.status(500).json({ error: 'A2A discovery failed.' });
@@ -756,7 +780,24 @@ export function createAgentsRouter(): Router {
       await db.update(s.consentRecords).set({ revocationState: 'revoked' }).where(and(eq(s.consentRecords.userId, actor.userId), eq(s.consentRecords.revocationState, 'active')));
       await db.update(s.suppressionRules).set({ active: false }).where(and(eq(s.suppressionRules.organizationId, actor.organizationId), eq(s.suppressionRules.subjectKey, actor.userId)));
       await appendAuditEvent({ organizationId: actor.organizationId, actorUserId: actor.userId, actorLabel: actor.displayName, action: 'privacy.account_deletion_requested', resourceType: 'user', resourceId: actor.userId, outcome: 'allowed', summary: `Account deletion requested; writes disabled immediately, purge scheduled for ${scheduledFor.toISOString()}.${reason ? ` Reason: ${reason}` : ''}`, correlationId: req.correlationId, isDemo: false });
-      void sendAccountDeletionScheduledEmail(updated.email, updated.displayName, scheduledFor.toUTCString()).catch((e) => console.error('Account deletion scheduled email failed:', e instanceof Error ? e.message : e));
+      if (!actor.isSandbox) {
+        fireAndForget('account-deletion-user', () =>
+          sendAccountDeletionScheduledEmail(updated.email, updated.displayName, scheduledFor.toUTCString()),
+        );
+        fireAndForget('account-deletion-founder', () =>
+          sendOpsNotificationEmail(
+            supportOpsEmail(),
+            `Account deletion requested: ${updated.email}`,
+            updated.id,
+            [
+              ['User', updated.displayName],
+              ['Email', updated.email],
+              ['Scheduled for', scheduledFor.toISOString()],
+            ],
+            String((req.body as { reason?: string })?.reason || '') || undefined,
+          ),
+        );
+      }
       res.json({ ok: true, status: 'pending_deletion', consentRevoked: true, graceDays: deletionGraceDays(), scheduledDeletionAt: scheduledFor.toISOString() });
     } catch { res.status(500).json({ error: 'Unable to file account deletion request.' }); }
   });

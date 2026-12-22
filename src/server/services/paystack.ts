@@ -4,7 +4,8 @@ import { db } from '../../db/index.ts';
 import * as s from '../../db/schema.ts';
 import { BILLING_PLANS, CURRENCIES, calculateBillingQuote, type CurrencyCode, type PlanKey } from '../../domain/billingAndTools.ts';
 import { appendAuditEvent } from './audit.ts';
-import { sendBillingReceiptEmail } from './email.ts';
+import { fireAndForget, sendBillingReceiptEmail, sendFounderBillingEventEmail } from './email.ts';
+import { syncUsageLimits } from './entitlements.ts';
 
 const PAYSTACK_API_BASE = 'https://api.paystack.co';
 
@@ -236,9 +237,46 @@ export async function activateSubscriptionFromTransaction(txId: string, meta: { 
   if (settled.alreadyProcessed) return { transaction: settled.transaction, invoice: settled.invoice, alreadyProcessed: true };
   const tx = settled.transaction;
   await appendAuditEvent({ organizationId: tx.organizationId, actorUserId: meta.actorUserId ?? tx.userId, actorLabel: meta.actorLabel || 'Paystack Billing', action: 'billing.payment_settled', resourceType: 'paystack_transaction', resourceId: tx.reference, summary: `Settled ${settled.planName} (${tx.billingCycle}, ${settled.totalSeats} seats) via ${meta.channel || tx.channel} [${tx.mode}] — ${tx.currency} ${(tx.amountMinor / 100).toFixed(2)}.`, correlationId: meta.correlationId, isDemo: tx.isDemo });
+  // Re-align seat allowances and usage meters with the purchased plan immediately.
+  await syncUsageLimits(tx.organizationId, (tx.planKey as PlanKey) ?? 'professional').catch((e) => console.error('Usage sync after checkout failed:', e instanceof Error ? e.message : e));
   if (tx.userId) {
     await db.insert(s.notifications).values({ id: `not_${crypto.randomBytes(6).toString('hex')}`, organizationId: tx.organizationId, userId: tx.userId, kind: 'system', title: `Subscription updated to ${settled.planName}`, body: `Receipt ${settled.invoiceNumber} recorded for reference ${tx.reference}.`, actionUrl: '/org/billing', read: false, isDemo: tx.isDemo }).catch((e) => console.error('Subscription notification insert failed:', e instanceof Error ? e.message : e));
-    if (!tx.isDemo) { const [payer] = await db.select({ email: s.users.email }).from(s.users).where(eq(s.users.id, tx.userId)).limit(1).catch(() => []); if (payer?.email) void sendBillingReceiptEmail(payer.email, `${tx.currency} ${(tx.amountMinor / 100).toFixed(2)}`, settled.planName).catch((e) => console.error('Billing receipt email failed:', e instanceof Error ? e.message : e)); }
+  }
+  if (!tx.isDemo) {
+    // Resolve the receipt recipient: billing profile first, then payer, then org admin.
+    const [profile] = await db.select({ billingEmail: s.billingProfiles.billingEmail }).from(s.billingProfiles).where(eq(s.billingProfiles.organizationId, tx.organizationId)).limit(1).catch(() => []);
+    let payerEmail = '';
+    if (tx.userId) {
+      const [payer] = await db.select({ email: s.users.email }).from(s.users).where(eq(s.users.id, tx.userId)).limit(1).catch(() => []);
+      payerEmail = payer?.email || '';
+    }
+    let orgName = '';
+    const [orgRow] = await db.select({ name: s.organizations.name }).from(s.organizations).where(eq(s.organizations.id, tx.organizationId)).limit(1).catch(() => []);
+    orgName = orgRow?.name || '';
+    const receiptTo = (profile?.billingEmail || payerEmail || '').trim();
+    const amountLabel = `${tx.currency} ${(tx.amountMinor / 100).toFixed(2)}`;
+    if (receiptTo) {
+      fireAndForget('billing-receipt', () =>
+        sendBillingReceiptEmail(receiptTo, amountLabel, settled.planName, {
+          invoiceNumber: settled.invoiceNumber,
+          reference: tx.reference,
+          cycle: tx.billingCycle,
+          seats: settled.totalSeats,
+          orgName,
+        }),
+      );
+    }
+    fireAndForget('billing-founder-receipt', () =>
+      sendFounderBillingEventEmail('Payment received', {
+        organizationName: orgName,
+        plan: `${settled.planName} (${tx.billingCycle})`,
+        amount: amountLabel,
+        reference: tx.reference,
+        invoiceNumber: settled.invoiceNumber,
+        status: 'success',
+        email: receiptTo || undefined,
+      }),
+    );
   }
   return { transaction: tx, invoice: settled.invoice, alreadyProcessed: false };
 }

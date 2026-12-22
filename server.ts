@@ -1,11 +1,11 @@
 import './src/server/loadEnv.ts';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import path from 'node:path';
-import express, { type NextFunction, type Response } from 'express';
-import { auth } from 'express-openid-connect';
+import express, { type NextFunction, type Request, type Response } from 'express';
 import { eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
-import { createServer as createViteServer } from 'vite';
+import { createServer as createViteServer, type ViteDevServer } from 'vite';
 import { db, bypassScope, pool } from './src/db/index.ts';
 import * as s from './src/db/schema.ts';
 import { seedDemoWorkspace } from './src/db/seed.ts';
@@ -39,7 +39,9 @@ import { isAiConfigured } from './src/server/services/ai.ts';
 import { getPaystackMode, isPaystackConfigured } from './src/server/services/paystack.ts';
 import { webhookEncryptionConfigured } from './src/server/services/webhookSecrets.ts';
 import { validateProductionConfig } from './src/server/config.ts';
-import { getAuth0Config, sanitizeAuth0ReturnTo } from './src/server/services/auth0.ts';
+import { createLocalAuthRouter } from './src/server/routes/localAuth.ts';
+import { fireAndForget, sendComplianceRequestConfirmationEmail, sendContactConfirmationEmail, sendContactInquiryEmail, sendOpsNotificationEmail, supportOpsEmail } from './src/server/services/email.ts';
+import { getSitemapXml, injectSeoIntoHtml } from './src/seo/site.ts';
 import { startRetryConsumer } from './src/server/services/agentTaskRetry.ts';
 import { startLifecycleScheduler } from './src/server/services/lifecycle.ts';
 import { startHealthMonitor } from './src/server/services/healthMonitor.ts';
@@ -80,6 +82,9 @@ async function start() {
   app.set('trust proxy', 1);
   // Escape <, >, & in JSON responses (mitigates HTML-embedding/XSSI).
   app.set('json escape', true);
+  // Production security headers apply to every response (HTML, static, API,
+  // redirects and errors) before CORS/OPTIONS handling.
+  app.use(securityHeaders);
   // CORS: only the configured origins may call the API cross-origin.
   const allowedOrigins = (process.env['CORS_ORIGIN'] || 'http://localhost:3000')
     .split(',')
@@ -101,27 +106,23 @@ async function start() {
     }
     next();
   });
-  app.use(securityHeaders);
+  app.use((req, res, next) => {
+    const pathName = req.path || '';
+    if (
+      pathName.startsWith('/api/') ||
+      pathName.startsWith('/app') ||
+      pathName.startsWith('/org') ||
+      pathName.startsWith('/platform') ||
+      pathName.startsWith('/auth/') ||
+      pathName.startsWith('/checkout')
+    ) {
+      res.setHeader('X-Robots-Tag', 'noindex, nofollow, noarchive');
+    }
+    next();
+  });
   app.use(correlationMiddleware);
   // Ephemeral in-memory HTTP request counter by route pattern (Prometheus counter source).
   app.use(requestMetrics());
-  const auth0Config = getAuth0Config(process.env);
-  if (auth0Config) {
-    app.use(auth(auth0Config));
-    app.get('/auth/login', (req, res, next) => {
-      const authorizationParams = req.query['screen_hint'] === 'signup' ? { screen_hint: 'signup' } : {};
-      void Promise.resolve(
-        res.oidc.login({
-          returnTo: sanitizeAuth0ReturnTo(req.query['returnTo']),
-          authorizationParams,
-        }),
-      ).catch(next);
-    });
-  } else {
-    app.get('/auth/login', (_req, res) => {
-      res.status(503).send('Auth0 is not configured for this application.');
-    });
-  }
   // Per-request tenant-scoped DB client wrapper (checked-out pg.Client per request).
   app.use(tenantScope());
   // Paystack webhook requires exact raw JSON bytes for HMAC-SHA512 verification
@@ -132,42 +133,9 @@ async function start() {
     createPaystackWebhookHandler(),
   );
 
-  // WorkOS webhooks require exact raw JSON bytes for HMAC-SHA256 verification.
-  app.post(
-    '/api/webhooks/workos',
-    rateLimit({ capacity: 60, refillPerSecond: 2 }),
-    express.raw({ type: 'application/json', limit: '1mb' }),
-    async (req, res) => {
-      try {
-        const { verifyWorkOsWebhook } = await import('./src/server/services/workos.ts');
-        const raw = Buffer.isBuffer(req.body) ? req.body.toString('utf8') : JSON.stringify(req.body ?? {});
-        const signature = String(req.headers['workos-signature'] || '');
-        const secret = (process.env['WORKOS_WEBHOOK_SECRET'] || '').trim();
-        if (!secret || !verifyWorkOsWebhook(raw, signature, secret)) {
-          res.status(401).json({ error: 'Invalid webhook signature.' });
-          return;
-        }
-        const event = JSON.parse(raw) as { event?: string; data?: { id?: string } };
-        const id = `wh_${crypto.randomBytes(8).toString('hex')}`;
-        await bypassScope(() =>
-          db.insert(s.webhookEvents).values({
-            id,
-            providerKey: 'workos',
-            eventType: event.event || 'unknown',
-            payloadSummary: raw.slice(0, 2000),
-            signatureVerified: true,
-            status: 'received',
-          }),
-        );
-        res.json({ ok: true, id });
-      } catch (err) {
-        console.error('WorkOS webhook failed:', err instanceof Error ? err.message : err);
-        res.status(500).json({ error: 'Webhook processing failed.' });
-      }
-    },
-  );
-
   app.use(express.json({ limit: '1mb' }));
+  // First-party email/password auth endpoints (public, rate-limited inside).
+  app.use('/api/public/auth', createLocalAuthRouter());
   // Authenticated API responses must never be cached by browsers or proxies.
   app.use('/api', (_req, res, next) => {
     res.setHeader('Cache-Control', 'no-store');
@@ -202,6 +170,11 @@ async function start() {
     res.json(buildOpenApiSpec());
   });
 
+  // Machine-readable sitemap (kept in sync with the shared SEO route registry).
+  app.get('/sitemap.xml', (_req, res) => {
+    res.type('application/xml').send(getSitemapXml());
+  });
+
   // Public contact / demo request form (persisted to PostgreSQL)
   app.post('/api/public/contact', rateLimit({ capacity: 20, refillPerSecond: 0.5 }), async (req, res) => {
     try {
@@ -221,19 +194,28 @@ async function start() {
       }
       const id = `req_${crypto.randomBytes(6).toString('hex')}`;
       await db.insert(s.contactRequests).values({ id, ...parsed.data });
-      void import('./src/server/services/email.ts').then((m) => {
-        m.sendContactConfirmationEmail(parsed.data.email, parsed.data.fullName).catch((e) =>
-          console.error('Contact confirmation email failed:', e instanceof Error ? e.message : e),
-        );
-        // Notify founder/ops of every inquiry (demo, contact, enterprise)
-        m.sendOpsNotificationEmail(m.supportOpsEmail(), `${({ demo: 'Demo', contact: 'Contact', enterprise: 'Enterprise' } as Record<string, string>)[parsed.data.requestType] || parsed.data.requestType}: ${parsed.data.fullName} (${parsed.data.organizationName || 'n/a'})`, id).catch((e) =>
-          console.error('Contact ops notification email failed:', e instanceof Error ? e.message : e),
-        );
-      }).catch((e) => console.error('Email module load failed:', e instanceof Error ? e.message : e));
+      const requestTypeLabel = ({ demo: 'Demo', contact: 'Contact', enterprise: 'Enterprise' } as Record<string, string>)[parsed.data.requestType] || parsed.data.requestType;
+      // Fire-and-forget: both the submitter confirmation and founder notification
+      // are branded and sent to founder@aiazimara.com without blocking the response.
+      fireAndForget('contact-confirmation', () =>
+        sendContactConfirmationEmail(parsed.data.email, parsed.data.fullName, parsed.data.requestType, id),
+      );
+      fireAndForget('contact-founder', () =>
+        sendContactInquiryEmail({
+          requestType: parsed.data.requestType,
+          fullName: parsed.data.fullName,
+          email: parsed.data.email,
+          organizationName: parsed.data.organizationName,
+          roleTitle: parsed.data.roleTitle,
+          audience: parsed.data.audience,
+          message: parsed.data.message,
+          referenceId: id,
+        }),
+      );
       res.status(201).json({
         ok: true,
         id,
-        message: 'Thank you. Your inquiry has been recorded for the AI Azimara enterprise team.',
+        message: `Thank you, ${parsed.data.fullName.split(' ')[0] || 'there'}. Your ${requestTypeLabel.toLowerCase()} request has been sent to the founder at ${supportOpsEmail()} — a confirmation is on its way to your inbox.`,
       });
     } catch (err) {
       console.error('Public contact submit failed:', err instanceof Error ? err.message : err);
@@ -316,15 +298,25 @@ async function start() {
       await bypassScope(() =>
         db.insert(s.complianceRequests).values({ id, organizationId: null, ...parsed.data, status: 'received', isDemo: false }),
       );
-      void import('./src/server/services/email.ts').then((m) => {
-        m.sendComplianceRequestConfirmationEmail(parsed.data.requesterEmail, parsed.data.requesterName, ({ dpa: 'DPA', security_pack: 'Security architecture pack' } as Record<string, string>)[parsed.data.requestType] || parsed.data.requestType).catch((e) =>
-          console.error('Compliance confirmation email failed:', e instanceof Error ? e.message : e),
-        );
-        m.sendOpsNotificationEmail(m.supportOpsEmail(), `${({ dpa: 'DPA', security_pack: 'Security architecture pack' } as Record<string, string>)[parsed.data.requestType] || parsed.data.requestType}: ${parsed.data.companyName} (${parsed.data.requesterName})`, id).catch((e) =>
-          console.error('Compliance ops notification email failed:', e instanceof Error ? e.message : e),
-        );
-      }).catch((e) => console.error('Email module load failed:', e instanceof Error ? e.message : e));
-      res.status(201).json({ ok: true, id, message: 'Request logged. The AI Azimara security team will respond via email.' });
+      const complianceLabel = ({ dpa: 'DPA', security_pack: 'Security architecture pack' } as Record<string, string>)[parsed.data.requestType] || parsed.data.requestType;
+      fireAndForget('compliance-confirmation', () =>
+        sendComplianceRequestConfirmationEmail(parsed.data.requesterEmail, parsed.data.requesterName, complianceLabel, id),
+      );
+      fireAndForget('compliance-founder', () =>
+        sendOpsNotificationEmail(
+          supportOpsEmail(),
+          `${complianceLabel}: ${parsed.data.companyName} (${parsed.data.requesterName})`,
+          id,
+          [
+            ['Type', complianceLabel],
+            ['Requester', parsed.data.requesterName],
+            ['Email', parsed.data.requesterEmail],
+            ['Company', parsed.data.companyName],
+          ],
+          parsed.data.notes || undefined,
+        ),
+      );
+      res.status(201).json({ ok: true, id, message: `Request logged and sent to ${supportOpsEmail()}. The AI Azimara security team will respond via email.` });
     } catch {
       res.status(500).json({ error: 'Unable to submit compliance request.' });
     }
@@ -480,13 +472,35 @@ async function start() {
 
   // Frontend Vite middleware (dev) or built static files (prod)
   if (!IS_PROD) {
-    const vite = await createViteServer({
+    const vite: ViteDevServer = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
+    });
+    // Server-render per-route SEO tags before Vite's SPA fallback so crawlers and
+    // social/AI unfurlers receive route-specific metadata without executing JS.
+    app.use(async (req: Request, res: Response, next: NextFunction) => {
+      const isHtmlRequest =
+        (req.method === 'GET' || req.method === 'HEAD') &&
+        !req.path.startsWith('/api') &&
+        !req.path.startsWith('/@') &&
+        !path.extname(req.path) &&
+        String(req.headers.accept || '').includes('text/html');
+      if (!isHtmlRequest) {
+        next();
+        return;
+      }
+      try {
+        const raw = fs.readFileSync(path.resolve(process.cwd(), 'index.html'), 'utf8');
+        const transformed = await vite.transformIndexHtml(req.originalUrl, raw);
+        res.status(200).set({ 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' }).end(injectSeoIntoHtml(transformed, req.path));
+      } catch (err) {
+        next(err);
+      }
     });
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
+    const indexTemplate = fs.readFileSync(path.join(distDir, 'index.html'), 'utf8');
     // Hashed build assets (content-addressed names) cache forever at the edge and in the
     // browser; versioned images (epoch-suffixed filenames) cache for a year; the HTML shell
     // always revalidates so deploys propagate immediately.
@@ -508,10 +522,11 @@ async function start() {
         },
       }),
     );
-    app.get('*', (_req, res) => {
-      res.sendFile(path.join(distDir, 'index.html'), {
-        headers: { 'Cache-Control': 'no-cache, must-revalidate' },
-      });
+    app.get('*', (req, res) => {
+      res
+        .status(200)
+        .set({ 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache, must-revalidate' })
+        .send(injectSeoIntoHtml(indexTemplate, req.path));
     });
   }
 
@@ -540,6 +555,13 @@ async function start() {
     console.error(`[${req.correlationId || 'no-corr'}] Unhandled request error:`, e?.message || e);
     if (isApi) {
       res.status(500).json({ error: 'Unexpected server error.', correlationId: req.correlationId });
+      return;
+    }
+    // Auth route failures return to the sign-in screen with a readable message.
+    if ((req.path || '').startsWith('/auth/')) {
+      const reason = String(e?.message || 'auth_callback_failed').slice(0, 120);
+      console.error(`[${req.correlationId || 'no-corr'}] Auth route failure: ${reason}`);
+      res.redirect(`/auth/sign-in?auth_error=${encodeURIComponent('Sign-in could not be completed. Please try again or contact founder@aiazimara.com.')}`);
       return;
     }
     res.status(500).send('Unexpected server error.');
