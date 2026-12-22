@@ -1,33 +1,27 @@
 # Restore Test Results
 
-**Status: LOGICAL RESTORE DRILL EXECUTED — 2026-12-22. Provider backup/PITR and offsite verification remain open (CR-007).**
+**Status: LOGICAL RESTORE + PROVIDER PITR RESTORE DRILLS EXECUTED — 2026-12-22. Offsite/cross-region restore remains open.**
 
-## Test evidence
+## 1. Logical dump/restore drill (earlier 2026-12-22)
 
-- **Database:** Render Postgres `tessera-db` (Frankfurt, PostgreSQL 17.12), database `tessera_l312`; measured logical size 13 MB.
-- **Source snapshot:** plain SQL logical dump via `pg_dump` 17.11 (`--no-owner --no-privileges --format=plain --encoding=UTF8`), 315 KB.
-- **Isolated target:** fresh database `tessera_restore_20261222_024119` created on the same managed instance; no application traffic attached.
-- **Restore duration:** 425 seconds measured wall-clock (isolated database restore).
-- **Source object count:** 80 public base tables.
-- **Restored object count:** 80 public base tables.
-- **Row-count verification:** per-table `count(*)` inventory over all 80 tables:
-  - Production inventory SHA-256: `8f3d6ea823edc7e94162a6140e235fbe63c5229d2d78847d0d1acff094af608d`
-  - Restored inventory SHA-256: `8f3d6ea823edc7e94162a6140e235fbe63c5229d2d78847d0d1acff094af608d`
-  - Result: **exact match (80/80 tables)**.
-- **Key table counts:** `users=3`, `organizations=2`, `organization_members=3`, `audit_events=5`, `paystack_transactions=2`, `subscriptions=2` (identical on source and restored target).
-- **Discrepancies:** none.
-- **Cleanup:** isolated restore database dropped with `DROP DATABASE ... WITH (FORCE)`; the temporary plain-text dump was zero-overwritten and deleted.
-- **Measured RTO for logical dump+restore:** ~425 seconds (restore only) on the same instance.
+- **Source:** Render Postgres `tessera-db` (`dpg-dcj0v3ek1f9s739npg2g-a`, Frankfurt, PostgreSQL 17.12), database `tessera_l312`; 13 MB, 80 public tables at capture.
+- **Method:** `pg_dump` 17.11 plain SQL (`--no-owner --no-privileges`), 315 KB; restored into fresh isolated database `tessera_restore_20261222_024119` on the same managed instance.
+- **Restore duration:** 425 seconds.
+- **Verification:** 80/80 public tables; per-table row-count inventory SHA-256 matched exactly (`8f3d6ea823edc7e94162a6140e235fbe63c5229d2d78847d0d1acff094af608d`); key counts identical: users 3, organizations 2, organization_members 3, audit_events 5, paystack_transactions 2, subscriptions 2.
+- **Cleanup:** isolated database dropped; temporary dump zero-overwritten and deleted.
+
+## 2. Render provider point-in-time recovery (`/postgres/{id}/recovery`)
+
+- **Provider status:** `GET /v1/postgres/dpg-dcj0v3ek1f9s739npg2g-a/recovery` returned `{"recoveryStatus":"AVAILABLE","startsAt":"2026-12-19T05:03:58Z"}`.
+- **Restore request:** `POST /v1/postgres/dpg-dcj0v3ek1f9s739npg2g-a/recovery` with `restoreName=tessera-pitr-drill-20261222-0023`, `restoreTime=2026-12-22T00:12:30Z`, same plan/region; new database `dpg-dcks5rm1egvs73bk2l10-a` (`tessera_l312_hutf`), status `recovery_in_progress` at `2026-12-22T00:23:10Z`.
+- **Observed available:** `2026-12-22T00:26:38Z` (~3 min 28 s recovery time).
+- **Data verification:** restored instance had 80/80 public tables (pre-migration) and identical key counts (users 3, organizations 2, organization_members 3, audit_events 5, paystack_transactions 2, subscriptions 2). Per-table counts differed only in `webhook_events` (production 9 vs PITR snapshot 4) due to readiness smoke-test invalid-signature inserts after the restore point.
+- **Schema/RLS compatibility check:** applied pending migration + updated child-table RLS to the recovered database on the isolated instance; `verify-rls.mjs` passed (82 tables, 74 RLS-enabled/policies, 51 tenant + 18 child tables checked, 2 organizations, failures `[]` at `2026-12-22T00:28:40Z`).
+- **Cleanup:** recovery database deleted through Render API (`DELETE ... HTTP 204`) on 2026-12-22.
+- **Cost/scope:** temporary recovery instance existed only during the drill; same Frankfurt region.
 
 ## Limitations still open
 
-- Restore was performed into the **same Render Postgres cluster**, not a separate/offsite instance.
-- Provider-managed backup retention, encryption, PITR window, access controls and cross-region restore have **not** been independently confirmed via Render console/API export.
-- A measured RPO against provider automated backups has not been established; this drill proves a point-in-time logical dump can be restored with exact row counts.
-
-## Remaining required actions (CR-007)
-
-1. Record Render Postgres backup retention/PITR status and encryption from the provider console/API.
-2. Perform a restore into a separate isolated instance (or provider point-in-time restore) and time it.
-3. Confirm restore credentials/access are restricted and revoked after the test.
-4. Publish a measured RPO/RTO supported by provider capability before any customer SLA.
+- No restore into a separate render account/region or third-party offsite copy; provider-region outage/loss is not covered by this test.
+- Retention duration/encryption at rest details for provider backups should be exported from Render documentation/contract evidence (PITR availability window starts 2026-12-19).
+- Do not publish a customer RPO/RTO SLA until provider retention and offsite strategy are confirmed; measured PITR restore was ~3m28s for the small pilot DB, logical restore 425s.

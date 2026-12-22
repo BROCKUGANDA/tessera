@@ -1,28 +1,29 @@
 # On-Call and Alerting Operations
 
-**Effective:** 2026-12-22 (controlled pilot). Owner: Founder / Platform Admin (`PLATFORM_ADMIN_EMAIL=otemaach@gmail.com`); support/compliance/alerts routed to `SUPPORT_OPS_EMAIL=otemaach@gmail.com`.
+**Updated:** 2026-12-22 (controlled pilot). Owner: Founder / Platform Admin (`PLATFORM_ADMIN_EMAIL=otemaach@gmail.com`); support/compliance/alerts routed to `SUPPORT_OPS_EMAIL=otemaach@gmail.com`.
 
 ## Active controls
 
-- **Render health check:** service `srv-dciuum8u01pc73alddsg` (Tessera) has `healthCheckPath=/api/health` configured through the Render CLI; `/api/health` performs a lazy PostgreSQL `SELECT 1` probe (503 on failure).
-- **Render notifications:** owner notification settings verified via Render API: `emailEnabled=true`, `notificationsToSend=failure`; service override inherits owner default. Deployment/instance failures email the workspace owner.
-- **In-process health alert monitor:** `src/server/services/healthMonitor.ts`, enabled with `ENABLE_HEALTH_ALERTS=true` on the Render service. Polls PostgreSQL every 60 seconds, alerts after 3 consecutive failures, suppresses repeats for 30 minutes, and sends a recovery email when healthy. Unit-tested state machine in `src/domain/healthAlert.ts` / `commercialOps.test.ts`.
-- **Public status endpoint:** `GET /api/public/status` reports component health and database probe latency; `GET /api/health` is the probe endpoint.
-- **Synthetic verification:** `npm run smoke:prod` (`scripts/smoke-prod.mjs`) checks health, public status, OpenAPI, unsigned webhook rejection (401), unauthenticated platform/SCIM rejection (401), and home security headers. Latest production run: **7/7 checks passed**, `checkedAt=2026-12-22T00:14:30.979Z`.
-- **Lifecycle worker:** `ENABLE_LIFECYCLE_JOBS=true` and `LIFECYCLE_SCHEDULER_CONFIRMED=true` set on Render; manual production run with least-privilege app role returned `errors: []` (`2026-12-22T00:14:06Z`). Lifecycle handles scheduled account/org purge, retention deletion, dunning/cancellation transitions, expired proposals and expired consents.
+- **Render health check:** service `srv-dciuum8u01pc73alddsg` (Tessera) has `healthCheckPath=/api/health`; lazy PostgreSQL `SELECT 1` probe returns 503 on failure.
+- **Render notifications:** owner settings verified `emailEnabled=true`, `notificationsToSend=failure`; service override inherits owner defaults. Deployment/instance failures email owner.
+- **In-process health monitor:** `src/server/services/healthMonitor.ts`, enabled with `ENABLE_HEALTH_ALERTS=true`. Polls every 60s, alerts after 3 consecutive failures, 30-minute cooldown, recovery email; unit-tested state machine.
+- **Persisted SLO sampling:** `ENABLE_SLO_SAMPLES=true` inserts `(healthy, latency_ms)` into `service_health_samples` each probe. First samples stored `2026-12-22T00:34:11Z` and `00:35:01Z` (UTC): 2/2 healthy, avg/max latency 2ms. Baseline window ends **2027-01-21**; `npm run slo:report` emits UTC availability/latency and `baselineComplete`.
+- **Public status:** `GET /api/public/status` reports components (PostgreSQL Render Frankfurt, Gemini `store=false`, Paystack live, A2A/SCIM) and DB probe latency.
+- **Synthetic smoke:** `npm run smoke:prod` 7/7 passed `2026-12-22T00:34:37Z` on deploy `48be861`.
+- **Lifecycle worker:** `ENABLE_LIFECYCLE_JOBS=true`, `LIFECYCLE_SCHEDULER_CONFIRMED=true`; production manual run returned `errors:[]`; samples retained 90 days by lifecycle.
 
 ## Escalation
 
-| Severity | Trigger | First action | Escalation owner |
+| Severity | Trigger | First action | Owner |
 |---|---|---|---|
-| SEV1 | Data exposure, tenant-isolation failure, credential compromise, full outage | Page/email platform admin immediately; follow `docs/commercial-readiness/evidence/operations/incident_playbooks.md`; contain/rotate/revoke | Founder / Security (`otemaach@gmail.com`) |
-| SEV2 | Partial outage, DB probe failures, billing webhook failures, auth provider outage | Acknowledge within 1 hour; inspect Render logs/metrics; notify affected pilot customers | Platform admin |
-| SEV3 | Support SLA risk, single endpoint degradation, non-urgent integration issue | Triage next business day; open incident note if repeated | Support owner |
+| SEV1 | Data exposure, tenant-isolation failure, credential compromise, full outage | Page/email owner immediately; incident playbooks; contain/rotate/revoke | Founder / Security (`otemaach@gmail.com`) |
+| SEV2 | Partial outage, DB probe failures, billing webhook failure, auth provider outage | Acknowledge within 1h; inspect Render logs/metrics; notify pilot customers | Platform admin |
+| SEV3 | Support SLA risk, single endpoint degradation, integration issue | Triage next business day; record incident note if repeated | Support owner |
 
-Support case SLA targets are implemented in `src/domain/supportSla.ts` (urgent 4h, high 12h, normal 48h, low 120h) and surfaced in `GET /api/v1/org/support`.
+Support SLA targets: urgent 4h, high 12h, normal 48h, low 120h (`src/domain/supportSla.ts`).
 
 ## Known limitations
 
-- Email-based alerting only; no independent pager/SMS rotation or 24×7 contracted on-call yet.
-- 30-day SLO baseline started with the 2026-12-22T00:14:02Z deployment; it completes **2027-01-21**. Do not publish customer-facing availability SLA before measurement completes.
-- Multi-instance shared rate-limit/challenge store remains a P2 gap (single Render instance currently).
+- Email alerts only: no independent pager/SMS or contracted 24×7 rota yet.
+- 30-day SLO baseline just started (`2026-12-22` → `2027-01-21`); do not publish customer availability SLA before completion.
+- Multi-instance shared rate-limit/challenge store remains P2; Render service currently single instance.

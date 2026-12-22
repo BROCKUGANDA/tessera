@@ -21,11 +21,11 @@ async function main() {
               count(*) filter (where not healthy)::int as failed,
               round(avg(latency_ms)::numeric, 2) as avg_latency_ms,
               max(latency_ms)::int as max_latency_ms,
-              min(sampled_at) as first_sample_at,
-              max(sampled_at) as last_sample_at,
+              to_char(min(sampled_at), 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as first_sample_at,
+              to_char(max(sampled_at), 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as last_sample_at,
               extract(epoch from (max(sampled_at) - min(sampled_at)) / 86400)::numeric(10,2) as covered_days
          from service_health_samples
-        where sampled_at >= now() - ($1 || ' days')::interval`,
+        where sampled_at >= (now() at time zone 'UTC') - ($1 || ' days')::interval`,
       [String(days)],
     );
     const row = summary.rows[0];
@@ -33,12 +33,12 @@ async function main() {
     const healthy = Number(row.healthy);
     const availability = total > 0 ? Number(((healthy / total) * 100).toFixed(3)) : null;
     const daily = await client.query(
-      `select date_trunc('day', sampled_at)::date as day,
+      `select to_char(date_trunc('day', sampled_at), 'YYYY-MM-DD') as day,
               count(*)::int as samples,
               count(*) filter (where healthy)::int as healthy,
               round(avg(latency_ms)::numeric, 2) as avg_latency_ms
          from service_health_samples
-        where sampled_at >= now() - ($1 || ' days')::interval
+        where sampled_at >= (now() at time zone 'UTC') - ($1 || ' days')::interval
         group by 1 order by 1`,
       [String(days)],
     );
