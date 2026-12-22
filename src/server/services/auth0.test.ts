@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { auth } from 'express-openid-connect';
 import { getAuth0Config, getAuth0IdentityKey, isTrustedMutationOrigin, sanitizeAuth0ReturnTo } from './auth0.ts';
 
 const validAuth0Environment = {
@@ -23,7 +24,9 @@ test('Auth0 config uses the configured regular-web client and registered routes'
   assert.equal(config.routes.logout, '/auth/logout');
   assert.equal(config.routes.postLogoutRedirect, '/');
   assert.equal(config.session.cookie.httpOnly, true);
+  assert.equal(config.session.cookie.sameSite, 'Lax');
   assert.equal(config.session.cookie.secure, true);
+  assert.doesNotThrow(() => auth(config));
 });
 
 test('Auth0 config fails closed for partial values without echoing secret contents', () => {
