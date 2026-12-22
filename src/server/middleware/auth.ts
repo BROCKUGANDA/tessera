@@ -13,6 +13,7 @@ import {
 } from '../../db/seed.ts';
 import type { RoleKey } from '../../domain/policyEngine.ts';
 import { hashSecretToken } from '../../domain/securityGuards.ts';
+import { shouldBootstrapPlatformAdmin } from '../services/adminBootstrap.ts';
 import { verifySessionJwt } from '../services/workos.ts';
 import { recordSecurityEvent } from '../services/audit.ts';
 
@@ -20,7 +21,6 @@ import { recordSecurityEvent } from '../services/audit.ts';
 const SANDBOX_SIGNING_KEY =
   process.env['SANDBOX_SESSION_KEY'] || crypto.randomBytes(32).toString('hex');
 const SANDBOX_TOKEN_PREFIX = 'sbx.';
-const INITIAL_ADMIN_EMAIL = (process.env['PLATFORM_ADMIN_EMAIL'] || 'otemaach@gmail.com').toLowerCase();
 
 export interface AuthActor {
   userId: string;
@@ -201,10 +201,7 @@ export async function requireAuth(
     // Re-validate the session's org/role against live membership instead of
     // trusting the JWT claims: revoked, suspended or demoted memberships take
     // effect immediately and stale tokens cannot cross tenants.
-    const emailMatchesAdmin = userRow.email.toLowerCase() === INITIAL_ADMIN_EMAIL;
-    const isAdmin =
-      userRow.platformRole === 'platform_admin' ||
-      (emailMatchesAdmin && Boolean(userRow.emailVerified));
+    const isAdmin = userRow.platformRole === 'platform_admin';
     // Honour workspace switches (e.g. accepting an invitation) immediately:
     // the JWT identifies the user, while the live active organization is
     // re-validated against membership on every request.
@@ -251,10 +248,6 @@ export async function requireAuth(
     const email = (decoded.email ?? '').toLowerCase();
     const displayName = decoded.name || (email ? email.split('@')[0] : 'Member');
     const emailVerified = Boolean(decoded.email_verified);
-    // Platform-admin grant by email requires a verified address unless the
-    // user row already carries platform_admin (existing admins keep access).
-    const isInitialAdmin = email === INITIAL_ADMIN_EMAIL && emailVerified;
-
     const existing = await db.select().from(s.users).where(eq(s.users.uid, decoded.uid));
     let userRow = existing[0];
 
@@ -268,7 +261,7 @@ export async function requireAuth(
           email: email || `${decoded.uid}@user.local`,
           displayName,
           emailVerified: Boolean(decoded.email_verified),
-          platformRole: isInitialAdmin ? 'platform_admin' : 'user',
+          platformRole: shouldBootstrapPlatformAdmin(email, emailVerified) ? 'platform_admin' : 'user',
           onboardingCompleted: false,
           isDemo: false,
         })
@@ -321,8 +314,7 @@ export async function requireAuth(
       return;
     }
     const roleKey = (membership[0]?.roleKey as RoleKey) || (platformAdminRow ? 'platform_admin' : 'member');
-    const platformRole =
-      userRow.platformRole === 'platform_admin' || isInitialAdmin ? 'platform_admin' : 'user';
+    const platformRole = userRow.platformRole === 'platform_admin' ? 'platform_admin' : 'user';
 
     req.actor = {
       userId: userRow.id,

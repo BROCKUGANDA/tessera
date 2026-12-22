@@ -16,6 +16,7 @@ import { rateLimit } from '../middleware/rateLimit.ts';
 import { appendAuditEvent, recordSecurityEvent } from '../services/audit.ts';
 import { creditReferralSignup } from '../services/referral.ts';
 import { decryptMfaSecret, mfaEncryptionConfigured } from '../services/mfaSecrets.ts';
+import { shouldBootstrapPlatformAdmin } from '../services/adminBootstrap.ts';
 import {
   consumeMfaChallenge,
   consumeTotpStep,
@@ -26,8 +27,6 @@ import {
 function appUrl(): string {
   return (process.env['APP_URL'] || `http://localhost:${process.env['PORT'] || 3000}`).replace(/\/$/, '');
 }
-
-const ADMIN_EMAIL = (process.env['PLATFORM_ADMIN_EMAIL'] || 'otemaach@gmail.com').toLowerCase();
 
 type EstablishedSession =
   | { mfaRequired: true; challengeToken: string }
@@ -66,8 +65,7 @@ async function establishSession(
         email: normalizedEmail,
         displayName,
         emailVerified: verified,
-        // Never auto-grant platform_admin from an unverified WorkOS address.
-        platformRole: normalizedEmail === ADMIN_EMAIL && verified ? 'platform_admin' : 'user',
+        platformRole: shouldBootstrapPlatformAdmin(normalizedEmail, verified) ? 'platform_admin' : 'user',
         onboardingCompleted: false,
         isDemo: false,
       })
@@ -571,8 +569,7 @@ export function createWorkosSsoRouter(): Router {
           ),
         )
         .limit(1);
-      const emailAdmin = userRow.email.toLowerCase() === ADMIN_EMAIL && Boolean(userRow.emailVerified);
-      const isAdmin = userRow.platformRole === 'platform_admin' || emailAdmin;
+      const isAdmin = userRow.platformRole === 'platform_admin';
       if ((!membership || membership.status !== 'active') && !isAdmin) {
         res.status(403).json({ error: 'Your membership in this workspace is not active. Contact your workspace administrator.' });
         return;

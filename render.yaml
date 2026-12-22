@@ -34,7 +34,7 @@ services:
       - key: GEMINI_API_KEY
         sync: false
       - key: PLATFORM_ADMIN_EMAIL
-        value: otemaach@gmail.com
+        sync: false
       - key: JWT_SECRET
         generateValue: true
       - key: SESSION_SECRET
