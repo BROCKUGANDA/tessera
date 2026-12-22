@@ -8,7 +8,7 @@ Tessera is a full-stack, mutual-consent relationship intelligence platform: stru
 
 - **Frontend:** React 19, Vite, React Router 7, Tailwind CSS v4, Recharts, lucide-react
 - **Backend:** Express (TypeScript, run with `tsx`), Zod validation, Drizzle ORM on PostgreSQL
-- **Auth:** WorkOS User Management (email/password + Google OAuth) as primary; Firebase Auth ID tokens as fallback; signed session JWTs; TOTP MFA and WebAuthn passkey APIs; isolated sandbox persona tokens
+- **Auth:** Auth0 Universal Login (OIDC) for primary web sign-in; Firebase ID tokens remain as a legacy API compatibility path; Tessera TOTP MFA, WebAuthn passkeys, and isolated sandbox persona tokens
 - **Integrations:** Gemini (server-side AI orchestration), Resend (transactional email), Paystack (billing), SCIM 2.0, outbound webhooks, A2A/MCP
 - **Data protection:** Per-request PostgreSQL tenant client + row-level security (RLS) policies, encrypted secrets at rest, hash-chained audit ledger
 
@@ -68,7 +68,7 @@ See [`.env.example`](./.env.example) for the full annotated list. Minimum for a 
 
 - `SQL_HOST`, `SQL_PORT`, `SQL_USER`, `SQL_PASSWORD`, `SQL_DB_NAME`, `SQL_SSL`
 - `SESSION_SECRET` (32+ random characters) — required for SSO/passkey session JWTs
-- `WORKOS_API_KEY` + `WORKOS_CLIENT_ID` — primary email/password and Google sign-in; absent → email sign-in returns 503 and the client falls back to Firebase where configured
+- `APP_BASE_URL`, `AUTH0_DOMAIN`, `AUTH0_CLIENT_ID`, `AUTH0_CLIENT_SECRET`, and `AUTH0_SECRET` — configure together to enable Auth0 Universal Login; leave unset for the local sandbox
 - `FIREBASE_PROJECT_ID`, `FIREBASE_CLIENT_EMAIL`, `FIREBASE_PRIVATE_KEY` — Firebase ID token fallback
 - `GEMINI_API_KEY`, `RESEND_API_KEY`, `PAYSTACK_*` — optional feature modules
 

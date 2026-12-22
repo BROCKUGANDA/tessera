@@ -1,5 +1,11 @@
 type Environment = Readonly<Record<string, string | undefined>>;
 
+const AUTH0_ENABLING_SETTINGS = [
+  'APP_BASE_URL',
+  'AUTH0_DOMAIN',
+  'AUTH0_CLIENT_ID',
+] as const;
+
 const REQUIRED_AUTH0_SETTINGS = [
   'APP_BASE_URL',
   'AUTH0_DOMAIN',
@@ -72,7 +78,7 @@ function parseIssuerBaseUrl(value: string): string {
 }
 
 export function getAuth0Config(env: Environment): Auth0Config | null {
-  const configured = REQUIRED_AUTH0_SETTINGS.some((key) => (env[key] || '').trim().length > 0);
+  const configured = AUTH0_ENABLING_SETTINGS.some((key) => (env[key] || '').trim().length > 0);
   if (!configured) return null;
 
   const missing = REQUIRED_AUTH0_SETTINGS.filter((key) => !(env[key] || '').trim());
