@@ -32,7 +32,12 @@ Service: https://tessera.aiazimara.com (Render `srv-dciuum8u01pc73alddsg`, Frank
   15. sandbox reset → 200.
   The sandbox demo data was reset afterwards and test webhook rows were removed from the local DB.
 - **Live Paystack account status (read-only, 2026-12-22):** `GET /transaction?perPage=100` → 10 transactions, **all `abandoned`**; `GET /transaction?perPage=100&status=success` → **0**; `GET /subscription?perPage=50` → **0**; 8 customers; no paid transaction exists, so the live money flow (CR-003/CR-020) remains open until an approved real payment is made.
-- **Deploy status:** the fix is committed after `d97215a`; once Render's auto-deploy finishes, re-run `npm run smoke:prod` and a signed webhook smoke against production.
+- **Deploy status:** fixed in commit `1abba67`, deployed as `dep-dckulqu7bikc73aijup0` — `live` at `2026-12-22T03:14:36Z`. Post-deploy verification:
+  - `GET /api/health` → 200 `{status:"ok", database:"connected", aiConfigured:true}` (uptime 15s, new instance).
+  - `npm run smoke:prod` → **7/7 PASS** (health, public status, OpenAPI, unsigned webhook 401, unauthenticated platform 401, unauthenticated SCIM 401, home/security headers).
+  - unsigned Paystack webhook → 401; legacy `X-Paystack-Signature` with a bogus 128-hex value → 401.
+  - Render logs: `Tessera server listening on http://0.0.0.0:3000` → `Your service is live`, no errors/warnings.
+  - `node scripts/verify-rls.mjs` as in-network Render job `job-dckumd59fdbs73bae60g` at `2026-12-22T03:15:16.815Z`: `databaseUser: tessera_app`, `superuser:false`, `bypassRls:false`, `createRole:false`, `tables:84`, `rlsEnabled:74`, `policies:74`, `tenantTablesChecked:51`, `childTablesChecked:18`, `organizationsTested:2`, `passed:true`, `failures:[]`.
 
 ## Final migration + verification (01:00 UTC, commit `a8a0804`)
 
