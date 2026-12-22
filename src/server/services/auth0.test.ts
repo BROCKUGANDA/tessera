@@ -40,6 +40,14 @@ test('Auth0 config fails closed for partial values without echoing secret conten
   );
 });
 
+test('Auth0 config stays disabled when only secret values are present', () => {
+  assert.equal(getAuth0Config({
+    NODE_ENV: 'development',
+    AUTH0_CLIENT_SECRET: 'test-client-secret',
+    AUTH0_SECRET: 'a'.repeat(64),
+  }), null);
+});
+
 test('Auth0 config rejects insecure production origins and weak cookie secrets', () => {
   assert.throws(() => getAuth0Config({ ...validAuth0Environment, APP_BASE_URL: 'http://tessera.aiazimara.com' }), /HTTPS/);
   assert.throws(() => getAuth0Config({ ...validAuth0Environment, APP_BASE_URL: 'https://tessera.aiazimara.com:80' }), /HTTPS origin/);
