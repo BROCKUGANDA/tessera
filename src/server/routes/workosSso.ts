@@ -17,6 +17,7 @@ import { appendAuditEvent, recordSecurityEvent } from '../services/audit.ts';
 import { creditReferralSignup } from '../services/referral.ts';
 import { decryptMfaSecret, mfaEncryptionConfigured } from '../services/mfaSecrets.ts';
 import { shouldBootstrapPlatformAdmin } from '../services/adminBootstrap.ts';
+import { consumeSsoState, createSsoState, setSsoStateCookie } from '../services/ssoState.ts';
 import {
   consumeMfaChallenge,
   consumeTotpStep,
@@ -201,20 +202,33 @@ function needsEmailVerification(result: { code?: string; error?: string }): bool
 }
 
 // Public WorkOS SSO endpoints. Mounted BEFORE requireAuth.
-export function createWorkosSsoRouter(): Router {
+type WorkosSsoRouterDependencies = {
+  isConfigured: typeof isWorkOsConfigured;
+  buildAuthorizationUrl: typeof buildSsoAuthorizationUrl;
+  exchangeCode: typeof exchangeSsoCode;
+  establishSession: typeof establishSession;
+  now: () => number;
+};
+
+export function createWorkosSsoRouter(overrides: Partial<WorkosSsoRouterDependencies> = {}): Router {
   const r = Router();
+  const isConfigured = overrides.isConfigured ?? isWorkOsConfigured;
+  const buildAuthorizationUrl = overrides.buildAuthorizationUrl ?? buildSsoAuthorizationUrl;
+  const exchangeCode = overrides.exchangeCode ?? exchangeSsoCode;
+  const createSession = overrides.establishSession ?? establishSession;
+  const now = overrides.now ?? Date.now;
 
   // Step 1: start the SSO flow. Frontend calls this and navigates to `url`.
   r.get('/auth/workos/authorize', rateLimit({ capacity: 30, refillPerSecond: 1 }), (req, res) => {
-    if (!isWorkOsConfigured()) {
+    if (!isConfigured()) {
       res.status(503).json({ error: 'Enterprise SSO is not configured for this deployment.' });
       return;
     }
     const organization = typeof req.query.organization === 'string' ? req.query.organization : undefined;
     const connection = typeof req.query.connection === 'string' ? req.query.connection : undefined;
     const provider = typeof req.query.provider === 'string' ? req.query.provider : undefined;
-    const state = typeof req.query.state === 'string' ? req.query.state.slice(0, 200) : undefined;
-    const { url, error } = buildSsoAuthorizationUrl({
+    const state = createSsoState(req.query.state, now());
+    const { url, error } = buildAuthorizationUrl({
       redirectUri: `${appUrl()}/api/v1/auth/workos/callback`,
       organization,
       connection,
@@ -225,52 +239,59 @@ export function createWorkosSsoRouter(): Router {
       res.status(400).json({ error: error || 'Unable to build authorization URL.' });
       return;
     }
+    setSsoStateCookie(res, state);
     res.json({ url });
   });
 
   // Step 2: WorkOS redirects back here with ?code=...
-  r.get('/auth/workos/callback', rateLimit({ capacity: 30, refillPerSecond: 1 }), async (req, res) => {
-    const code = typeof req.query.code === 'string' ? req.query.code : '';
-    const state = typeof req.query.state === 'string' ? req.query.state : '';
-    if (!code) {
-      res.redirect(`${appUrl()}/auth/sign-in?sso=missing_code`);
-      return;
-    }
-    const result = await exchangeSsoCode(code);
-    if (!result.profile) {
-      console.error('WorkOS SSO exchange failed:', result.error);
-      res.redirect(`${appUrl()}/auth/sign-in?sso=exchange_failed`);
-      return;
-    }
-    try {
-      const profile = result.profile;
-      const displayName =
-        [profile.firstName, profile.lastName].filter(Boolean).join(' ').trim() || profile.email.split('@')[0];
-      // SSO profiles are asserted by the customer's identity provider.
-      const session = await establishSession(profile.email, displayName, profile.id, true);
-
-      // Token/state travels in the URL fragment: never sent to servers or logs.
-      // Server-side allowlist for the post-login path: relative, no protocol-relative.
-      const rawNext = state.startsWith('/') ? state : '/app/home';
-      const next =
-        !rawNext.startsWith('//') && /^\/[A-Za-z0-9\-._~!$&'()*+,;=:@/%]*$/.test(rawNext)
-          ? rawNext
-          : '/app/home';
-      if (session.mfaRequired) {
-        res.redirect(`${appUrl()}/auth/mfa#challenge=${encodeURIComponent(session.challengeToken)}&next=${encodeURIComponent(next)}`);
+  r.get(
+    '/auth/workos/callback',
+    (req, res, nextMiddleware) => {
+      res.locals['workosSsoNextPath'] = consumeSsoState(req, res, now());
+      nextMiddleware();
+    },
+    rateLimit({ capacity: 30, refillPerSecond: 1 }),
+    async (req, res) => {
+      const next = res.locals['workosSsoNextPath'];
+      if (!next) {
+        res.redirect(`${appUrl()}/auth/sign-in?sso=invalid_state`);
         return;
       }
-      res.redirect(`${appUrl()}/auth/sso-complete#token=${encodeURIComponent(session.token)}&next=${encodeURIComponent(next)}`);
-    } catch (err) {
-      console.error('WorkOS SSO callback failed:', err instanceof Error ? err.message : err);
-      await recordSecurityEvent({
-        severity: 'medium',
-        eventType: 'sso_provider_unavailable',
-        summary: `WorkOS SSO callback failed: ${err instanceof Error ? err.message : String(err)}`,
-      }).catch((e) => console.error('SSO security event insert failed:', e instanceof Error ? e.message : e));
-      res.redirect(`${appUrl()}/auth/sign-in?sso=provision_failed`);
-    }
-  });
+      const code = typeof req.query.code === 'string' ? req.query.code : '';
+      if (!code) {
+        res.redirect(`${appUrl()}/auth/sign-in?sso=missing_code`);
+        return;
+      }
+      const result = await exchangeCode(code);
+      if (!result.profile) {
+        console.error('WorkOS SSO exchange failed:', result.error);
+        res.redirect(`${appUrl()}/auth/sign-in?sso=exchange_failed`);
+        return;
+      }
+      try {
+        const profile = result.profile;
+        const displayName =
+          [profile.firstName, profile.lastName].filter(Boolean).join(' ').trim() || profile.email.split('@')[0];
+        // SSO profiles are asserted by the customer's identity provider.
+        const session = await createSession(profile.email, displayName, profile.id, true);
+
+        // Token/state travels in the URL fragment: never sent to servers or logs.
+        if (session.mfaRequired) {
+          res.redirect(`${appUrl()}/auth/mfa#challenge=${encodeURIComponent(session.challengeToken)}&next=${encodeURIComponent(next)}`);
+          return;
+        }
+        res.redirect(`${appUrl()}/auth/sso-complete#token=${encodeURIComponent(session.token)}&next=${encodeURIComponent(next)}`);
+      } catch (err) {
+        console.error('WorkOS SSO callback failed:', err instanceof Error ? err.message : err);
+        await recordSecurityEvent({
+          severity: 'medium',
+          eventType: 'sso_provider_unavailable',
+          summary: `WorkOS SSO callback failed: ${err instanceof Error ? err.message : String(err)}`,
+        }).catch((e) => console.error('SSO security event insert failed:', e instanceof Error ? e.message : e));
+        res.redirect(`${appUrl()}/auth/sign-in?sso=provision_failed`);
+      }
+    },
+  );
 
   // Step 3 (optional): sign-out. The frontend discards the session token; this
   // endpoint also clears any WorkOS-side session cookie by redirecting to the

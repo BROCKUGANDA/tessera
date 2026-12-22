@@ -10,7 +10,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test": "npx --yes tsx --test src/domain/domain.test.ts src/domain/agentTaskRetry.test.ts src/domain/edgeFallbacks.test.ts src/domain/mfaTotp.test.ts src/domain/commercialOps.test.ts src/domain/adversarialPrivacy.test.ts src/domain/secretRotation.test.ts src/server/config.test.ts src/server/middleware/rateLimit.test.ts src/server/services/adminBootstrap.test.ts src/server/services/a2aOauth.test.ts scripts/check-secrets.test.mjs",
+    "test": "npx --yes tsx --test src/domain/domain.test.ts src/domain/agentTaskRetry.test.ts src/domain/edgeFallbacks.test.ts src/domain/mfaTotp.test.ts src/domain/commercialOps.test.ts src/domain/adversarialPrivacy.test.ts src/domain/secretRotation.test.ts src/server/config.test.ts src/server/middleware/rateLimit.test.ts src/server/services/adminBootstrap.test.ts src/server/services/a2aOauth.test.ts src/server/services/ssoState.test.ts scripts/check-secrets.test.mjs",
     "lifecycle:run": "npx --yes tsx scripts/run-lifecycle.ts",
     "db:migrate": "node scripts/migrate.mjs",
     "db:apply-rls": "node scripts/apply-rls.mjs",
