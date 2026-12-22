@@ -132,6 +132,7 @@ export async function runLifecycleJobs(now: Date = new Date()): Promise<Lifecycl
     try {
       await sys.delete(s.sessions).where(or(lt(s.sessions.expiresAt, now), eq(s.sessions.revoked, true)));
       await sys.delete(s.a2aNonces).where(lt(s.a2aNonces.seenAt, new Date(now.getTime() - 15 * 60_000))).catch(() => undefined);
+      await sys.delete(s.serviceHealthSamples).where(lt(s.serviceHealthSamples.sampledAt, new Date(now.getTime() - 90 * 86_400_000))).catch(() => undefined);
     } catch (err) { result.errors.push(`system retention: ${err instanceof Error ? err.message : String(err)}`); }
 
     const subs = await sys.select().from(s.subscriptions).where(and(eq(s.subscriptions.isDemo, false), ne(s.subscriptions.status, 'cancelled')));
