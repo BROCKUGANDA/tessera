@@ -17,7 +17,8 @@ Baseline documents one directory up: `CURRENT_STATE_AUDIT`, `COMMERCIAL_READINES
 
 ## Security
 - Threat model, controls matrix, access policy, incident response, testing report.
-- Automated evidence: `npm test` 53/53; lint/build/secret scan pass; production RLS verify pass (51+18 tables, 2 orgs); logical+PITR restore pass; smoke 7/7; headers include CSP/HSTS/nosniff/referrer/permissions.
+- Automated evidence: `npm test` **74/74** (incl. 17 adversarial/privacy tests, 3 secret-rotation tests, 1 Paystack scheme-aware webhook test); lint/build/secret scan pass; production RLS verify pass (84 tables, 74 RLS/policies, 51+18 tables, 2 orgs, `2026-12-22T02:14:52Z`); logical+PITR restore pass; smoke 7/7; headers include CSP/HSTS/nosniff/referrer/permissions; DSAR E2E 12/12 (`operations/dsar_e2e_verification_2026-12-22.json`).
+- Added 2026-12-22: `operations/secret_rotation_runbook.md`, `privacy-ai/jurisdiction_applicability_matrix.md`, `operations/dsar_e2e_verification_2026-12-22.json`.
 - Open: independent pen test/DAST (CR-006), WorkOS webhook reconciliation (CR-005), 8 global/identity table access-governance review, shared state store (CR-012), hosted CI billing (CR-018), live auth (CR-019).
 
 ## Privacy & AI

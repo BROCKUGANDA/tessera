@@ -317,3 +317,63 @@ export function verifyPaystackWebhookSignature(
   const computed = crypto.createHmac('sha512', secret).update(raw).digest('hex');
   return timingSafeHexMatch(computed, signatureHeader.trim());
 }
+
+export interface PaystackWebhookHeaders {
+  /** `Paystack-Signature: t=<unix>,v1=<kid>:<hex>` (signed with the `whsec_` webhook signing secret). */
+  paystackSignature?: string;
+  /** Deprecated `X-Paystack-Signature` (HMAC-SHA512 over the raw body with the `sk_` secret key). */
+  xPaystackSignature?: string;
+}
+
+export interface PaystackWebhookSecrets {
+  /** `PAYSTACK_WEBHOOK_SECRET` (`whsec_...`) used for the `Paystack-Signature` header. */
+  webhookSigningSecret?: string;
+  /** `PAYSTACK_SECRET_KEY` (`sk_...`) used only for the deprecated `X-Paystack-Signature` header. */
+  secretKey?: string;
+}
+
+export interface PaystackWebhookVerification {
+  ok: boolean;
+  scheme: 'paystack-signature' | 'x-paystack-signature' | null;
+  reason?: string;
+}
+
+/**
+ * Scheme-correct Paystack webhook verification (Paystack docs: API Keys / Webhooks).
+ * The timestamped `Paystack-Signature` header is HMAC-SHA512 over `${t}.${rawBody}`
+ * keyed with the `whsec_` webhook signing secret; the deprecated `X-Paystack-Signature`
+ * header is HMAC-SHA512 over `rawBody` keyed with the `sk_` secret key. When
+ * `Paystack-Signature` is present it is authoritative and is never downgraded to the
+ * legacy header. Never verifies one header with the other scheme's secret.
+ */
+export function verifyPaystackWebhookRequest(
+  rawBody: Buffer | string,
+  headers: PaystackWebhookHeaders,
+  secrets: PaystackWebhookSecrets,
+  nowSeconds: number = Math.floor(Date.now() / 1000),
+): PaystackWebhookVerification {
+  const raw = typeof rawBody === 'string' ? Buffer.from(rawBody, 'utf8') : rawBody;
+  const newHeader = (headers.paystackSignature || '').trim();
+  if (newHeader) {
+    const signingSecret = (secrets.webhookSigningSecret || '').trim();
+    if (!signingSecret) {
+      return { ok: false, scheme: null, reason: 'PAYSTACK_WEBHOOK_SECRET is not configured to verify Paystack-Signature.' };
+    }
+    if (verifyPaystackWebhookSignature(raw, newHeader, signingSecret, nowSeconds)) {
+      return { ok: true, scheme: 'paystack-signature' };
+    }
+    return { ok: false, scheme: null, reason: 'Invalid Paystack-Signature.' };
+  }
+  const legacyHeader = (headers.xPaystackSignature || '').trim();
+  if (legacyHeader) {
+    const secretKey = (secrets.secretKey || '').trim();
+    if (!secretKey) {
+      return { ok: false, scheme: null, reason: 'PAYSTACK_SECRET_KEY is not configured to verify X-Paystack-Signature.' };
+    }
+    if (verifyPaystackWebhookSignature(raw, legacyHeader, secretKey, nowSeconds)) {
+      return { ok: true, scheme: 'x-paystack-signature' };
+    }
+    return { ok: false, scheme: null, reason: 'Invalid X-Paystack-Signature.' };
+  }
+  return { ok: false, scheme: null, reason: 'No Paystack signature header present.' };
+}

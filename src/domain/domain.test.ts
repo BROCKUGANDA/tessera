@@ -20,6 +20,7 @@ import {
   computeAuditEventHash,
   verifyAuditChain,
   verifyPaystackWebhookSignature,
+  verifyPaystackWebhookRequest,
   generatePrefixedToken,
   hashSecretToken,
 } from './securityGuards.ts';
@@ -475,6 +476,32 @@ test('Paystack timestamped Paystack-Signature header verifies freshness and reje
   assert.equal(verifyPaystackWebhookSignature(raw, header, secret, t + 301), false);
   assert.equal(verifyPaystackWebhookSignature(raw + ' ', header, secret, t + 30), false);
   assert.equal(verifyPaystackWebhookSignature(raw, `t=${t},v1=whk_test_1:${'0'.repeat(128)}`, secret, t + 30), false);
+});
+
+test('Paystack webhook request verification uses whsec for Paystack-Signature and sk for legacy X-Paystack-Signature, never mixing them', () => {
+  const whsec = 'whsec_test_signing_secret';
+  const sk = 'sk_live_test_secret_key';
+  const raw = Buffer.from(JSON.stringify({ event: 'charge.success', data: { reference: 'tsr_789' } }));
+  const t = 1760000000;
+  const newHeader = `t=${t},v1=whk_test_1:${crypto.createHmac('sha512', whsec).update(`${t}.`).update(raw).digest('hex')}`;
+  const legacy = crypto.createHmac('sha512', sk).update(raw).digest('hex');
+  const secrets = { webhookSigningSecret: whsec, secretKey: sk };
+
+  assert.deepEqual(verifyPaystackWebhookRequest(raw, { paystackSignature: newHeader }, secrets, t + 30), { ok: true, scheme: 'paystack-signature' });
+  assert.equal(verifyPaystackWebhookRequest(raw, { paystackSignature: newHeader }, { webhookSigningSecret: 'whsec_other', secretKey: sk }, t + 30).ok, false);
+  // Never verifies the new header with the sk secret
+  assert.equal(verifyPaystackWebhookRequest(raw, { paystackSignature: newHeader }, { secretKey: sk }, t + 30).ok, false);
+  assert.equal(verifyPaystackWebhookRequest(raw, { paystackSignature: newHeader }, secrets, t + 301).ok, false);
+
+  assert.deepEqual(verifyPaystackWebhookRequest(raw, { xPaystackSignature: legacy }, secrets), { ok: true, scheme: 'x-paystack-signature' });
+  assert.equal(verifyPaystackWebhookRequest(raw, { xPaystackSignature: legacy }, { webhookSigningSecret: whsec, secretKey: 'sk_live_other' }).ok, false);
+  // Never verifies the legacy header with the whsec secret
+  assert.equal(verifyPaystackWebhookRequest(raw, { xPaystackSignature: legacy }, { webhookSigningSecret: whsec }).ok, false);
+
+  // When Paystack-Signature is present it is authoritative: an invalid new header is not downgraded to a valid legacy one.
+  assert.equal(verifyPaystackWebhookRequest(raw, { paystackSignature: `t=${t},v1=whk_test_1:${'0'.repeat(128)}`, xPaystackSignature: legacy }, secrets, t + 30).ok, false);
+  assert.equal(verifyPaystackWebhookRequest(raw, { paystackSignature: newHeader, xPaystackSignature: 'bad' }, secrets, t + 30).ok, true);
+  assert.equal(verifyPaystackWebhookRequest(raw, {}, secrets, t + 30).ok, false);
 });
 
 test('CSV and vCard parsers extract contacts and CSV serializer neutralizes formula injection', () => {

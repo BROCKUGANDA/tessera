@@ -1,12 +1,24 @@
 # Security Testing Report
 
-**Date:** 2026-12-21  
-**Scope:** This pass's automated tests, static checks, local API/webhook probes, RLS script test; does not replace independent penetration testing.
+**Date:** 2026-12-22  
+**Scope:** Automated tests, static checks, local API/webhook probes, production RLS verification, DSAR E2E; does not replace independent penetration testing.
 
-## Executed
+## Update 2026-12-22 (this pass)
+
+- **New test files added to `npm test` (now 74/74 PASS):**
+  - `src/domain/adversarialPrivacy.test.ts` (17 tests) — privacy attack simulations: rejection/expiry/withdrawal non-leak across all non-revealed states, separate contact-share consent, stale-version/terminal replay rejection, non-participant role approval refusal, withdrawal pre/post reveal, revoked/expired/agent-revoked consent invalidation, no direct jump to revealed states, cross-tenant denial for every role/action, block/suppression/never_match overrides, private agent memory inaccessible to admins, human-only scopes/budgets/autonomy caps, MCP tool allowlist, prompt-injection neutralization, forged/replayed/stale/unsigned A2A messages, SSRF/non-HTTPS endpoints, blocked counterparty re-proposal, never_match/exclusions in matching.
+  - `src/domain/secretRotation.test.ts` (3 tests) — previous-key decryption, re-encryption detection, `SESSION_SECRET` overlap for session JWTs and MFA challenges.
+  - `src/domain/domain.test.ts` — new test for scheme-correct Paystack webhook verification (`verifyPaystackWebhookRequest`).
+- **Real defect fixed:** Paystack webhook verification used one secret for both signature schemes. Fixed in `verifyPaystackWebhookRequest` (whsec for `Paystack-Signature`, sk for legacy `X-Paystack-Signature`, new header authoritative). Local signed-webhook E2E 15/15 PASS after fix.
+- **Production least-privilege re-proof (in-network Render job):** `verify-rls.mjs` at `2026-12-22T02:14:52Z` — `tessera_app`, non-superuser, 84 tables, 74 RLS/74 policies, 51 tenant + 18 child checked × 2 orgs, `failures: []`.
+- **DSAR E2E verification:** `npm run verify:dsar-e2e -- --base=http://127.0.0.1:3300` 12/12 PASS at `2026-12-22T03:09:42Z` (`evidence/operations/dsar_e2e_verification_2026-12-22.json`).
+- **Secret rotation seams:** `MFA_SECRET_ENCRYPTION_KEY_PREVIOUS`, `WEBHOOK_SECRET_ENCRYPTION_KEY_PREVIOUS`, `SESSION_SECRET_PREVIOUS`; `scripts/reencrypt-secrets.ts` (dry-run/apply, idempotent); runbook `evidence/operations/secret_rotation_runbook.md`. Production rotation **not executed** (needs owner approval).
+- **Supply-chain/secret scan:** `npm run security:scan` PASS (307 tracked files).
+
+## Executed (earlier pass)
 
 1. `npm run lint` (`tsc --noEmit`) — PASS.
-2. `npm test` — 53/53 PASS (domain, introduction state/consent, edge fallbacks, MFA TOTP replay, A2A OAuth encryption/cache/SSRF, commercial ops support SLA/Paystack plan name/health alerts/finance reconciliation, retry policy).
+2. `npm test` — 53/53 PASS in the earlier pass; **74/74 PASS** after this pass (see update above).
 9. `npm run db:migrate` — forward-only idempotent migrations (`schema_migrations` ledger); applied `20261222_webauthn_challenges.sql` to production and verified passkey challenge persistence.
 10. Production `scripts/verify-rls.mjs` after migration (`2026-12-22T00:57:17Z`): `passed:true`, 84 tables, 74 RLS/policies, 51 tenant + 18 child tables × 2 orgs, failures `[]`.
 3. `npm run build` — PASS (Vite production bundle).

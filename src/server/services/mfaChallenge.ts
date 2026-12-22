@@ -10,10 +10,20 @@ export interface MfaChallengeClaims {
   jti: string;
 }
 
+function deriveKeyFrom(secret: string): Buffer {
+  return crypto.createHash('sha256').update(`${secret}:mfa-challenge`).digest();
+}
+
 function deriveKey(): Buffer | null {
   const secret = (process.env['SESSION_SECRET'] || '').trim();
   if (!secret) return null;
-  return crypto.createHash('sha256').update(`${secret}:mfa-challenge`).digest();
+  return deriveKeyFrom(secret);
+}
+
+function derivePreviousKey(): Buffer | null {
+  const secret = (process.env['SESSION_SECRET_PREVIOUS'] || '').trim();
+  if (!secret) return null;
+  return deriveKeyFrom(secret);
 }
 
 export function mintMfaChallenge(userId: string, ttlSeconds = 300): string | null {
@@ -35,10 +45,15 @@ export function verifyMfaChallenge(token: string): MfaChallengeClaims | null {
   const parts = String(token || '').split('.');
   if (parts.length !== 2) return null;
   const [payload, sig] = parts;
-  const expected = crypto.createHmac('sha256', key).update(payload).digest('base64url');
   const a = Buffer.from(sig, 'utf8');
-  const b = Buffer.from(expected, 'utf8');
-  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+  const keys = [key];
+  const previous = derivePreviousKey();
+  if (previous) keys.push(previous);
+  const valid = keys.some((candidate) => {
+    const b = Buffer.from(crypto.createHmac('sha256', candidate).update(payload).digest('base64url'), 'utf8');
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
+  });
+  if (!valid) return null;
   try {
     const claims = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as MfaChallengeClaims;
     if (!claims || typeof claims.sub !== 'string' || typeof claims.exp !== 'number' || typeof claims.jti !== 'string') {

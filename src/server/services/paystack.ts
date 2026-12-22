@@ -16,8 +16,14 @@ export function getPaystackPublicKey(): string {
   return (process.env['PAYSTACK_PUBLIC_KEY'] || '').trim();
 }
 
+/**
+ * Paystack webhook signing secret (`whsec_...`) used to verify the current
+ * `Paystack-Signature` header (HMAC-SHA512 over `${t}.${rawBody}`).
+ * The deprecated `X-Paystack-Signature` header is verified with the secret key
+ * (`PAYSTACK_SECRET_KEY`) instead — see verifyPaystackWebhookRequest().
+ */
 export function getPaystackWebhookSecret(): string {
-  return (process.env['PAYSTACK_WEBHOOK_SECRET'] || process.env['PAYSTACK_SECRET_KEY'] || '').trim();
+  return (process.env['PAYSTACK_WEBHOOK_SECRET'] || '').trim();
 }
 
 export function isPaystackConfigured(): boolean {

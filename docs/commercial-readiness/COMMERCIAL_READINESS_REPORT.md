@@ -13,7 +13,13 @@
 - **SLO baseline instrumentation:** `ENABLE_SLO_SAMPLES=true`; health monitor persists healthy/latency samples; first samples `2026-12-22T00:34:11Z`, `00:35:01Z` (2/2 healthy, 2ms). `npm run slo:report` reports UTC availability and `baselineComplete`; 30-day window completes **2027-01-21**.
 - **Auth/provider finding:** WorkOS API reachable (200), authorize endpoint returns live Google OAuth URL, invalid password 401. Live Magic Auth attempt for owner `otemaach@gmail.com` failed HTTP 400: `authentication_method_not_allowed — Magic Auth is disabled`. WorkOS has 0 users / 1 test organization; no fake user was created. Owner must enable Magic Auth or password sign-up/email verification in WorkOS and complete first sign-in.
 - **Deployment smoke:** post-deploy `/api/health` 200/connected; `smoke:prod` 7/7 at `2026-12-22T00:34:37Z`; Render logs clean; health check path `/api/health`.
-- **Local quality:** `npm run lint` PASS; `npm test` **53/53 PASS**; `npm run build` PASS; `npm run security:scan` PASS.
+- **Local quality:** `npm run lint` PASS; `npm test` **74/74 PASS** (incl. `adversarialPrivacy.test.ts` 17 tests, `secretRotation.test.ts` 3 tests, Paystack scheme-aware webhook test); `npm run build` PASS; `npm run security:scan` PASS.
+- **Additional independent verification 2026-12-22 (02:12–03:10 UTC, deploy `d97215a` live 01:32:54Z):**
+  - `verify-rls.mjs` re-run as in-network Render job `job-dcktq2ifngtc739bfe1g` at `02:14:52Z`: `tessera_app`, `superuser:false`, `bypassRls:false`, `createRole:false`, 84 tables, 74 RLS/74 policies, 51 tenant + 18 child × 2 orgs, `passed:true`, `failures:[]`.
+  - **Paystack webhook verification defect fixed:** single-secret verification could not validate both signature schemes; new `verifyPaystackWebhookRequest()` uses `whsec_` for `Paystack-Signature` and `sk_` for legacy `X-Paystack-Signature` (new header authoritative). Local signed-webhook E2E 15/15 PASS. Live account still has 0 settled transactions (10 abandoned) — CR-003/CR-020 remain open.
+  - **DSAR E2E verified:** `scripts/verify-dsar-e2e.ts` 12/12 PASS (`03:09:42Z`), output in `evidence/operations/dsar_e2e_verification_2026-12-22.json`.
+  - **Secret-rotation seams + runbook:** `*_PREVIOUS` key overlap for MFA/webhook encryption and session JWTs, `scripts/reencrypt-secrets.ts`, `evidence/operations/secret_rotation_runbook.md`; production rotation not executed (owner approval required).
+  - **Jurisdiction applicability matrix:** `evidence/privacy-ai/jurisdiction_applicability_matrix.md` (Uganda PDPO/DPPA Cap. 97 registration & breach, EU/UK GDPR, EU AI Act timeline, US state laws, controller/processor roles per activity; counsel review required).
 
 ## Outstanding blockers
 

@@ -45,7 +45,7 @@
 
 - `npm run security:scan`: **PASS** after narrow public Firebase web config allowlist.
 - `npm run lint`: **PASS** (`tsc --noEmit`).
-- `npm test`: **53/53 PASS** (later hardened commits; see addenda below).
+- `npm test`: **74/74 PASS** as of 2026-12-22 (53 earlier + 17 adversarial privacy + 3 secret rotation + 1 Paystack scheme-aware webhook test).
 - `npm run build`: **PASS**.
 - `npm run db:apply-rls` against local staging: **PASS** (`50` tenant tables, `5` public tables, no data change).
 - Local lifecycle purge test: temporary `pending_deletion` user older than grace period created and purged; organization cascade cleanup verified.
@@ -80,5 +80,5 @@ Tessera is a substantial modular application with real consent, matching, agent-
 - **Paystack security/finance:** new timestamped `Paystack-Signature` verification with 300s replay window + legacy header fallback; refund/dispute webhooks write `billing_adjustments` and void invoices on adverse outcomes; `finance:export` includes invoices/payments/adjustments with tax ID/country. Live reconciliation `00:32:11Z`: 0 local settled, 10 remote abandoned, adjustments `[]`, mismatches `[]`, `reconciled:true`; export summary rows 0. Live paid checkout remains unverified (CR-020).
 - **SLO baseline instrumentation:** `ENABLE_SLO_SAMPLES=true`; first persisted samples `00:34:11Z`/`00:35:01Z` (2/2 healthy, 2ms); `slo:report` uses UTC formatting; 30-day baseline ends 2027-01-21.
 - **Auth provider blocker:** WorkOS Magic Auth attempt returned HTTP 400 `authentication_method_not_allowed — Magic Auth is disabled`; WorkOS still 0 users/1 test org. No fake user created; enable Magic Auth or password sign-up/verification in WorkOS and complete real owner auth.
-- **Tests:** lint PASS, 53/53 tests PASS, build PASS, security scan PASS.
+- **Tests:** lint PASS, 74/74 tests PASS (incl. adversarial privacy + secret rotation + Paystack scheme-aware webhook), build PASS, security scan PASS.
 - **Gates unchanged:** A CONDITIONAL PASS; B BLOCKED ON EVIDENCE; C BLOCKED. See `COMMERCIAL_READINESS_REPORT.md` / `CRITICAL_RISK_REGISTER.md` for remaining external conditions.

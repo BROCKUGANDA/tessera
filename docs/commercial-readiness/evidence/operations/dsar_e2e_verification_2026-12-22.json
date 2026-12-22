@@ -1,0 +1,159 @@
+{
+  "checkedAt": "2026-12-22T03:09:42.021Z",
+  "base": "http://127.0.0.1:3300",
+  "ok": true,
+  "steps": [
+    {
+      "name": "session_me",
+      "ok": true,
+      "detail": {
+        "status": 200,
+        "role": "org_admin",
+        "email": "dsar.e2e@example.test"
+      }
+    },
+    {
+      "name": "privacy_overview",
+      "ok": true,
+      "detail": {
+        "consents": 1,
+        "blocks": 1
+      }
+    },
+    {
+      "name": "privacy_export_contains_user_data",
+      "ok": true,
+      "detail": {
+        "keys": [
+          "exportedAt",
+          "isDemoWorkspace",
+          "account",
+          "profile",
+          "intents",
+          "offers",
+          "consentRecords",
+          "blocks",
+          "agentMemories",
+          "relationshipNotes",
+          "relationships",
+          "followUpTasks",
+          "meetings",
+          "savedViews"
+        ],
+        "exportedAt": "2026-12-22T03:09:40.648Z"
+      }
+    },
+    {
+      "name": "compliance_request_create_and_org_update",
+      "ok": true,
+      "detail": {
+        "id": "creq_cc99f1df4487",
+        "statuses": [
+          "received",
+          "in_review",
+          "fulfilled"
+        ]
+      }
+    },
+    {
+      "name": "platform_admin_sees_and_updates_request",
+      "ok": true,
+      "detail": {
+        "status": "in_review",
+        "reviewNote": "DSAR E2E platform review note"
+      }
+    },
+    {
+      "name": "deletion_request_sets_pending_and_revokes_consent",
+      "ok": true,
+      "detail": {
+        "status": "pending_deletion",
+        "consentRevoked": true,
+        "graceDays": 30,
+        "scheduledDeletionAt": "2027-01-21T03:09:40.868Z"
+      }
+    },
+    {
+      "name": "write_locked_while_pending_deletion",
+      "ok": true,
+      "detail": {
+        "status": 423,
+        "code": "ACCOUNT_PENDING_DELETION"
+      }
+    },
+    {
+      "name": "export_still_allowed_while_pending_deletion",
+      "ok": true,
+      "detail": {
+        "exportStatus": 200,
+        "accountStatus": "pending_deletion"
+      }
+    },
+    {
+      "name": "deletion_cancel_restores_writes",
+      "ok": true,
+      "detail": {
+        "cancelStatus": "active",
+        "writeAfterCancel": 201
+      }
+    },
+    {
+      "name": "audit_trail_records_privacy_actions",
+      "ok": true,
+      "detail": {
+        "auditCount": 7,
+        "actions": [
+          "privacy.block_added",
+          "privacy.account_deletion_cancelled",
+          "privacy.data_exported",
+          "privacy.account_deletion_requested",
+          "platform.compliance_request_updated",
+          "compliance.request_submitted"
+        ]
+      }
+    },
+    {
+      "name": "grace_period_purge_removes_account_and_data",
+      "ok": true,
+      "detail": {
+        "lifecycle": {
+          "purgedAccounts": 1,
+          "skippedAccounts": 0,
+          "purgedOrganizations": 0,
+          "retentionRowsDeleted": 0,
+          "billingTransitions": 0,
+          "errors": [],
+          "expiredProposals": 0,
+          "expiredConsents": 0
+        },
+        "remaining": {
+          "users": 0,
+          "user_profiles": 0,
+          "organization_members": 0,
+          "consent_records": 0,
+          "blocks": 0,
+          "agent_memories": 0,
+          "saved_views": 0,
+          "agents": 0,
+          "subscriptions": 0,
+          "organizations": 0
+        }
+      }
+    },
+    {
+      "name": "last_admin_safeguard_blocks_purge_and_records_security_event",
+      "ok": true,
+      "detail": {
+        "lifecycle": {
+          "purgedAccounts": 0,
+          "skippedAccounts": 1,
+          "errors": []
+        },
+        "event": {
+          "event_type": "privacy.deletion_blocked_last_admin",
+          "summary": "Scheduled account deletion paused: user is last active organization administrator. Reassign admin first."
+        }
+      }
+    }
+  ]
+}

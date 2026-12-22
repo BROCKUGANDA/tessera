@@ -26,13 +26,25 @@ The app runs without optional AI/email/billing keys — those features report "n
 
 ### Database / RLS
 
-Apply the schema with Drizzle Kit using the admin credentials in `.env`:
+Apply the schema for local development with Drizzle Kit using the admin credentials in `.env` (dev only; it drops RLS policies, so re-run RLS afterwards):
 
 ```bash
 npx drizzle-kit push --config=src/db/drizzle.config.ts
 ```
 
-Production should additionally apply the tenant RLS policies and least-privilege roles documented in `AUDIT_RLS.md` / `AUDIT_RLS_LEASTPRIV.md`. The runtime connection role must not own the tables and must be able to `SET ROLE platform_admin` only through the server wrapper.
+Production schema changes use the forward-only, idempotent SQL migrations in `scripts/migrations/` with the `schema_migrations` ledger:
+
+```bash
+npm run db:migrate               # apply pending SQL migrations (SQL_ADMIN_* preferred)
+npm run db:apply-rls            # apply tenant RLS policies + platform_admin/tessera_app grants
+npm run db:verify-rls           # prove tenant isolation as the runtime role
+```
+
+On Render, `preDeployCommand: node scripts/db-pre-deploy.mjs` runs migrations and RLS before every deploy. Production runtime uses the least-privilege `tessera_app` role (non-superuser, no BYPASSRLS); tenant policies scope by `app.tenant_id` and `platform_admin` bypass is wrapper-only (`SET ROLE platform_admin`, always reset). Documented RLS exceptions are in `docs/commercial-readiness/evidence/security/RLS_EXCEPTIONS_DISCLOSURE.md`.
+
+### Secret rotation
+
+Encryption keys and `SESSION_SECRET` support overlap rotation via `MFA_SECRET_ENCRYPTION_KEY_PREVIOUS`, `WEBHOOK_SECRET_ENCRYPTION_KEY_PREVIOUS` and `SESSION_SECRET_PREVIOUS`; re-encrypt stored envelopes with `npm run secrets:reencrypt -- --apply`. Full procedure: `docs/commercial-readiness/evidence/operations/secret_rotation_runbook.md`.
 
 ## Scripts
 
@@ -42,8 +54,13 @@ Production should additionally apply the tenant RLS policies and least-privilege
 | `npm start` | Start the server (`NODE_ENV=production` serves built `dist/`) |
 | `npm run build` | Build the client bundle into `dist/` |
 | `npm run lint` | TypeScript type check (`tsc --noEmit`) |
-| `npm test` | Run unit/prevention tests (domain, edge cases, retry policy, A2A OAuth) |
+| `npm test` | Run unit/prevention tests (domain, adversarial privacy, secret rotation, edge cases, retry policy, A2A OAuth) |
 | `npm run check` | lint + test + build |
+| `npm run db:migrate` / `db:apply-rls` / `db:verify-rls` | Forward-only migrations, RLS policies/grants, production isolation proof |
+| `npm run secrets:reencrypt` | Dry-run/`--apply` re-encryption of stored envelopes after a key rotation |
+| `npm run verify:dsar-e2e` | Local end-to-end DSAR/privacy verification (`-- --base=http://127.0.0.1:3300`; refuses non-local targets) |
+| `npm run smoke:prod` | Live production smoke checks (health, status, OpenAPI, webhook/SCIM/platform rejection, headers) |
+| `npm run security:scan` | Secret scanning over tracked files |
 
 ## Environment
 

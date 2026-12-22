@@ -13,11 +13,11 @@ import {
   type CurrencyCode,
   type PlanKey,
 } from '../../domain/billingAndTools.ts';
-import { verifyPaystackWebhookSignature } from '../../domain/securityGuards.ts';
+import { verifyPaystackWebhookRequest } from '../../domain/securityGuards.ts';
 import { requireRole, type AuthedRequest } from '../middleware/auth.ts';
 import { appendAuditEvent, recordSecurityEvent } from '../services/audit.ts';
 import { sendPaymentFailedEmail } from '../services/email.ts';
-import { activateSubscriptionFromTransaction, ensurePaystackPlan, expectedRenewalCharge, getPaystackMode, getPaystackWebhookSecret, initializePaystackTransaction, isPaystackConfigured, parsePaystackPlanName, paystackPlanName, verifyPaystackTransaction } from '../services/paystack.ts';
+import { activateSubscriptionFromTransaction, ensurePaystackPlan, expectedRenewalCharge, getPaystackMode, getPaystackSecret, getPaystackWebhookSecret, initializePaystackTransaction, isPaystackConfigured, parsePaystackPlanName, paystackPlanName, verifyPaystackTransaction } from '../services/paystack.ts';
 
 const quoteSchema = z.object({
   planKey: z.enum(['professional', 'team', 'network', 'enterprise']),
@@ -73,10 +73,21 @@ function webhookString(v: unknown): string { return typeof v === 'string' ? v : 
 export function createPaystackWebhookHandler() {
   return async (req: Request, res: Response): Promise<void> => {
     const rawBody = Buffer.isBuffer(req.body) ? req.body : Buffer.from(typeof req.body === 'string' ? req.body : JSON.stringify(req.body || ''), 'utf8');
-    const sig = (req.headers['paystack-signature'] as string | undefined) || (req.headers['x-paystack-signature'] as string | undefined);
-    const secret = getPaystackWebhookSecret();
-    if (!secret) { res.status(503).json({ error: 'Paystack webhook secret is not configured.' }); return; }
-    if (!verifyPaystackWebhookSignature(rawBody, sig, secret)) {
+    const verification = verifyPaystackWebhookRequest(
+      rawBody,
+      {
+        paystackSignature: req.headers['paystack-signature'] as string | undefined,
+        xPaystackSignature: req.headers['x-paystack-signature'] as string | undefined,
+      },
+      {
+        webhookSigningSecret: getPaystackWebhookSecret(),
+        secretKey: getPaystackSecret(),
+      },
+    );
+    if (!verification.ok) {
+      if (verification.reason?.includes('not configured')) {
+        res.status(503).json({ error: 'Paystack webhook secret is not configured.' }); return;
+      }
       await bypassScope(() => db.insert(s.webhookEvents).values({ id: `wev_${crypto.randomBytes(6).toString('hex')}`, organizationId: null, providerKey: 'paystack', eventType: 'invalid_signature', signatureVerified: false, status: 'rejected', payloadSummary: 'Rejected invalid Paystack signature.' }).catch((e) => console.error('Webhook event insert failed:', e instanceof Error ? e.message : e)));
       res.status(401).json({ error: 'Invalid webhook signature.' }); return;
     }

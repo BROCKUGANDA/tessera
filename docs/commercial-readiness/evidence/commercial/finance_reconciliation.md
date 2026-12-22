@@ -8,11 +8,11 @@
 - `scripts/reconcile-paystack.ts` (`npm run finance:reconcile`): queries live non-demo `paystack_transactions`, paginates Paystack `GET /transaction`, compares settlements, and reports `billing_adjustments` counts by kind/status.
 - `scripts/finance-export.ts` (`npm run finance:export -- --from=YYYY-MM-DD --to=YYYY-MM-DD` or `--summary`): exports invoices, live payments, and refund/dispute adjustments with billing `tax_id` / `billing_country` columns for finance/tax processing. Tax rates/filings remain finance/legal configuration.
 - Webhook handling:
-  - Supports Paystack current timestamped `Paystack-Signature` (HMAC-SHA512 over `${t}.${rawBody}`, 300s replay window) and legacy `X-Paystack-Signature`.
+  - Supports Paystack current timestamped `Paystack-Signature` (HMAC-SHA512 over `${t}.${rawBody}` with the `whsec_` webhook signing secret, 300s replay window) and legacy `X-Paystack-Signature` (HMAC-SHA512 over the raw body with the `sk_` secret key), selected by header scheme in `verifyPaystackWebhookRequest()`; `Paystack-Signature` is authoritative when present.
   - `refund.pending|processed|failed` → `billing_adjustments` ledger; processed refund marks transaction `refunded` and invoice `void`.
   - `charge.dispute.create|remind|resolve` → dispute adjustment/audit/security event; adverse resolution marks transaction `refunded` and invoice `void`.
 - Idempotency via deterministic webhook event deduplication and adjustment lookup by `paystack_event_id`.
-- Unit tests: reconciliation mismatches + timestamped signature freshness/replay/tamper (`53/53` tests pass).
+- Unit tests: reconciliation mismatches + timestamped signature freshness/replay/tamper + scheme-correct `verifyPaystackWebhookRequest` (`74/74` tests pass as of 2026-12-22).
 
 ## Production read-only evidence
 

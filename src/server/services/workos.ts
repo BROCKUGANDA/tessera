@@ -16,6 +16,10 @@ export function workosClientId(): string {
 
 // ── Session JWT (HS256, signed with SESSION_SECRET) ─────────────────────────
 // Issued after a successful WorkOS SSO callback and accepted by requireAuth.
+// Rotation: new sessions and MFA challenges use SESSION_SECRET; verification also
+// accepts SESSION_SECRET_PREVIOUS so a secret can be rotated without logging out
+// every active session. Drop *_PREVIOUS once the old session TTL has elapsed.
+// See docs/commercial-readiness/evidence/operations/secret_rotation_runbook.md.
 
 const SESSION_ISSUER = 'tessera-sso';
 
@@ -52,9 +56,16 @@ export function verifySessionJwt(token: string): SessionClaims | null {
   try {
     const header = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf8')) as { alg?: string };
     if (header.alg !== 'HS256') return null;
-    const expected = crypto.createHmac('sha256', secret).update(`${parts[0]}.${parts[1]}`).digest();
     const provided = Buffer.from(parts[2], 'base64url');
-    if (expected.length !== provided.length || !crypto.timingSafeEqual(expected, provided)) return null;
+    const signingInput = `${parts[0]}.${parts[1]}`;
+    const candidateSecrets = [secret];
+    const previous = (process.env['SESSION_SECRET_PREVIOUS'] || '').trim();
+    if (previous && previous !== secret) candidateSecrets.push(previous);
+    const signatureValid = candidateSecrets.some((candidate) => {
+      const expected = crypto.createHmac('sha256', candidate).update(signingInput).digest();
+      return expected.length === provided.length && crypto.timingSafeEqual(expected, provided);
+    });
+    if (!signatureValid) return null;
     const claims = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as SessionClaims;
     if (claims.iss !== SESSION_ISSUER) return null;
     if (typeof claims.exp !== 'number' || claims.exp <= 0) return null;
