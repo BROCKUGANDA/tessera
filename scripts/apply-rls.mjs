@@ -13,16 +13,23 @@ async function main() {
   for (const { table_name: table } of tenantTables) {
     await client.query(`ALTER TABLE public."${table}" ENABLE ROW LEVEL SECURITY`);
     await client.query(`DROP POLICY IF EXISTS tenant_isolation ON public."${table}"`);
-    await client.query(`CREATE POLICY tenant_isolation ON public."${table}" USING (organization_id = current_setting('app.tenant_id', true)::text) WITH CHECK (organization_id = current_setting('app.tenant_id', true)::text)`);
+    await client.query(`CREATE POLICY tenant_isolation ON public."${table}" USING (current_user = 'platform_admin' OR organization_id = current_setting('app.tenant_id', true)::text) WITH CHECK (current_user = 'platform_admin' OR organization_id = current_setting('app.tenant_id', true)::text)`);
   }
   for (const { table_name: table } of globalTables) {
     await client.query(`ALTER TABLE public."${table}" ENABLE ROW LEVEL SECURITY`);
     await client.query(`DROP POLICY IF EXISTS public_access ON public."${table}"`);
     await client.query(`CREATE POLICY public_access ON public."${table}" USING (true) WITH CHECK (true)`);
   }
-  await client.query(`DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='platform_admin') THEN CREATE ROLE platform_admin BYPASSRLS NOLOGIN; END IF; END $$;`);
+  // Render/Cloud SQL application users are not superusers and cannot create
+  // BYPASSRLS roles. Use a NOLOGIN role that policies explicitly recognise on
+  // current_user, granted to the app role for the app's audited bypassScope path.
+  await client.query(`DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='platform_admin') THEN CREATE ROLE platform_admin NOLOGIN; END IF; END $$;`);
+  await client.query('GRANT USAGE ON SCHEMA public TO platform_admin');
   await client.query('GRANT ALL ON ALL TABLES IN SCHEMA public TO platform_admin');
   await client.query('GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO platform_admin');
+  await client.query('GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA public TO platform_admin');
+  await client.query('ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO platform_admin');
+  await client.query('ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON SEQUENCES TO platform_admin');
   if (APP_ROLE) {
     const exists = await client.query('SELECT 1 FROM pg_roles WHERE rolname=$1', [APP_ROLE]);
     if (exists.rowCount === 0) throw new Error(`APP_DB_USER=${APP_ROLE} does not exist.`);
@@ -30,7 +37,11 @@ async function main() {
     await client.query(`GRANT USAGE ON SCHEMA public TO ${q}`);
     await client.query(`GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO ${q}`);
     await client.query(`GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO ${q}`);
+    await client.query(`GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA public TO ${q}`);
     await client.query(`GRANT platform_admin TO ${q}`);
+    await client.query(`ALTER ROLE ${q} LOGIN NOCREATEDB NOCREATEROLE`);
+    await client.query(`ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO ${q}`);
+    await client.query(`ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO ${q}`);
   }
   await client.query('COMMIT');
   console.log(JSON.stringify({ ok: true, tenantTables: tenantTables.length, publicTables: globalTables.length, appRole: APP_ROLE || null }));

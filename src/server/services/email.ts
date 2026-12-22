@@ -16,10 +16,15 @@ export function cleanHeader(value: unknown): string {
 }
 
 const RESEND_API_KEY = (process.env['RESEND_API_KEY'] || '').trim();
-const RESEND_FROM = process.env['RESEND_FROM'] || 'Tessera by AI Azimara <contact@tessera.aiazimara.com>';
+const RESEND_FROM = process.env['RESEND_FROM'] || 'Tessera by AI Azimara <contact@aiazimara.com>';
 const RESEND_REPLY_TO = process.env['RESEND_REPLY_TO'] || 'founder@aiazimara.com';
 export function appUrl(): string {
   return (process.env['APP_URL'] || 'https://tessera.aiazimara.com').trim().replace(/\/$/, '');
+}
+
+/** Routed owner for support/compliance/alert notifications (pilot on-call). */
+export function supportOpsEmail(): string {
+  return (process.env['SUPPORT_OPS_EMAIL'] || process.env['PLATFORM_ADMIN_EMAIL'] || 'otemaach@gmail.com').trim();
 }
 
 export function isEmailConfigured(): boolean {

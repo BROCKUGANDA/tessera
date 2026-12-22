@@ -21,7 +21,7 @@ import {
 import { encryptWebhookSecret, decryptWebhookSecret } from '../services/webhookSecrets.ts';
 import { requireRole, type AuthedRequest } from '../middleware/auth.ts';
 import { appendAuditEvent } from '../services/audit.ts';
-import { sendComplianceRequestConfirmationEmail, sendInvitationEmail, sendOpsNotificationEmail } from '../services/email.ts';
+import { sendComplianceRequestConfirmationEmail, sendInvitationEmail, sendOpsNotificationEmail, supportOpsEmail } from '../services/email.ts';
 import { featureGate, seatRoom, usageGate } from '../services/entitlements.ts';
 import { roleConsumesSeat } from '../../domain/entitlements.ts';
 
@@ -1013,7 +1013,7 @@ export function createEnterpriseRouter(): Router {
       const label =
         ({ dpa: 'DPA', security_pack: 'Security architecture pack', dsar_export: 'Data subject access export', dsar_delete: 'Data subject deletion' } as Record<string, string>)[parsed.data.requestType] || parsed.data.requestType;
       void sendComplianceRequestConfirmationEmail(actor.email, actor.displayName, label).catch((e) => console.error('Compliance request confirmation email failed:', e instanceof Error ? e.message : e));
-      void sendOpsNotificationEmail((process.env['SUPPORT_OPS_EMAIL'] || 'founder@aiazimara.com').trim(), `Compliance request ${label} from ${org?.name || 'a workspace'}`, created.id).catch((e) => console.error('Compliance request ops notification failed:', e instanceof Error ? e.message : e));
+      void sendOpsNotificationEmail(supportOpsEmail(), `Compliance request ${label} from ${org?.name || 'a workspace'}`, created.id).catch((e) => console.error('Compliance request ops notification failed:', e instanceof Error ? e.message : e));
       await appendAuditEvent({
         organizationId: actor.organizationId,
         actorUserId: actor.userId,

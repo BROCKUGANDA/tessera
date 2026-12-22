@@ -40,6 +40,7 @@ import { getPaystackMode, isPaystackConfigured } from './src/server/services/pay
 import { webhookEncryptionConfigured } from './src/server/services/webhookSecrets.ts';
 import { startRetryConsumer } from './src/server/services/agentTaskRetry.ts';
 import { startLifecycleScheduler } from './src/server/services/lifecycle.ts';
+import { startHealthMonitor } from './src/server/services/healthMonitor.ts';
 import { tenantLocked } from './src/domain/edgeFallbacks.ts';
 import type { RoleKey } from './src/domain/policyEngine.ts';
 
@@ -211,7 +212,7 @@ async function start() {
           console.error('Contact confirmation email failed:', e instanceof Error ? e.message : e),
         );
         // Notify founder/ops of every inquiry (demo, contact, enterprise)
-        m.sendOpsNotificationEmail('founder@aiazimara.com', `${({ demo: 'Demo', contact: 'Contact', enterprise: 'Enterprise' } as Record<string, string>)[parsed.data.requestType] || parsed.data.requestType}: ${parsed.data.fullName} (${parsed.data.organizationName || 'n/a'})`, id).catch((e) =>
+        m.sendOpsNotificationEmail(m.supportOpsEmail(), `${({ demo: 'Demo', contact: 'Contact', enterprise: 'Enterprise' } as Record<string, string>)[parsed.data.requestType] || parsed.data.requestType}: ${parsed.data.fullName} (${parsed.data.organizationName || 'n/a'})`, id).catch((e) =>
           console.error('Contact ops notification email failed:', e instanceof Error ? e.message : e),
         );
       }).catch((e) => console.error('Email module load failed:', e instanceof Error ? e.message : e));
@@ -241,10 +242,10 @@ async function start() {
       overall: dbStatus === 'operational' ? 'operational' : 'degraded',
       timestamp: new Date().toISOString(),
       uptimeSeconds: Math.floor(process.uptime()),
-      region: 'europe-west2',
+      region: 'eu-central-1',
       components: [
         { name: 'Core API & Consent Engine', status: 'operational', detail: '18-state version-locked coordinator' },
-        { name: 'PostgreSQL (Cloud SQL)', status: dbStatus, detail: dbStatus === 'operational' ? `${latencyMs} ms probe` : 'Unavailable' },
+        { name: 'PostgreSQL (Render · Frankfurt)', status: dbStatus, detail: dbStatus === 'operational' ? `${latencyMs} ms probe` : 'Unavailable' },
         { name: 'AI Orchestration (Gemini)', status: isAiConfigured() ? 'operational' : 'optional_unconfigured', detail: isAiConfigured() ? 'Configured (store=false)' : 'Manual mode active' },
         { name: 'Paystack Billing Gateway', status: isPaystackConfigured() ? 'operational' : 'optional_unconfigured', detail: isPaystackConfigured() ? `Configured (${getPaystackMode()})` : 'Requires PAYSTACK_SECRET_KEY' },
         { name: 'A2A & SCIM 2.0 Endpoints', status: 'operational', detail: 'Signed HMAC + bearer token auth' },
@@ -305,7 +306,7 @@ async function start() {
         m.sendComplianceRequestConfirmationEmail(parsed.data.requesterEmail, parsed.data.requesterName, ({ dpa: 'DPA', security_pack: 'Security architecture pack' } as Record<string, string>)[parsed.data.requestType] || parsed.data.requestType).catch((e) =>
           console.error('Compliance confirmation email failed:', e instanceof Error ? e.message : e),
         );
-        m.sendOpsNotificationEmail('founder@aiazimara.com', `${({ dpa: 'DPA', security_pack: 'Security architecture pack' } as Record<string, string>)[parsed.data.requestType] || parsed.data.requestType}: ${parsed.data.companyName} (${parsed.data.requesterName})`, id).catch((e) =>
+        m.sendOpsNotificationEmail(m.supportOpsEmail(), `${({ dpa: 'DPA', security_pack: 'Security architecture pack' } as Record<string, string>)[parsed.data.requestType] || parsed.data.requestType}: ${parsed.data.companyName} (${parsed.data.requesterName})`, id).catch((e) =>
           console.error('Compliance ops notification email failed:', e instanceof Error ? e.message : e),
         );
       }).catch((e) => console.error('Email module load failed:', e instanceof Error ? e.message : e));
@@ -535,6 +536,7 @@ async function start() {
   // Bounded retry + dead-letter consumer over agent_task_retries (opt out via env).
   startRetryConsumer();
   startLifecycleScheduler();
+  startHealthMonitor();
 
   // Production environment validation: fail fast instead of silently running with
   // insecure or misbound security configuration (rule: no insecure fallbacks).
@@ -544,12 +546,13 @@ async function start() {
     if (!sessionSecret || sessionSecret.length < 32) problems.push('SESSION_SECRET must be set to 32+ random characters in production.');
     const rpId = (process.env['WEBAUTHN_RP_ID'] || '').trim();
     if (!rpId || rpId === 'localhost') problems.push('WEBAUTHN_RP_ID must be set to the production relying-party domain in production.');
+    const rpOrigin = (process.env['WEBAUTHN_ORIGIN'] || '').trim();
+    if (!rpOrigin || rpOrigin.includes('localhost')) problems.push('WEBAUTHN_ORIGIN must be set to the production HTTPS origin in production.');
+    if (!(process.env['MFA_SECRET_ENCRYPTION_KEY'] || '').trim()) problems.push('MFA_SECRET_ENCRYPTION_KEY must be set in production (TOTP seeds fail closed without it).');
+    if (!(process.env['WEBHOOK_SECRET_ENCRYPTION_KEY'] || '').trim()) problems.push('WEBHOOK_SECRET_ENCRYPTION_KEY must be set in production (webhook signing secrets must be encrypted at rest).');
     if (problems.length > 0) {
       console.error('Production environment validation failed:\n' + problems.map((p) => ' - ' + p).join('\n'));
       process.exit(1);
-    }
-    if (!(process.env['MFA_SECRET_ENCRYPTION_KEY'] || '').trim()) {
-      console.error('[config] WARNING: MFA_SECRET_ENCRYPTION_KEY not set in production. TOTP enrollment fails closed (configured:false) until the key is configured; the service continues.');
     }
   }
 

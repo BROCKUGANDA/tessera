@@ -8,9 +8,6 @@ services:
     preDeployCommand: node scripts/db-pre-deploy.mjs
     startCommand: npm start
     healthCheckPath: /api/health
-    customDomains:
-      - tessera.aiazimara.com
-      - www.tessera.aiazimara.com
     envVars:
       - key: NODE_ENV
         value: production
@@ -52,8 +49,24 @@ services:
         value: tessera.aiazimara.com
       - key: WEBAUTHN_ORIGIN
         value: https://tessera.aiazimara.com
+      - key: MFA_SECRET_ENCRYPTION_KEY
+        sync: false
+      - key: WEBHOOK_SECRET_ENCRYPTION_KEY
+        sync: false
+      - key: RESEND_API_KEY
+        sync: false
+      - key: RESEND_FROM
+        value: Tessera by AI Azimara <contact@aiazimara.com>
+      - key: RESEND_REPLY_TO
+        value: founder@aiazimara.com
+      - key: SUPPORT_OPS_EMAIL
+        value: otemaach@gmail.com
+      - key: ENABLE_HEALTH_ALERTS
+        value: "true"
       - key: ENABLE_LIFECYCLE_JOBS
-        value: "false"
+        value: "true"
+      - key: LIFECYCLE_SCHEDULER_CONFIRMED
+        value: "true"
       - key: PRIVACY_DELETION_GRACE_DAYS
         value: "30"
       - key: BILLING_DUNNING_GRACE_DAYS
