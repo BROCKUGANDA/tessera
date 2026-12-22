@@ -1,12 +1,12 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Link, Navigate, useNavigate, useSearchParams } from 'react-router-dom';
-import { ArrowLeft, ArrowRight, Check, Eye, EyeOff, LayoutDashboard, MailCheck, ShieldCheck } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Check, Eye, EyeOff, MailCheck, ShieldCheck } from 'lucide-react';
 import { TesseraMark } from '../../components/brand/TesseraMark';
 import { ASSETS, EditorialImage } from '../../lib/assets.tsx';
 import { Alert, Button, Field, Input } from '../../components/ui';
 import { useAuth } from '../../lib/auth';
 import { apiJson } from '../../lib/firebase';
-import { dashboardPathForRole, roleLabel } from '../../lib/dashboard';
+import { dashboardPathForRole } from '../../lib/dashboard';
 import { evaluatePasswordStrength } from '../../domain/billingAndTools';
 
 type AuthVariant = 'sign-in' | 'sign-up' | 'verify' | 'recover' | 'reset' | 'invitation';
@@ -285,20 +285,10 @@ export function AuthPage({ variant }: { variant: AuthVariant }) {
           </span>
         </div>
 
-        <div className="relative z-10 max-w-md space-y-5">
+        <div className="relative z-10 max-w-md space-y-4">
           <p className="font-display text-3xl font-normal leading-snug text-salon-ivory xl:text-4xl">
             “Discover privately. Evaluate intelligently. Request permission. Connect mutually.”
           </p>
-          <div className="grid gap-2.5 border-t border-salon-ivory/15 pt-5 text-xs text-salon-blush/85">
-            <div className="flex items-center gap-2.5">
-              <LayoutDashboard className="h-4 w-4 shrink-0 text-salon-gold" aria-hidden="true" />
-              <span>Role-aware routing to Member, Organization Admin or Platform Ops dashboards</span>
-            </div>
-            <div className="flex items-center gap-2.5">
-              <ShieldCheck className="h-4 w-4 shrink-0 text-salon-gold" aria-hidden="true" />
-              <span>Signed sessions, hashed passwords and strict server-side RBAC gates</span>
-            </div>
-          </div>
           <p className="text-[11px] text-salon-blush/65">Tessera · An independent venture by AI Azimara</p>
         </div>
       </div>
@@ -343,7 +333,7 @@ export function AuthPage({ variant }: { variant: AuthVariant }) {
                   </p>
                   {me && !me.actor.isSandbox && invitePreview.status === 'pending' && (
                     <div className="pt-2">
-                      <Button variant="primary" className="w-full" loading={acceptingInvite} onClick={handleAcceptInvitation}>
+                      <Button variant="primary" className="w-full" disabled={acceptingInvite} onClick={handleAcceptInvitation}>
                         Accept &amp; join {invitePreview.organizationName}
                       </Button>
                     </div>
@@ -422,7 +412,7 @@ export function AuthPage({ variant }: { variant: AuthVariant }) {
                     <p className="text-[11px] leading-relaxed text-[#614E53]">
                       {explicitNext?.startsWith('/auth/invitation')
                         ? 'You are accepting a workspace invitation: your role in that workspace is set by the invitation.'
-                        : 'Relationship Manager and Organization Admin roles for existing teams are assigned through workspace invitations. Platform admins are provisioned by the platform owner.'}
+                        : 'Joining an existing team? Use your invitation link — your role is set by the workspace invitation.'}
                     </p>
                   </div>
                 )}
@@ -511,15 +501,21 @@ export function AuthPage({ variant }: { variant: AuthVariant }) {
                 )}
 
                 {variant === 'sign-in' && (
-                  <div className="flex items-center justify-between gap-2 text-xs">
-                    <span className="text-[#614E53]">Role-aware dashboard routing is automatic.</span>
+                  <div className="flex items-center justify-end gap-2 text-xs">
                     <Link to="/auth/recover" className="shrink-0 font-medium text-[#4B303B] hover:underline">
                       Forgot password?
                     </Link>
                   </div>
                 )}
 
-                <Button type="submit" variant="primary" size="lg" className="w-full" loading={pendingAction === 'email' || authenticating}>
+                <Button
+                  type="submit"
+                  variant="primary"
+                  size="lg"
+                  className="w-full"
+                  disabled={pendingAction !== null || authenticating}
+                  aria-busy={pendingAction !== null || authenticating}
+                >
                   <span>{variant === 'sign-up' ? 'Create my workspace' : 'Sign in to workspace'}</span>
                   <ArrowRight className="h-4 w-4" />
                 </Button>
@@ -533,7 +529,13 @@ export function AuthPage({ variant }: { variant: AuthVariant }) {
                       Or explore first
                     </span>
                   </div>
-                  <Button variant="secondary" size="lg" className="w-full" loading={pendingAction === 'sandbox'} onClick={handleSandbox}>
+                  <Button
+                    variant="secondary"
+                    size="lg"
+                    className="w-full"
+                    disabled={pendingAction !== null || authenticating}
+                    onClick={handleSandbox}
+                  >
                     Explore Live Sandbox
                   </Button>
                   <p className="text-center text-[11px] leading-relaxed text-[#614E53]">
@@ -556,7 +558,7 @@ export function AuthPage({ variant }: { variant: AuthVariant }) {
                   placeholder="name@organization.com"
                 />
               </Field>
-              <Button type="submit" variant="primary" className="w-full" loading={pendingAction === 'email'} disabled={cooldown > 0}>
+              <Button type="submit" variant="primary" className="w-full" disabled={pendingAction !== null || cooldown > 0}>
                 {cooldown > 0 ? `Resend available in ${cooldown}s` : 'Send password reset email'}
               </Button>
               <Link to="/auth/sign-in" className="block text-center text-xs font-medium text-[#4B303B] underline">
@@ -618,7 +620,7 @@ export function AuthPage({ variant }: { variant: AuthVariant }) {
                       </div>
                     </div>
                   )}
-                  <Button type="submit" variant="primary" className="w-full" loading={pendingAction === 'email'}>
+                  <Button type="submit" variant="primary" className="w-full" disabled={pendingAction !== null || authenticating}>
                     Update password
                   </Button>
                   <Link to="/auth/sign-in" className="block text-center text-xs font-medium text-[#4B303B] underline">
@@ -663,9 +665,6 @@ export function AuthPage({ variant }: { variant: AuthVariant }) {
               <Link to={authLinkWithNext('/auth/sign-in')} className="font-medium text-[#4B303B] underline">Sign in</Link>
             </p>
           ) : null}
-          <p>
-            Role-based access: {roleLabel('member')} · {roleLabel('org_admin')} · {roleLabel('platform_admin')}
-          </p>
         </div>
       </div>
     </div>
