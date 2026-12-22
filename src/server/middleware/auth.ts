@@ -1,7 +1,6 @@
 import crypto from 'node:crypto';
 import type { Request, Response, NextFunction } from 'express';
 import { eq, and } from 'drizzle-orm';
-import { adminAuth } from '../../lib/firebase-admin.ts';
 import { db } from '../../db/index.ts';
 import { scopeRequestTenant, bypassScope } from '../../db/index.ts';
 import * as s from '../../db/schema.ts';
@@ -15,8 +14,8 @@ import type { RoleKey } from '../../domain/policyEngine.ts';
 import { hashSecretToken } from '../../domain/securityGuards.ts';
 import { shouldBootstrapPlatformAdmin } from '../services/adminBootstrap.ts';
 import { resolveActiveApiKeyOwner } from '../services/apiKeyOwner.ts';
-import { verifySessionJwt } from '../services/workos.ts';
 import { recordSecurityEvent } from '../services/audit.ts';
+import { getAuth0IdentityKey, isTrustedMutationOrigin } from '../services/auth0.ts';
 
 // Ephemeral in-memory HMAC secret for isolated sandbox preview tokens (never written to disk or .env.example).
 const SANDBOX_SIGNING_KEY =
@@ -120,6 +119,7 @@ export async function requireAuth(
         res.status(403).json({ error: 'Workspace API keys are restricted to read-only GET requests.' });
         return;
       }
+      await scopeRequestTenant(keyRow.organizationId);
       const owner = await resolveActiveApiKeyOwner(keyRow.userId, keyRow.organizationId, {
         findOwner: async (userId) => {
           const [user] = await db
@@ -154,7 +154,6 @@ export async function requireAuth(
         res.status(401).json({ error: 'Invalid, expired, or revoked API key.' });
         return;
       }
-      await scopeRequestTenant(keyRow.organizationId);
       await db.update(s.apiKeys).set({ lastUsedAt: new Date() }).where(eq(s.apiKeys.id, keyRow.id));
       req.actor = {
         userId: owner.id,
@@ -176,15 +175,7 @@ export async function requireAuth(
   }
 
   const header = req.headers.authorization;
-  if (!header || !header.startsWith('Bearer ')) {
-    res.status(401).json({ error: 'Authentication required. Please sign in.' });
-    return;
-  }
-  const token = header.slice('Bearer '.length).trim();
-  if (!token) {
-    res.status(401).json({ error: 'Authentication token is empty.' });
-    return;
-  }
+  const token = header?.startsWith('Bearer ') ? header.slice('Bearer '.length).trim() : '';
 
   // Path 1: Isolated synthetic sandbox preview token (pinned strictly to DEMO_ORG_ID is_demo=true)
   if (token.startsWith(SANDBOX_TOKEN_PREFIX)) {
@@ -216,106 +207,54 @@ export async function requireAuth(
     }
   }
 
-  // Path 3: Tessera SSO session JWT (HS256 signed with SESSION_SECRET, issued
-  // after a verified WorkOS SSO callback). Never accepted for sandbox tenants.
-  const sessionClaims = verifySessionJwt(token);
-  if (sessionClaims) {
-    // Pre-scope the claimed org before any membership lookup: the session's org is
-    // only re-validated against live membership below (revoked/demoted still 401s),
-    // but the lookup itself must not fail closed under a least-privilege runtime.
-    await scopeRequestTenant(sessionClaims.org);
-    const [userRow] = await db.select().from(s.users).where(eq(s.users.id, sessionClaims.sub));
-    if (!userRow) {
-      res.status(401).json({ error: 'SSO session references an unknown user.' });
-      return;
-    }
-    if (userRow.status === 'deactivated') {
-      res.status(403).json({ error: 'This account has been deactivated.' });
-      return;
-    }
-    // Re-validate the session's org/role against live membership instead of
-    // trusting the JWT claims: revoked, suspended or demoted memberships take
-    // effect immediately and stale tokens cannot cross tenants.
-    const isAdmin = userRow.platformRole === 'platform_admin';
-    // Honour workspace switches (e.g. accepting an invitation) immediately:
-    // the JWT identifies the user, while the live active organization is
-    // re-validated against membership on every request.
-    const activeOrgId = userRow.activeOrganizationId || sessionClaims.org;
-    if (activeOrgId !== sessionClaims.org) {
-      await scopeRequestTenant(activeOrgId);
-    }
-    const [membershipSso] = await db
-      .select()
-      .from(s.organizationMembers)
-      .where(
-        and(
-          eq(s.organizationMembers.organizationId, activeOrgId),
-          eq(s.organizationMembers.userId, userRow.id),
-        ),
-      );
-    if ((!membershipSso || membershipSso.status !== 'active') && !isAdmin) {
-      res.status(403).json({
-        error: membershipSso
-          ? 'Your membership in this workspace is not active. Contact your workspace administrator.'
-          : 'SSO session is no longer valid for this organization.',
-      });
-      return;
-    }
-    const roleKey = (membershipSso?.roleKey as RoleKey) || 'member';
-    req.actor = {
-      userId: userRow.id,
-      uid: `sso_${userRow.uid}`,
-      email: userRow.email,
-      displayName: userRow.displayName,
-      organizationId: activeOrgId,
-      role: isAdmin ? 'platform_admin' : roleKey,
-      platformRole: isAdmin ? 'platform_admin' : 'user',
-      isSandbox: false,
-      accountStatus: (userRow.status as AuthActor['accountStatus']) || 'active',
-    };
-    next();
+  // Normal user sessions are accepted only from the Auth0 SDK's server-verified cookie.
+  const oidc = req.oidc;
+  if (!oidc?.isAuthenticated() || !oidc.user) {
+    res.status(401).json({ error: 'Authentication required. Please sign in.' });
+    return;
+  }
+  if (!isTrustedMutationOrigin(req.method, req.get('origin'), process.env['APP_BASE_URL'] || '')) {
+    res.status(403).json({ error: 'Cookie-authenticated requests must originate from the application origin.' });
     return;
   }
 
-  // Path 2: Cryptographically verified Firebase Auth ID token
+  const profile = oidc.user as Record<string, unknown>;
+  const claims = oidc.idTokenClaims as Record<string, unknown> | undefined;
+  const issuer = typeof claims?.iss === 'string' ? claims.iss : '';
+  const subject = typeof profile['sub'] === 'string' ? profile['sub'] : '';
+  if (!issuer || !subject) {
+    res.status(401).json({ error: 'The Auth0 session is missing required identity claims.' });
+    return;
+  }
+
+  const uid = getAuth0IdentityKey(issuer, subject);
+  const emailFromProfile = typeof profile['email'] === 'string' ? profile['email'].trim().toLowerCase() : '';
+  const email = emailFromProfile || `auth0-${crypto.createHash('sha256').update(uid).digest('hex')}@user.local`;
+  const displayName =
+    (typeof profile['name'] === 'string' && profile['name'].trim()) ||
+    (typeof profile['nickname'] === 'string' && profile['nickname'].trim()) ||
+    (emailFromProfile ? emailFromProfile.split('@')[0] : 'Member');
+  const emailVerified = profile['email_verified'] === true;
+
   try {
-    const decoded = await adminAuth.verifyIdToken(token, true);
-    const email = (decoded.email ?? '').toLowerCase();
-    const displayName = decoded.name || (email ? email.split('@')[0] : 'Member');
-    const emailVerified = Boolean(decoded.email_verified);
-    const existing = await db.select().from(s.users).where(eq(s.users.uid, decoded.uid));
-    let userRow = existing[0];
+    const [userRow] = await db
+      .insert(s.users)
+      .values({
+        id: `usr_${crypto.randomBytes(10).toString('hex')}`,
+        uid,
+        email,
+        displayName,
+        emailVerified,
+        platformRole: shouldBootstrapPlatformAdmin(email, emailVerified) ? 'platform_admin' : 'user',
+        onboardingCompleted: false,
+        isDemo: false,
+      })
+      .onConflictDoUpdate({
+        target: s.users.uid,
+        set: { email, displayName, emailVerified, updatedAt: new Date() },
+      })
+      .returning();
 
-    if (!userRow) {
-      const newUserId = `usr_${crypto.randomBytes(10).toString('hex')}`;
-      const inserted = await db
-        .insert(s.users)
-        .values({
-          id: newUserId,
-          uid: decoded.uid,
-          email: email || `${decoded.uid}@user.local`,
-          displayName,
-          emailVerified: Boolean(decoded.email_verified),
-          platformRole: shouldBootstrapPlatformAdmin(email, emailVerified) ? 'platform_admin' : 'user',
-          onboardingCompleted: false,
-          isDemo: false,
-        })
-        .onConflictDoUpdate({
-          target: s.users.uid,
-          set: {
-            email: email || `${decoded.uid}@user.local`,
-            displayName,
-            emailVerified: Boolean(decoded.email_verified),
-            updatedAt: new Date(),
-          },
-        })
-        .returning();
-      userRow = inserted[0];
-    }
-
-    // Pre-scope the resolved workspace org before provisioning / membership lookups:
-    // RLS-covered rows fail closed with the tenant GUC unset under a least-privilege
-    // runtime, and provisioning inserts the new workspace's own org rows.
     await scopeRequestTenant(userRow.activeOrganizationId ?? `org_${userRow.id}`);
     let orgId = userRow.activeOrganizationId;
     if (!orgId) {
@@ -326,55 +265,51 @@ export async function requireAuth(
         .where(eq(s.users.id, userRow.id));
     }
 
-    const membership = await db
+    const [membership] = await db
       .select()
       .from(s.organizationMembers)
-      .where(
-        and(
-          eq(s.organizationMembers.organizationId, orgId),
-          eq(s.organizationMembers.userId, userRow.id),
-        ),
-      );
+      .where(and(eq(s.organizationMembers.organizationId, orgId), eq(s.organizationMembers.userId, userRow.id)));
     if (userRow.status === 'deactivated') {
       res.status(403).json({ error: 'This account has been deactivated.' });
       return;
     }
-    const platformAdminRow = userRow.platformRole === 'platform_admin';
-    if ((!membership[0] || membership[0].status !== 'active') && !platformAdminRow) {
+    const platformAdmin = userRow.platformRole === 'platform_admin';
+    if ((!membership || membership.status !== 'active') && !platformAdmin) {
       res.status(403).json({
-        error: membership[0]
+        error: membership
           ? 'Your membership in this workspace is not active. Contact your workspace administrator.'
           : 'Your account is no longer a member of this workspace.',
       });
       return;
     }
-    const roleKey = (membership[0]?.roleKey as RoleKey) || (platformAdminRow ? 'platform_admin' : 'member');
-    const platformRole = userRow.platformRole === 'platform_admin' ? 'platform_admin' : 'user';
 
     req.actor = {
       userId: userRow.id,
-      uid: decoded.uid,
+      uid,
       email: userRow.email,
       displayName: userRow.displayName,
       organizationId: orgId,
-      role: platformRole === 'platform_admin' ? 'platform_admin' : roleKey,
-      platformRole,
+      role: platformAdmin ? 'platform_admin' : ((membership?.roleKey as RoleKey) || 'member'),
+      platformRole: platformAdmin ? 'platform_admin' : 'user',
       isSandbox: false,
       accountStatus: (userRow.status as AuthActor['accountStatus']) || 'active',
     };
     next();
+    return;
   } catch (err) {
-    console.error('Firebase token verification failed:', err instanceof Error ? err.message : err);
+    console.error('Auth0 session identity resolution failed:', err instanceof Error ? err.message : 'Unknown error');
     await bypassScope(() =>
       recordSecurityEvent({
         severity: 'low',
-        eventType: 'auth.token_verification_failed',
-        summary: 'Firebase ID token verification failed for a sign-in attempt.',
+        eventType: 'auth.auth0_identity_resolution_failed',
+        summary: 'A verified Auth0 session could not be resolved to an active Tessera identity.',
         isDemo: false,
       }).catch(() => undefined),
     );
-    res.status(401).json({ error: 'Invalid or expired authentication token.' });
+    res.status(500).json({ error: 'Unable to verify your account access.' });
+    return;
   }
+
 }
 
 export function requireRole(...allowed: RoleKey[]) {

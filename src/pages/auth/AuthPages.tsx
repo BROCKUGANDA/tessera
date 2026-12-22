@@ -22,11 +22,11 @@ interface InvitationPreview {
 const COPY: Record<AuthVariant, { heading: string; subtitle: string }> = {
   'sign-in': {
     heading: 'Enter your private workspace.',
-    subtitle: 'Sign in with email & password, continue with Google, or explore the isolated demonstration sandbox.',
+    subtitle: 'Sign in securely with Auth0, or explore the isolated demonstration sandbox.',
   },
   'sign-up': {
     heading: 'Create your Tessera account.',
-    subtitle: 'Provision a private workspace with zero mandatory email inbox connection during onboarding.',
+    subtitle: 'Create an Auth0 account to provision a private Tessera workspace.',
   },
   verify: {
     heading: 'Verify your email address',
@@ -47,6 +47,71 @@ const COPY: Record<AuthVariant, { heading: string; subtitle: string }> = {
 };
 
 export function AuthPage({ variant }: { variant: AuthVariant }) {
+  if (variant === 'invitation') return <LegacyAuthPage variant={variant} />;
+  return <Auth0EntryPage variant={variant} />;
+}
+
+function Auth0EntryPage({ variant }: { variant: Exclude<AuthVariant, 'invitation'> }) {
+  const { startSandbox, authenticating, error } = useAuth();
+  const navigate = useNavigate();
+  const [params] = useSearchParams();
+  const rawNext = params.get('next') || '/app/home';
+  const nextPath = rawNext.startsWith('/') && !rawNext.startsWith('//') && !rawNext.includes('\\') ? rawNext : '/app/home';
+  const loginParams = new URLSearchParams({ returnTo: nextPath });
+  if (variant === 'sign-up') loginParams.set('screen_hint', 'signup');
+  const loginUrl = `/auth/login?${loginParams.toString()}`;
+
+  const handleSandbox = async () => {
+    const loaded = await startSandbox('org_admin');
+    if (loaded) navigate(nextPath);
+  };
+
+  return (
+    <div className="flex min-h-screen items-center justify-center bg-salon-ivory p-6">
+      <div className="w-full max-w-md space-y-5 rounded-[6px] border border-[#DFD2C5] bg-white p-6 text-center sm:p-8">
+        <TesseraMark tone="dark" size="md" className="justify-center" />
+        <div className="space-y-2">
+          <h1 className="font-display text-3xl font-normal leading-tight text-[#211B1D]">{COPY[variant].heading}</h1>
+          <p className="text-sm leading-relaxed text-[#4E3D41]">{COPY[variant].subtitle}</p>
+        </div>
+        {error && <Alert tone="danger">{error}</Alert>}
+        <a
+          href={loginUrl}
+          className="inline-flex w-full items-center justify-center gap-2 rounded-[4px] bg-[#4B303B] px-4 py-3 text-sm font-medium text-white hover:bg-[#38242D]"
+        >
+          Continue with Auth0
+          <ArrowRight className="h-4 w-4" />
+        </a>
+        {variant === 'sign-in' && (
+          <Button variant="secondary" className="w-full" loading={authenticating} onClick={handleSandbox}>
+            Explore Sandbox
+          </Button>
+        )}
+        {variant === 'sign-in' ? (
+          <a
+            href={`/auth/login?${new URLSearchParams({ returnTo: nextPath, screen_hint: 'signup' }).toString()}`}
+            className="block text-sm text-[#4B303B] underline"
+          >
+            Create a Tessera account
+          </a>
+        ) : variant === 'sign-up' ? (
+          <Link to={`/auth/sign-in${params.get('next') ? `?next=${encodeURIComponent(nextPath)}` : ''}`} className="block text-sm text-[#4B303B] underline">
+            Already have an account? Sign in
+          </Link>
+        ) : (
+          <p className="text-xs leading-relaxed text-[#614E53]">
+            Auth0 manages password recovery and email verification. Continue to the hosted sign-in page and choose the relevant option there.
+          </p>
+        )}
+        <Link to="/" className="block text-xs text-[#614E53] underline">
+          Back to Tessera
+        </Link>
+      </div>
+    </div>
+  );
+}
+
+function LegacyAuthPage({ variant }: { variant: AuthVariant }) {
   const {
     me,
     signInGoogle,
@@ -68,6 +133,8 @@ export function AuthPage({ variant }: { variant: AuthVariant }) {
   const rawNext = params.get('next') || '/app/home';
   const nextPath = rawNext.startsWith('/') && !rawNext.startsWith('//') ? rawNext : '/app/home';
   const inviteToken = params.get('token') || '';
+  const invitationReturnTo = `${window.location.pathname}${window.location.search}`;
+  const invitationLoginUrl = `/auth/login?${new URLSearchParams({ returnTo: invitationReturnTo }).toString()}`;
   const refCode = params.get('ref') || '';
   const copy = COPY[variant];
   const [ssoOpen, setSsoOpen] = useState(false);
@@ -387,6 +454,15 @@ export function AuthPage({ variant }: { variant: AuthVariant }) {
                   )}
                 </div>
               )}
+              {!me && inviteToken && (
+                <a
+                  href={invitationLoginUrl}
+                  className="inline-flex w-full items-center justify-center gap-2 rounded-[4px] bg-[#4B303B] px-4 py-3 text-sm font-medium text-white hover:bg-[#38242D]"
+                >
+                  Sign in with Auth0 to accept invitation
+                  <ArrowRight className="h-4 w-4" />
+                </a>
+              )}
               {!inviteToken && (
                 <Alert tone="warn">
                   No invitation token was found in the URL. Open the full invitation link shared by your workspace administrator.
@@ -429,7 +505,7 @@ export function AuthPage({ variant }: { variant: AuthVariant }) {
             </form>
           )}
 
-          {(variant === 'sign-up' || (variant === 'invitation' && !me) || (variant === 'sign-in' && !mfaChallenge)) && (
+          {(variant === 'sign-up' || (variant === 'sign-in' && !mfaChallenge)) && (
             <div className="space-y-4">
               <form onSubmit={handleEmailSubmit} className="space-y-3.5">
                 {variant === 'sign-up' && (

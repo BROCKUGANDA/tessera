@@ -82,19 +82,11 @@ export async function apiFetch(input: string, init: RequestInit = {}): Promise<R
     headers.set('Content-Type', 'application/json');
   }
 
-  await auth.authStateReady();
-  const user = auth.currentUser;
-  const ssoToken = getSsoSessionToken();
   if (sandboxTokenMemory) {
     headers.set('Authorization', `Bearer ${sandboxTokenMemory}`);
-  } else if (ssoToken) {
-    headers.set('Authorization', `Bearer ${ssoToken}`);
-  } else if (user) {
-    const token = await user.getIdToken();
-    headers.set('Authorization', `Bearer ${token}`);
   }
 
-  return fetch(input, { ...init, headers });
+  return fetch(input, { ...init, headers, credentials: init.credentials ?? 'same-origin' });
 }
 
 export async function apiJson<T>(input: string, init: RequestInit = {}): Promise<T> {
@@ -107,6 +99,7 @@ export async function apiJson<T>(input: string, init: RequestInit = {}): Promise
     if (
       res.status === 401 &&
       typeof window !== 'undefined' &&
+      !String(input).startsWith('/api/v1/me') &&
       !String(input).startsWith('/api/v1/auth/')
     ) {
       window.dispatchEvent(new Event('tessera:session-expired'));

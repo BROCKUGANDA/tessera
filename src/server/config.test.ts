@@ -10,6 +10,11 @@ const validProductionConfig = {
   SQL_DB_NAME: 'tessera',
   SESSION_SECRET: 'test-session-secret-with-at-least-32-chars',
   APP_URL: 'https://tessera.aiazimara.com',
+  APP_BASE_URL: 'https://tessera.aiazimara.com',
+  AUTH0_DOMAIN: 'dev-tenant.example.auth0.com',
+  AUTH0_CLIENT_ID: 'test-client-id',
+  AUTH0_CLIENT_SECRET: 'test-client-secret',
+  AUTH0_SECRET: 'test-auth0-secret-with-at-least-32-chars',
   CORS_ORIGIN: 'https://tessera.aiazimara.com,https://admin.aiazimara.com',
   WEBAUTHN_RP_ID: 'aiazimara.com',
   WEBAUTHN_ORIGIN: 'https://tessera.aiazimara.com',
@@ -27,6 +32,7 @@ test('production configuration rejects missing required settings without exposin
 
   assert.ok(message.includes('SQL_HOST'));
   assert.ok(message.includes('SESSION_SECRET'));
+  assert.ok(message.includes('AUTH0_DOMAIN'));
   assert.ok(message.includes('WEBAUTHN_RP_ID'));
   assert.ok(message.includes('MFA_SECRET_ENCRYPTION_KEY'));
   assert.ok(!message.includes('local-test-password'));
@@ -43,6 +49,17 @@ test('production configuration rejects insecure or non-origin URL settings', () 
   assert.ok(errors.includes('APP_URL'));
   assert.ok(errors.includes('CORS_ORIGIN'));
   assert.ok(errors.includes('WEBAUTHN_ORIGIN'));
+});
+
+test('production configuration requires the Auth0 base URL to match the HTTPS app origin', () => {
+  const errors = validateProductionConfig({
+    ...validProductionConfig,
+    APP_BASE_URL: 'https://other.aiazimara.com',
+    AUTH0_SECRET: 'short',
+  }).join('\n');
+
+  assert.ok(errors.includes('APP_BASE_URL must match APP_URL'));
+  assert.ok(errors.includes('AUTH0_SECRET must be at least 32 characters'));
 });
 
 test('production configuration rejects a WebAuthn origin outside the relying-party domain', () => {

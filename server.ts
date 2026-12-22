@@ -1,7 +1,8 @@
-import 'dotenv/config';
+import './src/server/loadEnv.ts';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import express, { type NextFunction, type Response } from 'express';
+import { auth } from 'express-openid-connect';
 import { eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { createServer as createViteServer } from 'vite';
@@ -32,13 +33,13 @@ import { createCollaborationRouter } from './src/server/routes/collaboration.ts'
 import { createMfaRouter } from './src/server/routes/mfa.ts';
 import { createPasskeysRouter } from './src/server/routes/passkeys.ts';
 import { mfaEncryptionConfigured } from './src/server/services/mfaSecrets.ts';
-import { createWorkosSsoRouter } from './src/server/routes/workosSso.ts';
 import { createRemoteTestAgentRouter } from './src/server/services/a2aGateway.ts';
 import { buildOpenApiSpec } from './src/server/services/openapi.ts';
 import { isAiConfigured } from './src/server/services/ai.ts';
 import { getPaystackMode, isPaystackConfigured } from './src/server/services/paystack.ts';
 import { webhookEncryptionConfigured } from './src/server/services/webhookSecrets.ts';
 import { validateProductionConfig } from './src/server/config.ts';
+import { getAuth0Config, sanitizeAuth0ReturnTo } from './src/server/services/auth0.ts';
 import { startRetryConsumer } from './src/server/services/agentTaskRetry.ts';
 import { startLifecycleScheduler } from './src/server/services/lifecycle.ts';
 import { startHealthMonitor } from './src/server/services/healthMonitor.ts';
@@ -104,6 +105,23 @@ async function start() {
   app.use(correlationMiddleware);
   // Ephemeral in-memory HTTP request counter by route pattern (Prometheus counter source).
   app.use(requestMetrics());
+  const auth0Config = getAuth0Config(process.env);
+  if (auth0Config) {
+    app.use(auth(auth0Config));
+    app.get('/auth/login', (req, res, next) => {
+      const authorizationParams = req.query['screen_hint'] === 'signup' ? { screen_hint: 'signup' } : {};
+      void Promise.resolve(
+        res.oidc.login({
+          returnTo: sanitizeAuth0ReturnTo(req.query['returnTo']),
+          authorizationParams,
+        }),
+      ).catch(next);
+    });
+  } else {
+    app.get('/auth/login', (_req, res) => {
+      res.status(503).send('Auth0 is not configured for this application.');
+    });
+  }
   // Per-request tenant-scoped DB client wrapper (checked-out pg.Client per request).
   app.use(tenantScope());
   // Paystack webhook requires exact raw JSON bytes for HMAC-SHA512 verification
@@ -388,8 +406,6 @@ async function start() {
   // SCIM 2.0 provisioning API (bearer-token authenticated, tenant-scoped)
   app.use('/api/scim/v2', rateLimit({ capacity: 120, refillPerSecond: 3 }), createScimRouter());
 
-  // Public SSO endpoints (WorkOS) must be registered before requireAuth.
-  app.use('/api/v1', createWorkosSsoRouter());
   // Passkey registration is authenticated inside the router; passkey sign-in is public pre-auth.
   app.use('/api/v1', createPasskeysRouter());
 

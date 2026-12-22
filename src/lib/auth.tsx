@@ -7,12 +7,10 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import { onAuthStateChanged } from 'firebase/auth';
 import {
   auth,
   apiJson,
   getSandboxToken,
-  getSsoSessionToken,
   logOut,
   requestPasswordReset,
   resendVerificationEmail,
@@ -104,10 +102,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const refreshMe = useCallback(async (): Promise<MeResponse | null> => {
-    if (!auth.currentUser && !getSandboxToken() && !getSsoSessionToken()) {
-      if (mountedRef.current) setMe(null);
-      return null;
-    }
     try {
       const data = await apiJson<MeResponse>('/api/v1/me');
       if (mountedRef.current) {
@@ -119,16 +113,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const status = (err as { status?: number })?.status;
       if (mountedRef.current) {
         setMe(null);
-        // A rejected bearer token can never recover; drop it so it cannot shadow
-        // a subsequent Firebase or WorkOS sign-in. Keep tokens on transient
-        // network/5xx failures so a retry/refresh can still succeed.
         if (status === 401 || status === 403) {
           setSandboxToken(null);
           setSsoSessionToken(null);
         }
         setError(
           status === 401
-            ? 'Your session has expired. Please sign in again.'
+            ? null
             : err instanceof Error
               ? err.message
               : 'Unable to verify session.',
@@ -139,19 +130,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => {
-    const unsub = onAuthStateChanged(auth, async (fbUser) => {
-      // Restore any persisted session (WorkOS SSO session token in sessionStorage,
-      // in-memory sandbox token, or Firebase user) before marking auth initialized.
-      // Previously a present SSO token skipped refreshMe() and bounced refreshed
-      // tabs back to the sign-in screen.
-      if (fbUser || getSandboxToken() || getSsoSessionToken()) {
-        await refreshMe();
-      } else if (mountedRef.current) {
-        setMe(null);
-      }
-      if (mountedRef.current) setLoading(false);
+    let active = true;
+    void refreshMe().finally(() => {
+      if (active && mountedRef.current) setLoading(false);
     });
-    return () => unsub();
+    return () => {
+      active = false;
+    };
   }, [refreshMe]);
 
   const signInGoogle = useCallback(async (): Promise<MeResponse | null> => {
@@ -342,16 +327,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [refreshMe]);
 
   const signOutAll = useCallback(async () => {
+    const isSandbox = Boolean(getSandboxToken());
     setSandboxToken(null);
     setSsoSessionToken(null);
-    if (auth.currentUser) {
-      await logOut().catch((e) => console.error('[Tessera] sign-out failed:', e));
-    }
+    await logOut().catch((e) => console.error('[Tessera] sign-out failed:', e));
     if (mountedRef.current) {
       setMe(null);
       setError(null);
       setMfaChallenge(null);
     }
+    if (!isSandbox) window.location.assign('/auth/logout');
   }, []);
 
   // Completes a WorkOS SSO redirect: stores the short-lived session JWT and

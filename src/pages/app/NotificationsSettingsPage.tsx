@@ -163,7 +163,7 @@ interface SessionRow {
 }
 
 export function SettingsPage() {
-  const { me, refreshMe, sendResetEmail } = useAuth();
+  const { me, refreshMe } = useAuth();
   const { theme, setTheme } = useTheme();
   const { pushToast } = useToast();
   const [prefs, setPrefs] = useState<NotificationPrefs>(
@@ -179,7 +179,6 @@ export function SettingsPage() {
   const [saving, setSaving] = useState(false);
   const [sessions, setSessions] = useState<SessionRow[]>([]);
   const [loadingSessions, setLoadingSessions] = useState(true);
-  const [sendingReset, setSendingReset] = useState(false);
   const [mfaStatus, setMfaStatus] = useState<{ mfaEnabled: boolean; pendingEnrollment: boolean; issuer: string } | null>(null);
   const [mfaLoading, setMfaLoading] = useState(true);
   const [passkeys, setPasskeys] = useState<Array<{ id: string; deviceLabel: string; deviceType: string }>>([]);
@@ -337,15 +336,9 @@ export function SettingsPage() {
     }
   };
 
-  const handleSendReset = async () => {
+  const handleSendReset = () => {
     if (!me?.actor.email || me.actor.isSandbox) return;
-    setSendingReset(true);
-    try {
-      const ok = await sendResetEmail(me.actor.email);
-      pushToast(ok ? `Password reset link sent to ${me.actor.email}.` : 'Unable to send reset email.', ok ? 'ok' : 'danger');
-    } finally {
-      setSendingReset(false);
-    }
+    window.location.assign('/auth/recover?next=%2Fapp%2Fhome');
   };
 
   const revokeSession = async (id: string) => {
@@ -423,9 +416,9 @@ export function SettingsPage() {
             <div className="flex flex-wrap items-center gap-2">
               {!me?.actor.isSandbox && (
                 <>
-                  <Button size="sm" variant="secondary" loading={sendingReset} onClick={handleSendReset}>
+                  <Button size="sm" variant="secondary" onClick={handleSendReset}>
                     <KeyRound className="h-3.5 w-3.5" />
-                    <span>Send password reset</span>
+                    <span>Open Auth0 password recovery</span>
                   </Button>
                   {me?.user?.emailVerified ? (
                     <StatusLine tone="ok" label="Email verified" />
