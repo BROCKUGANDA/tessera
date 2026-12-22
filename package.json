@@ -12,6 +12,7 @@
     "lint": "tsc --noEmit",
     "test": "npx --yes tsx --test src/domain/domain.test.ts src/domain/agentTaskRetry.test.ts src/domain/edgeFallbacks.test.ts src/domain/mfaTotp.test.ts src/domain/commercialOps.test.ts src/server/services/a2aOauth.test.ts",
     "lifecycle:run": "npx --yes tsx scripts/run-lifecycle.ts",
+    "db:migrate": "node scripts/migrate.mjs",
     "db:apply-rls": "node scripts/apply-rls.mjs",
     "db:verify-rls": "node scripts/verify-rls.mjs",
     "finance:reconcile": "npx --yes tsx scripts/reconcile-paystack.ts",
