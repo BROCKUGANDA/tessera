@@ -32,7 +32,7 @@ export interface Auth0Config {
   session: {
     cookie: {
       httpOnly: true;
-      sameSite: 'lax';
+      sameSite: 'Lax';
       secure: boolean;
     };
   };
@@ -112,7 +112,7 @@ export function getAuth0Config(env: Environment): Auth0Config | null {
     session: {
       cookie: {
         httpOnly: true,
-        sameSite: 'lax',
+        sameSite: 'Lax',
         secure: baseURL.startsWith('https://'),
       },
     },
