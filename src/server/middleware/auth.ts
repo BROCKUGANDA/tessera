@@ -14,6 +14,7 @@ import {
 import type { RoleKey } from '../../domain/policyEngine.ts';
 import { hashSecretToken } from '../../domain/securityGuards.ts';
 import { shouldBootstrapPlatformAdmin } from '../services/adminBootstrap.ts';
+import { resolveActiveApiKeyOwner } from '../services/apiKeyOwner.ts';
 import { verifySessionJwt } from '../services/workos.ts';
 import { recordSecurityEvent } from '../services/audit.ts';
 
@@ -119,13 +120,47 @@ export async function requireAuth(
         res.status(403).json({ error: 'Workspace API keys are restricted to read-only GET requests.' });
         return;
       }
+      const owner = await resolveActiveApiKeyOwner(keyRow.userId, keyRow.organizationId, {
+        findOwner: async (userId) => {
+          const [user] = await db
+            .select({
+              id: s.users.id,
+              status: s.users.status,
+              email: s.users.email,
+              displayName: s.users.displayName,
+            })
+            .from(s.users)
+            .where(eq(s.users.id, userId));
+          return user ?? null;
+        },
+        findMembership: async (userId, organizationId) => {
+          const [membership] = await db
+            .select({
+              userId: s.organizationMembers.userId,
+              organizationId: s.organizationMembers.organizationId,
+              status: s.organizationMembers.status,
+            })
+            .from(s.organizationMembers)
+            .where(
+              and(
+                eq(s.organizationMembers.organizationId, organizationId),
+                eq(s.organizationMembers.userId, userId),
+              ),
+            );
+          return membership ?? null;
+        },
+      });
+      if (!owner) {
+        res.status(401).json({ error: 'Invalid, expired, or revoked API key.' });
+        return;
+      }
       await scopeRequestTenant(keyRow.organizationId);
       await db.update(s.apiKeys).set({ lastUsedAt: new Date() }).where(eq(s.apiKeys.id, keyRow.id));
       req.actor = {
-        userId: keyRow.userId || DEMO_USER_ID,
+        userId: owner.id,
         uid: `apikey_${keyRow.id}`,
-        email: `apikey+${keyRow.id}@tessera.local`,
-        displayName: `API Key: ${keyRow.name}`,
+        email: owner.email,
+        displayName: owner.displayName,
         organizationId: keyRow.organizationId,
         role: 'member',
         platformRole: 'user',

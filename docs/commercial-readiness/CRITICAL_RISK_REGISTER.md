@@ -1,6 +1,6 @@
 # Tessera — Critical Risk Register
 
-Updated 2026-12-22 (post child-RLS/PITR/refund hardening). Status values: Open, Partial, Mitigated in code (needs operational verification), Closed with evidence. Single source for P0/P1 launch blockers.
+Updated 2026-12-22 (post child-RLS/PITR/refund and API-key owner lifecycle hardening). Status values: Open, Partial, Mitigated in code (needs operational verification), Closed with evidence. Single source for P0/P1 launch blockers.
 
 | ID | Severity | Area | Finding / risk | Evidence / remediation status | Verification |
 |---|---|---|---|---|---|
@@ -26,6 +26,7 @@ Updated 2026-12-22 (post child-RLS/PITR/refund hardening). Status values: Open, 
 | CR-020 | P1 | Live paid billing | Paystack live account has only 10 abandoned attempts, 0 settled; recurring/refund/dispute flow not exercised live. | **Open evidence:** requires an approved real low-value customer payment/checkout (cannot fabricate funded payment), then webhook `charge.success`, subscription/renewal/cancel, refund/dispute flow and finance reconciliation. | Paystack dashboard + webhook/ledger/invoice evidence. |
 | CR-021 | P0 | Security / authorization | Verified email matching a hardcoded/default platform-admin identity elevated accounts at authentication time, overriding persisted demotions in Firebase, SSO and MFA flows. | **Mitigated in code:** request-time elevation removed; only new accounts can bootstrap from a nonblank, explicitly configured `PLATFORM_ADMIN_EMAIL` after verified-email authentication. Existing persisted administrator grants have not been inventoried or changed; operator review is required. | Unit tests for explicit bootstrap policy; review existing production role assignments before release. |
 | CR-022 | P1 | Security / SSO | WorkOS callback accepted without browser-bound OAuth state, enabling unsolicited login callbacks and login-CSRF/account-confusion attempts. | **Mitigated in code:** random state is bound to a short-lived HttpOnly host-only cookie, checked and cleared before code exchange/session creation; return path is constrained to safe in-app paths. | Local HTTP regressions pass; verify a real WorkOS IdP callback, cookie behavior, and session flow in authorized staging before release. |
+| CR-023 | P1 | Security / API-key lifecycle | Nullable API-key owners could be replaced by a demo identity, and keys were not revalidated after owner deactivation/deletion or membership removal/suspension. | **Mitigated in code:** each key request now requires a live active owner and active membership in the key's organization before `lastUsedAt` or actor creation; no administrator bypass or demo-owner fallback. | 13 injected-lookup regressions pass; authorized staging/database-policy verification and inventory/reissuance of ownerless keys remain required. |
 
 ## Immediate launch blockers (paid/enterprise)
 
@@ -39,3 +40,4 @@ Updated 2026-12-22 (post child-RLS/PITR/refund hardening). Status values: Open, 
 8. **CR-013 exception review** for identity/global tables under enterprise access governance.
 9. **CR-021** inventory persisted platform-administrator roles and remove unauthorized grants through the approved administrative process; no production account changes were made here.
 10. **CR-022** verify the protected WorkOS callback and secure cookie behavior with an authorized staging IdP; no live provider flow was run here.
+11. **CR-023** verify owner/membership lookups under the deployed database role and reissue any ownerless keys; no production key inventory or live database authorization test was performed here.
