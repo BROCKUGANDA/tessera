@@ -19,6 +19,7 @@ import {
   assertSafeOutboundUrl,
 } from '../../domain/securityGuards.ts';
 import { encryptWebhookSecret, decryptWebhookSecret } from '../services/webhookSecrets.ts';
+import { contactImportRequestSchema } from '../services/contactImport.ts';
 import { requireRole, type AuthedRequest } from '../middleware/auth.ts';
 import { appendAuditEvent } from '../services/audit.ts';
 import { sendComplianceRequestConfirmationEmail, sendInvitationEmail, sendOpsNotificationEmail, supportOpsEmail } from '../services/email.ts';
@@ -1517,18 +1518,12 @@ export function createEnterpriseRouter(): Router {
   router.post('/imports/contacts', async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
-      if (!(await featureGate(res, actor.organizationId, 'csvVcardImport'))) return;
-      const schema = z.object({
-        format: z.enum(['csv', 'vcard']).default('csv'),
-        content: z.string().min(5).max(260_000),
-        visibilityScope: z.enum(['private_agent', 'approved_network', 'never_match']).default('private_agent'),
-        dryRun: z.boolean().default(true),
-      });
-      const parsed = schema.safeParse(req.body);
+      const parsed = contactImportRequestSchema.safeParse(req.body);
       if (!parsed.success) {
-        res.status(400).json({ error: parsed.error.issues[0]?.message || 'Provide valid CSV or vCard text (max 250KB).' });
+        res.status(400).json({ error: parsed.error.issues[0]?.message || 'Provide valid contact data and processing authority attestation.' });
         return;
       }
+      if (!(await featureGate(res, actor.organizationId, 'csvVcardImport'))) return;
       const { rows, skipped } =
         parsed.data.format === 'vcard'
           ? { rows: parseVCardContacts(parsed.data.content), skipped: 0 }
@@ -1585,7 +1580,7 @@ export function createEnterpriseRouter(): Router {
         action: 'contacts.imported',
         resourceType: 'people',
         resourceId: actor.organizationId,
-        summary: `Imported ${imported} contact(s) via ${parsed.data.format.toUpperCase()} (skipped ${duplicates} duplicate(s), scope=${parsed.data.visibilityScope}).`,
+        summary: `Imported ${imported} contact(s) via ${parsed.data.format.toUpperCase()} (skipped ${duplicates} duplicate(s), scope=${parsed.data.visibilityScope}, authority_attestation=${parsed.data.authorityAttestation.version}).`,
         correlationId: req.correlationId,
         isDemo: actor.isSandbox,
       });

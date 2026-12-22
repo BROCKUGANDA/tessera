@@ -4,6 +4,10 @@ import { apiDownload, apiJson } from '../../lib/firebase';
 import type { IntegrationRecord } from '../../lib/types';
 import { formatDateTime } from '../../lib/format';
 import {
+  CONTACT_IMPORT_AUTHORITY_ATTESTATION_TEXT,
+  CONTACT_IMPORT_AUTHORITY_ATTESTATION_VERSION,
+} from '../../server/services/contactImport.ts';
+import {
   Alert,
   Button,
   Dialog,
@@ -74,6 +78,7 @@ export function IntegrationsPage() {
   const [importFormat, setImportFormat] = useState<'csv' | 'vcard'>('csv');
   const [importContent, setImportContent] = useState('');
   const [importScope, setImportScope] = useState<'private_agent' | 'approved_network' | 'never_match'>('private_agent');
+  const [importAuthorityAcknowledged, setImportAuthorityAcknowledged] = useState(false);
   const [importPreview, setImportPreview] = useState<ImportPreview | null>(null);
   const [importing, setImporting] = useState(false);
 
@@ -183,33 +188,50 @@ export function IntegrationsPage() {
   const handleFileUpload = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    setImportAuthorityAcknowledged(false);
+    setImportPreview(null);
     if (file.name.toLowerCase().endsWith('.vcf')) setImportFormat('vcard');
     else setImportFormat('csv');
     const reader = new FileReader();
     reader.onload = () => {
       setImportContent(String(reader.result || ''));
       setImportPreview(null);
+      setImportAuthorityAcknowledged(false);
     };
     reader.readAsText(file);
   };
 
   const runImport = async (dryRun: boolean) => {
+    if (!importAuthorityAcknowledged) return;
     setImporting(true);
     try {
       if (dryRun) {
         const res = await apiJson<ImportPreview>('/api/v1/imports/contacts', {
           method: 'POST',
-          body: JSON.stringify({ format: importFormat, content: importContent, visibilityScope: importScope, dryRun: true }),
+          body: JSON.stringify({
+            format: importFormat,
+            content: importContent,
+            visibilityScope: importScope,
+            dryRun: true,
+            authorityAttestation: { accepted: true, version: CONTACT_IMPORT_AUTHORITY_ATTESTATION_VERSION },
+          }),
         });
         setImportPreview(res);
       } else {
         const res = await apiJson<{ imported: number; duplicates: number; skipped: number }>('/api/v1/imports/contacts', {
           method: 'POST',
-          body: JSON.stringify({ format: importFormat, content: importContent, visibilityScope: importScope, dryRun: false }),
+          body: JSON.stringify({
+            format: importFormat,
+            content: importContent,
+            visibilityScope: importScope,
+            dryRun: false,
+            authorityAttestation: { accepted: true, version: CONTACT_IMPORT_AUTHORITY_ATTESTATION_VERSION },
+          }),
         });
         pushToast(`Imported ${res.imported} contact(s). Skipped ${res.duplicates} duplicate(s).`, 'ok');
         setImportOpen(false);
         setImportContent('');
+        setImportAuthorityAcknowledged(false);
         setImportPreview(null);
       }
     } catch (err) {
@@ -459,9 +481,12 @@ export function IntegrationsPage() {
 
       <Dialog
         open={importOpen}
-        onClose={() => setImportOpen(false)}
+        onClose={() => {
+          setImportOpen(false);
+          setImportAuthorityAcknowledged(false);
+        }}
         title="Import contacts (CSV or vCard)"
-        description="Run a dry-run preview first to check deduplication by email before writing records."
+        description="A dry-run preview also processes contact data. Confirm your authority before previewing or importing."
         maxWidth="max-w-2xl"
       >
         <div className="space-y-4">
@@ -475,6 +500,7 @@ export function IntegrationsPage() {
               onChange={(v) => {
                 setImportFormat(v as 'csv' | 'vcard');
                 setImportPreview(null);
+                setImportAuthorityAcknowledged(false);
               }}
             />
             <button
@@ -497,7 +523,14 @@ export function IntegrationsPage() {
           </div>
 
           <Field label="Default visibility tier for imported contacts">
-            <Select value={importScope} onChange={(e) => setImportScope(e.target.value as 'private_agent' | 'approved_network' | 'never_match')}>
+            <Select
+              value={importScope}
+              onChange={(e) => {
+                setImportScope(e.target.value as 'private_agent' | 'approved_network' | 'never_match');
+                setImportPreview(null);
+                setImportAuthorityAcknowledged(false);
+              }}
+            >
               <option value="private_agent">Private agent (only visible to you)</option>
               <option value="approved_network">Approved workspace network</option>
               <option value="never_match">Never use for matching</option>
@@ -511,6 +544,7 @@ export function IntegrationsPage() {
               onChange={(e) => {
                 setImportContent(e.target.value);
                 setImportPreview(null);
+                setImportAuthorityAcknowledged(false);
               }}
               placeholder={
                 importFormat === 'csv'
@@ -520,12 +554,34 @@ export function IntegrationsPage() {
             />
           </Field>
 
+          <label className="flex items-start gap-2 rounded-[4px] border border-line bg-surface-muted/40 p-3 text-xs text-ink-secondary">
+            <input
+              type="checkbox"
+              className="mt-0.5 accent-current"
+              checked={importAuthorityAcknowledged}
+              onChange={(e) => setImportAuthorityAcknowledged(e.target.checked)}
+            />
+            <span>{CONTACT_IMPORT_AUTHORITY_ATTESTATION_TEXT}</span>
+          </label>
+
           <div className="flex flex-wrap items-center gap-2">
-            <Button size="sm" variant="secondary" loading={importing} disabled={importContent.trim().length < 5} onClick={() => runImport(true)}>
+            <Button
+              size="sm"
+              variant="secondary"
+              loading={importing}
+              disabled={importContent.trim().length < 5 || !importAuthorityAcknowledged}
+              onClick={() => runImport(true)}
+            >
               Preview import (dry run)
             </Button>
             {importPreview && importPreview.readyToImport > 0 && (
-              <Button size="sm" variant="primary" loading={importing} onClick={() => runImport(false)}>
+              <Button
+                size="sm"
+                variant="primary"
+                loading={importing}
+                disabled={!importAuthorityAcknowledged}
+                onClick={() => runImport(false)}
+              >
                 Commit {importPreview.readyToImport} contact{importPreview.readyToImport === 1 ? '' : 's'}
               </Button>
             )}
