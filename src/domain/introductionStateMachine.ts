@@ -135,7 +135,7 @@ export function evaluateApprovalAction(
     return {
       ok: false,
       code: 'TERMINAL',
-      reason: `Proposal is already in state "${proposal.state}" and cannot accept further approvals.`,
+      reason: 'This proposal is already in its current state and cannot accept further approvals.',
     };
   }
 
@@ -162,7 +162,7 @@ export function evaluateApprovalAction(
     return {
       ok: false,
       code: 'NOT_AWAITING',
-      reason: `Proposal is in "${proposal.state}", not awaiting approvals.`,
+      reason: 'This proposal is not awaiting approvals right now.',
     };
   }
 
@@ -215,7 +215,7 @@ export function evaluateWithdrawAction(
     return { ok: false, reason: 'Identities have already been released; pre-disclosure consent cannot be undone.' };
   }
   if (TERMINAL_STATES.has(proposal.state)) {
-    return { ok: false, reason: `Proposal is already "${proposal.state}".` };
+    return { ok: false, reason: 'This proposal is already in its current state.' };
   }
   return { ok: true };
 }

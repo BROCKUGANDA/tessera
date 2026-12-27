@@ -46,13 +46,13 @@ const AMENDABLE_STATES: ReadonlySet<IntroductionState> = new Set([
 
 export function applyProposalAmendment(target: AmendmentTarget): AmendmentResult {
   if (TERMINAL_STATES.has(target.state)) {
-    return { ok: false, code: 'TERMINAL', reason: `Proposal is already "${target.state}" and cannot be amended.` };
+    return { ok: false, code: 'TERMINAL', reason: 'This proposal cannot be amended in its current state.' };
   }
   if (REVEALED_STATES.has(target.state)) {
     return { ok: false, code: 'REVEALED', reason: 'Identities have already been released; the proposal can no longer be amended.' };
   }
   if (!AMENDABLE_STATES.has(target.state)) {
-    return { ok: false, code: 'NOT_AMENDABLE', reason: `Proposal is in "${target.state}", which cannot be amended.` };
+    return { ok: false, code: 'NOT_AMENDABLE', reason: 'This proposal cannot be amended right now.' };
   }
   if (isExpired(target.expiresAt)) {
     return { ok: false, code: 'TERMINAL', reason: 'Proposal has expired and cannot be amended.' };
@@ -181,7 +181,7 @@ export function consentStillValid(record: ConsentRecordLike, now: Date = new Dat
     return { ok: false, code: 'UNAUTHORIZED_AGENT', reason: 'Agent-triggered revocation is in force.' };
   }
   if (record.revocationState !== 'active') {
-    return { ok: false, code: 'REVOKED', reason: `Consent record revocation state is "${record.revocationState}".` };
+    return { ok: false, code: 'REVOKED', reason: 'This consent record cannot be changed in its current state.' };
   }
   if (record.expiresAt) {
     const exp = typeof record.expiresAt === 'string' ? new Date(record.expiresAt) : record.expiresAt;
@@ -279,12 +279,12 @@ export function tenantLocked(status: string | null | undefined): boolean {
 export function tenantGate(status: string | null | undefined, action: 'read' | 'write'): { ok: boolean; code: string; reason: string } {
   if (!tenantLocked(status)) return { ok: true, code: 'ALLOWED', reason: 'Tenant is active.' };
   if (action === 'read') {
-    return { ok: true, code: 'ALLOWED', reason: `Tenant status "${status}": reads remain available for retention/export procedures.` };
+    return { ok: true, code: 'ALLOWED', reason: 'Your workspace is locked, but reads remain available for retention and export procedures.' };
   }
   return {
     ok: false,
     code: 'TENANT_LOCKED',
-    reason: `Tenant status "${status}": write operations are suspended until the tenant is restored or deletion completes.`,
+    reason: 'Your workspace is locked: changes are suspended until the tenant is restored or deletion completes.',
   };
 }
 
