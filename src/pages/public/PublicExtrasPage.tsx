@@ -158,7 +158,7 @@ export function ChangelogPage() {
         'Five-tier field visibility model including hard exclusions and “Never use for matching.”',
         'Seven-signal explainable matching engine, multi-mode discovery, and interactive concentric Relationship Orbit.',
         'Eight specialized agents capped at Autonomy Level 3, six-tier memory inspector, allowlisted A2A gateway, and MCP tool explorer.',
-        'Multi-tenant PostgreSQL schema, SHA-256 hash-chained audit ledger, role-based administration, and isolated demonstration sandbox.',
+        'Multi-tenant PostgreSQL schema, SHA-256 hash-chained audit ledger, role-based administration, and private-by-default tenancy.',
       ],
     },
   ];

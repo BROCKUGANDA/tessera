@@ -68,6 +68,14 @@ export interface NotificationPrefs {
   soundEnabled: boolean;
 }
 
+export interface BillingAccess {
+  subscriptionStatus: string;
+  trialEndsAt: string | null;
+  keepsAccess: boolean;
+  bannerUpgrade: boolean;
+  upgradeRequired: boolean;
+}
+
 export interface MeResponse {
   actor: ActorContext;
   user: UserRecord | null;
@@ -76,6 +84,7 @@ export interface MeResponse {
   notificationPreferences: NotificationPrefs | null;
   unreadNotifications: number;
   aiConfigured: boolean;
+  billingAccess?: BillingAccess;
 }
 
 export interface IntentExclusion {

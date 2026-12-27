@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { Link, Navigate, useNavigate, useSearchParams } from 'react-router-dom';
 import { ArrowLeft, ArrowRight, Check, Eye, EyeOff, MailCheck, ShieldCheck } from 'lucide-react';
 import { TesseraMark } from '../../components/brand/TesseraMark';
+import { demoSandboxEnabled } from '../../lib/sandboxFlag';
 import { ASSETS, EditorialImage } from '../../lib/assets.tsx';
 import { Alert, Button, Field, Input } from '../../components/ui';
 import { useAuth } from '../../lib/auth';
@@ -24,12 +25,12 @@ const COPY: Record<AuthVariant, { eyebrow: string; heading: string; subtitle: st
   'sign-in': {
     eyebrow: 'Private Workspace',
     heading: 'Enter your private workspace.',
-    subtitle: 'Sign in with your email and password to reach your role-specific dashboard, or explore the isolated demonstration sandbox.',
+    subtitle: 'Sign in with your email and password to reach your role-specific dashboard.',
   },
   'sign-up': {
     eyebrow: 'Create Workspace',
     heading: 'Create your Tessera account.',
-    subtitle: 'Provision a private workspace, publish standing intentions and run private discovery in minutes.',
+    subtitle: 'Start free trial - 2 days: provision a private workspace, publish standing intentions and run private discovery in minutes. Upgrade to keep access when the trial ends.',
   },
   verify: {
     eyebrow: 'Email Verified',
@@ -101,6 +102,7 @@ export function AuthPage({ variant }: { variant: AuthVariant }) {
   const [cooldown, setCooldown] = useState(0);
   const [pendingAction, setPendingAction] = useState<'email' | 'sandbox' | null>(null);
   const [resetDone, setResetDone] = useState(false);
+  const [sandboxDemo, setSandboxDemo] = useState(false);
   const [referralBanner, setReferralBanner] = useState<string | null>(null);
   const [invitePreview, setInvitePreview] = useState<InvitationPreview | null>(null);
   const [inviteError, setInviteError] = useState<string | null>(null);
@@ -115,6 +117,16 @@ export function AuthPage({ variant }: { variant: AuthVariant }) {
     setPassword('');
     setResetDone(false);
   }, [variant, clearError]);
+
+  useEffect(() => {
+    let live = true;
+    demoSandboxEnabled().then((on) => {
+      if (live) setSandboxDemo(on);
+    });
+    return () => {
+      live = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (cooldown <= 0) return;
@@ -575,12 +587,12 @@ export function AuthPage({ variant }: { variant: AuthVariant }) {
                   disabled={pendingAction !== null || authenticating}
                   aria-busy={pendingAction !== null || authenticating}
                 >
-                  <span>{variant === 'sign-up' ? 'Create my workspace' : 'Sign in to workspace'}</span>
+                  <span>{variant === 'sign-up' ? 'Start free trial - 2 days' : 'Sign in to workspace'}</span>
                   <ArrowRight className="h-4 w-4" />
                 </Button>
               </form>
 
-              {variant === 'sign-in' && (
+              {variant === 'sign-in' && sandboxDemo && (
                 <>
                   <div className="relative py-0.5 text-center">
                     <div aria-hidden="true" className="absolute inset-x-0 top-1/2 border-t border-[#DFD2C5]" />
@@ -750,7 +762,7 @@ export function AuthPage({ variant }: { variant: AuthVariant }) {
           {variant === 'sign-in' ? (
             <p>
               New to Tessera?{' '}
-              <Link to={authLinkWithNext('/auth/sign-up')} className="font-medium text-[#4B303B] underline">Create your workspace</Link>
+              <Link to={authLinkWithNext('/auth/sign-up')} className="font-medium text-[#4B303B] underline">Start free trial - 2 days</Link>
             </p>
           ) : variant === 'sign-up' ? (
             <p>

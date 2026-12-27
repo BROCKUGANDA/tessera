@@ -9,6 +9,8 @@ import * as s from '../../db/schema.ts';
 import type { AuthedRequest } from '../middleware/auth.ts';
 import { validateIntentDraft } from '../../domain/intentValidator.ts';
 import { clampAutonomyLevel } from '../../domain/policyEngine.ts';
+import { subscriptionKeepsAccess, trialExpired } from '../../domain/subscriptionAccess.ts';
+import { tenantSubscriptionRow } from '../services/subscriptionGate.ts';
 import { appendAuditEvent } from '../services/audit.ts';
 import { fireAndForget, sendVerificationEmail } from '../services/email.ts';
 import { mintEmailVerificationToken } from '../services/localAuth.ts';
@@ -109,9 +111,27 @@ export function createCoreRouter(): Router {
         .select({ id: s.notifications.id })
         .from(s.notifications)
         .where(and(eq(s.notifications.userId, actor.userId), eq(s.notifications.read, false)));
+      const subRow =
+        actor.platformRole === 'platform_admin' || actor.isSandbox
+          ? null
+          : await tenantSubscriptionRow(actor.organizationId);
+      const keepsAccess =
+        actor.platformRole === 'platform_admin' || actor.isSandbox ? true : subscriptionKeepsAccess(subRow);
+      const trialEndsAt = subRow?.trialEndsAt instanceof Date ? subRow.trialEndsAt.toISOString() : null;
+      const subscriptionStatus = String(subRow?.status || 'none');
 
       res.json({
         actor,
+        billingAccess: {
+          subscriptionStatus,
+          trialEndsAt,
+          keepsAccess,
+          bannerUpgrade:
+            actor.platformRole === 'platform_admin' || actor.isSandbox
+              ? false
+              : subscriptionStatus === 'past_due' || trialExpired(subRow),
+          upgradeRequired: !keepsAccess,
+        },
         user: userRow
           ? {
               id: userRow.id,

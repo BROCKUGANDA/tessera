@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 // Comprehensive view + API + production-header smoke check.
 // Usage: node scripts/smoke-views.mjs --base=http://127.0.0.1:3218 --prod
+// Boot the server with ALLOW_SANDBOX=true to exercise the sandbox persona flows;
+// without it (default off) the suite asserts the disabled DEMO_DISABLED responses.
 const baseArg = process.argv.find((a) => a.startsWith('--base='));
 const base = (baseArg ? baseArg.slice('--base='.length) : process.env.SMOKE_BASE_URL || 'http://127.0.0.1:3000').replace(/\/$/, '');
 const prod = process.argv.includes('--prod');
@@ -102,6 +104,10 @@ for (const path of ['/api/health', '/api/public/status', '/api/v1/openapi.json']
 }
 
 // 4. Sandbox auth + core workbench + RBAC gates.
+// The demonstration sandbox preview is OFF by default (ALLOW_SANDBOX unset or
+// not exactly 'true'): boot the server with ALLOW_SANDBOX=true to exercise the
+// sandbox persona flows below; with it disabled the suite asserts the
+// disabled DEMO_DISABLED responses instead.
 {
   const res = await get('/api/sandbox/session', {
     method: 'POST',
@@ -109,6 +115,19 @@ for (const path of ['/api/health', '/api/public/status', '/api/v1/openapi.json']
     body: JSON.stringify({ persona: 'org_admin' }),
   });
   const data = await res.json().catch(() => ({}));
+  const sandboxDisabled = res.status !== 200 || !data.token;
+  if (sandboxDisabled) {
+    check(
+      [401, 403, 410].includes(res.status) && String(data.code || '').includes('DEMO_DISABLED'),
+      'sandbox session disabled',
+      `HTTP ${res.status} ${JSON.stringify(data).slice(0, 120)}`,
+    );
+    const bearerDisabled = await get('/api/v1/me', {
+      headers: { Authorization: `Bearer sbx.invalid` },
+    });
+    await bearerDisabled.arrayBuffer();
+    check(bearerDisabled.status === 401, 'sandbox token path disabled', `HTTP ${bearerDisabled.status}`);
+  } else {
   check(res.status === 200 && Boolean(data.token), 'sandbox session', `HTTP ${res.status}`);
   const auth = { Authorization: `Bearer ${data.token}` };
   for (const path of [
@@ -145,6 +164,7 @@ for (const path of ['/api/health', '/api/public/status', '/api/v1/openapi.json']
   const m = await get('/api/v1/org/overview', { headers: { Authorization: `Bearer ${memberToken.token}` } });
   await m.arrayBuffer();
   check(m.status === 403, 'member blocked from org API', `HTTP ${m.status}`);
+  }
 }
 
 console.log(JSON.stringify({ ok: failures.length === 0, base, prod, checked, failureCount: failures.length, failures: failures.slice(0, 40) }, null, 2));

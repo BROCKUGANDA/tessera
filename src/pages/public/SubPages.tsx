@@ -524,8 +524,8 @@ export function PricingPage() {
         eyebrow="Pricing & Editions"
         title="Straightforward commercial licensing."
         subtitle="Subscription tiers cover seat capacity, governance depth, and support. Tessera never sells introduction priority, ranking boosts, or contact lists."
-        actionTo={`/checkout?plan=team&cycle=${billingCycle}&currency=${currency}`}
-        actionLabel="Open Paystack Checkout"
+        actionTo="/auth/sign-up"
+        actionLabel="Start free trial - 2 days"
       />
       <section className="bg-salon-ivory py-20 text-[#211B1D]">
         <div className="mx-auto max-w-[1200px] space-y-12 px-6 lg:px-8">
@@ -660,8 +660,7 @@ export function PricingPage() {
             tasks) are enforced server-side, reset each calendar month and update automatically when you
             change plans. Commercial checkout runs through Paystack (Card, Bank Transfer, USSD, Mobile Money, and
             Direct Bank). NGN, USD, GHS, KES, and ZAR settle directly; {!curDef.paystackSupported ? `${curDef.code} quotes are indicative and settle in USD. ` : 'GBP and EUR display indicative conversions settled in USD. '}
-            Live Paystack charges require server-side PAYSTACK_SECRET_KEY configuration; demonstration
-            sandbox sessions use an isolated checkout without charging any card. Questions about
+            Live Paystack charges require server-side PAYSTACK_SECRET_KEY configuration. Questions about
             procurement or Enterprise? Write to{' '}
             <a href="mailto:founder@aiazimara.com" className="font-medium text-[#4B303B] underline">
               founder@aiazimara.com
@@ -769,8 +768,8 @@ export function LegalPage({ kind }: { kind: 'privacy' | 'terms' }) {
                 <p>Pending approvals may be withdrawn prior to identity release. You may revoke active consent records, add block rules, and download a portable JSON export of permitted personal records from the Privacy Center at any time.</p>
               </div>
               <div className="space-y-2">
-                <h2 className="text-base font-semibold text-[#211B1D]">4. Demonstration workspace</h2>
-                <p>The public demonstration sandbox runs exclusively on synthetic records isolated from live customer tenants.</p>
+                <h2 className="text-base font-semibold text-[#211B1D]">4. Access & trial</h2>
+                <p>Workspaces sign up through a two-day full-platform trial and keep access with an active paid subscription. Expired trials and failed renewals lose platform access until the subscription is active again.</p>
               </div>
             </>
           ) : (

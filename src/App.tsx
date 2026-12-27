@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   BrowserRouter,
   Link,
@@ -10,6 +10,7 @@ import {
 } from 'react-router-dom';
 import { ThemeProvider } from './lib/theme';
 import { AuthProvider, useAuth } from './lib/auth';
+import { demoSandboxEnabled } from './lib/sandboxFlag';
 import { Button, ErrorBoundary, Surface, ToastProvider } from './components/ui';
 import { WorkspaceShell } from './components/layout/WorkspaceShell';
 import { PublicShell } from './components/layout/PublicShell';
@@ -95,8 +96,14 @@ function AutostartHandler() {
       return;
     }
     const persona = (params.get('persona') as RoleKey) || 'org_admin';
-    void startSandbox(persona).then((loaded) => {
-      if (loaded) navigate(dest, { replace: true });
+    void demoSandboxEnabled().then((on) => {
+      if (!on) {
+        navigate('/auth/sign-in', { replace: true });
+        return;
+      }
+      void startSandbox(persona).then((loaded) => {
+        if (loaded) navigate(dest, { replace: true });
+      });
     });
   }, [search, pathname, loading, me, startSandbox, navigate]);
 
@@ -111,6 +118,16 @@ function CheckoutRedirect() {
 function RequireAuth({ children, skipShell = false }: { children: ReactNode; skipShell?: boolean }) {
   const { me, loading, authenticating, error, startSandbox } = useAuth();
   const { pathname, search } = useLocation();
+  const [sandboxDemo, setSandboxDemo] = useState(false);
+  useEffect(() => {
+    let live = true;
+    demoSandboxEnabled().then((on) => {
+      if (live) setSandboxDemo(on);
+    });
+    return () => {
+      live = false;
+    };
+  }, []);
   if (loading || authenticating) return <LoadingScreen />;
   if (!me) {
     const params = new URLSearchParams(search);
@@ -123,7 +140,9 @@ function RequireAuth({ children, skipShell = false }: { children: ReactNode; ski
               <h1 className="font-display text-2xl text-ink">Unable to start the demonstration sandbox</h1>
               <p className="text-sm leading-relaxed text-ink-muted">{error}</p>
               <div className="flex flex-wrap gap-2">
-                <Button onClick={() => void startSandbox(persona)}>Retry sandbox</Button>
+                {sandboxDemo ? (
+                  <Button onClick={() => void startSandbox(persona)}>Retry sandbox</Button>
+                ) : null}
                 <Link to="/auth/sign-in">
                   <Button variant="secondary">Sign in instead</Button>
                 </Link>
@@ -136,7 +155,42 @@ function RequireAuth({ children, skipShell = false }: { children: ReactNode; ski
     }
     return <Navigate to={`/auth/sign-in?next=${encodeURIComponent(pathname + search)}`} replace />;
   }
+  const billing = me.billingAccess;
+  const upgradeExempt =
+    pathname.startsWith('/org/billing') ||
+    pathname.startsWith('/org/checkout') ||
+    pathname.startsWith('/auth/') ||
+    pathname.startsWith('/platform');
+  if (billing?.upgradeRequired && !upgradeExempt && !me.actor.isSandbox) {
+    return skipShell ? <UpgradeRequiredPage /> : <WorkspaceShell><UpgradeRequiredPage /></WorkspaceShell>;
+  }
   return skipShell ? <>{children}</> : <WorkspaceShell>{children}</WorkspaceShell>;
+}
+
+function UpgradeRequiredPage() {
+  const { me } = useAuth();
+  const billing = me?.billingAccess;
+  const expired = billing?.subscriptionStatus === 'trial' || (billing?.trialEndsAt ? new Date(billing.trialEndsAt).getTime() <= Date.now() : false);
+  const title = expired ? 'Your 2-day trial has ended' : 'Subscription upgrade required';
+  const message = expired
+    ? 'Your 2-day trial has ended - upgrade to keep access. Your workspace is locked until an active subscription is in place.'
+    : 'Your subscription is no longer active - upgrade to keep access. Your workspace is locked until an active subscription is in place.';
+  return (
+    <div className="flex min-h-screen items-center justify-center bg-canvas p-6">
+      <Surface className="max-w-md space-y-4">
+        <h1 className="font-display text-2xl text-ink">{title}</h1>
+        <p className="text-sm leading-relaxed text-ink-muted">{message}</p>
+        <div className="flex flex-wrap gap-2">
+          <Link to="/org/billing">
+            <Button variant="primary">Upgrade to keep access</Button>
+          </Link>
+          <Link to="/">
+            <Button variant="secondary">Return to Tessera</Button>
+          </Link>
+        </div>
+      </Surface>
+    </div>
+  );
 }
 
 function RequireRole({

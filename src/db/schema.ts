@@ -1138,6 +1138,8 @@ export const subscriptions = pgTable('subscriptions', {
   paystackSubscriptionCode: text('paystack_subscription_code'),
   paystackCustomerCode: text('paystack_customer_code'),
   renewsAt: timestamp('renews_at').notNull(),
+  trialStartAt: timestamp('trial_start_at'),
+  trialEndsAt: timestamp('trial_ends_at'),
   isDemo: boolean('is_demo').notNull().default(false),
   updatedAt: timestamp('updated_at').notNull().defaultNow(),
 });

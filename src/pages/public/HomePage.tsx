@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
   ArrowRight,
@@ -13,6 +13,7 @@ import { PublicShell } from '../../components/layout/PublicShell';
 import { ASSETS, EditorialImage } from '../../lib/assets.tsx';
 import { Button, useToast } from '../../components/ui';
 import { useAuth } from '../../lib/auth';
+import { demoSandboxEnabled } from '../../lib/sandboxFlag';
 import { FOUNDER_EMAIL } from '../../seo/site';
 
 const HOME_FAQS = [
@@ -109,9 +110,20 @@ const PLANS = [
 export function HomePage() {
   const [revealStage, setRevealStage] = useState<'before' | 'after'>('before');
   const [contactOptIn, setContactOptIn] = useState(false);
+  const [sandboxDemo, setSandboxDemo] = useState(false);
   const { startSandbox, authenticating } = useAuth();
   const { pushToast } = useToast();
   const navigate = useNavigate();
+
+  useEffect(() => {
+    let live = true;
+    demoSandboxEnabled().then((on) => {
+      if (live) setSandboxDemo(on);
+    });
+    return () => {
+      live = false;
+    };
+  }, []);
 
   const handleExploreDemo = async () => {
     const loaded = await startSandbox('org_admin');
@@ -155,16 +167,25 @@ export function HomePage() {
               people together only after every required participant says yes.
             </p>
             <div className="flex flex-wrap items-center gap-5 pt-2">
-              <Button
-                variant="champagne"
-                size="lg"
-                loading={authenticating}
-                onClick={handleExploreDemo}
-                className="min-w-[200px]"
-              >
-                <span>Explore Live Sandbox</span>
-                <ArrowRight className="h-4 w-4" />
-              </Button>
+              {sandboxDemo ? (
+                <Button
+                  variant="champagne"
+                  size="lg"
+                  loading={authenticating}
+                  onClick={handleExploreDemo}
+                  className="min-w-[200px]"
+                >
+                  <span>Explore Live Sandbox</span>
+                  <ArrowRight className="h-4 w-4" />
+                </Button>
+              ) : (
+                <Link to="/auth/sign-up">
+                  <Button variant="champagne" size="lg" className="min-w-[200px]">
+                    <span>Start free trial - 2 days</span>
+                    <ArrowRight className="h-4 w-4" />
+                  </Button>
+                </Link>
+              )}
               <Link
                 to="/how-it-works"
                 className="inline-flex items-center gap-1.5 border-b border-salon-gold/55 pb-1 text-sm font-medium text-salon-ivory transition-colors hover:border-salon-gold hover:text-salon-gold"
@@ -180,9 +201,9 @@ export function HomePage() {
               </Link>
             </div>
             <p className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-1 text-[11px] text-salon-blush/70">
-              <span>No credit card for sandbox</span>
+              <span>Two-day free trial on sign-up</span>
               <span aria-hidden="true">·</span>
-              <span>Isolated synthetic data</span>
+              <span>No credit card to start</span>
               <span aria-hidden="true">·</span>
               <span>Founder-led: {FOUNDER_EMAIL}</span>
             </p>
@@ -421,8 +442,8 @@ export function HomePage() {
                 </div>
               </div>
               <p className="mt-3 text-xs text-[#614E53]">
-                Illustrative synthetic example. Try the full transactional state machine inside the
-                live sandbox.
+                Illustrative synthetic example. Sign up for the two-day free trial to try the full
+                transactional state machine.
               </p>
             </div>
           </div>
@@ -702,7 +723,7 @@ export function HomePage() {
               Build relationships that compound—without trading away privacy.
             </h2>
             <p className="text-sm leading-relaxed text-salon-blush">
-              Explore the live sandbox, compare plans, or write directly to the founder at{' '}
+              Start your two-day free trial, compare plans, or write directly to the founder at{' '}
               <a href={`mailto:${FOUNDER_EMAIL}`} className="text-salon-gold underline underline-offset-4">
                 {FOUNDER_EMAIL}
               </a>

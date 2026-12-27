@@ -22,6 +22,17 @@ const SANDBOX_SIGNING_KEY =
   process.env['SANDBOX_SESSION_KEY'] || crypto.randomBytes(32).toString('hex');
 const SANDBOX_TOKEN_PREFIX = 'sbx.';
 
+/**
+ * Demonstration-sandbox preview feature flag. The sandbox is OFF by default in
+ * production: no demo login, no demo workspace access. Operators re-enable it
+ * exactly with ALLOW_SANDBOX=true (e.g. CI smoke suites); any other value
+ * (unset, 'false', '1', 'TRUE') keeps it disabled so the demo never silently
+ * comes back.
+ */
+export function allowSandbox(): boolean {
+  return process.env['ALLOW_SANDBOX'] === 'true';
+}
+
 export interface AuthActor {
   userId: string;
   uid: string;
@@ -169,6 +180,13 @@ export async function requireAuth(
         res.status(401).json({ error: 'Invalid, expired, or revoked API key.' });
         return;
       }
+      if (keyRow.isDemo && !allowSandbox()) {
+        res.status(401).json({
+          error: 'Demonstration sandbox access is disabled.',
+          code: 'DEMO_DISABLED',
+        });
+        return;
+      }
       await db.update(s.apiKeys).set({ lastUsedAt: new Date() }).where(eq(s.apiKeys.id, keyRow.id));
       req.actor = {
         userId: owner.id,
@@ -194,6 +212,16 @@ export async function requireAuth(
 
   // Path 1: Isolated synthetic sandbox preview token (pinned strictly to DEMO_ORG_ID is_demo=true)
   if (token.startsWith(SANDBOX_TOKEN_PREFIX)) {
+    // Demonstration sandbox is off by default: the preview token path refuses
+    // DEMO_DISABLED before any demo bootstrap or persona resolution runs, so no
+    // demo login or demo workspace access is possible without ALLOW_SANDBOX=true.
+    if (!allowSandbox()) {
+      res.status(401).json({
+        error: 'Demonstration sandbox access is disabled.',
+        code: 'DEMO_DISABLED',
+      });
+      return;
+    }
     const verified = verifySandboxToken(token);
     if (!verified) {
       res.status(401).json({ error: 'Sandbox session expired or invalid.' });

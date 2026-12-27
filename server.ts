@@ -12,6 +12,7 @@ import * as s from './src/db/schema.ts';
 import { seedDemoWorkspace } from './src/db/seed.ts';
 import { hashSecretToken } from './src/domain/securityGuards.ts';
 import {
+  allowSandbox,
   correlationMiddleware,
   requireAuth,
   requireRole,
@@ -48,6 +49,7 @@ import { startRetryConsumer } from './src/server/services/agentTaskRetry.ts';
 import { startLifecycleScheduler } from './src/server/services/lifecycle.ts';
 import { startHealthMonitor } from './src/server/services/healthMonitor.ts';
 import { tenantLocked } from './src/domain/edgeFallbacks.ts';
+import { subscriptionAccessGate } from './src/server/services/subscriptionGate.ts';
 import type { RoleKey } from './src/domain/policyEngine.ts';
 
 const PORT = Number(process.env['PORT'] || 3000);
@@ -283,6 +285,7 @@ async function start() {
       timestamp: new Date().toISOString(),
       uptimeSeconds: Math.floor(process.uptime()),
       region: 'eu-central-1',
+      demoSandboxEnabled: allowSandbox(),
       components: [
         { name: 'Core API & Consent Engine', status: 'operational', detail: '18-state version-locked coordinator' },
         { name: 'PostgreSQL (Render · Frankfurt)', status: dbStatus, detail: dbStatus === 'operational' ? `${latencyMs} ms probe` : 'Unavailable' },
@@ -395,6 +398,10 @@ async function start() {
 
   // Isolated synthetic demonstration sandbox session endpoints
   app.post('/api/sandbox/session', rateLimit({ capacity: 30, refillPerSecond: 1 }), async (req, res) => {
+    if (!allowSandbox()) {
+      res.status(403).json({ error: 'Demonstration sandbox is disabled.', code: 'DEMO_DISABLED' });
+      return;
+    }
     try {
       await withSystemDb(() => seedDemoWorkspace(false));
       const requested = String((req.body as { persona?: string })?.persona || 'org_admin') as RoleKey;
@@ -420,6 +427,10 @@ async function start() {
   });
 
   app.post('/api/sandbox/role', requireAuthScoped, async (req: AuthedRequest, res) => {
+    if (!allowSandbox()) {
+      res.status(403).json({ error: 'Demonstration sandbox is disabled.', code: 'DEMO_DISABLED' });
+      return;
+    }
     if (!req.actor?.isSandbox) {
       res.status(403).json({ error: 'Persona switching is available only inside the demonstration sandbox.' });
       return;
@@ -437,6 +448,10 @@ async function start() {
   });
 
   app.post('/api/sandbox/reset', requireAuthScoped, async (req: AuthedRequest, res) => {
+    if (!allowSandbox()) {
+      res.status(403).json({ error: 'Demonstration sandbox is disabled.', code: 'DEMO_DISABLED' });
+      return;
+    }
     if (!req.actor?.isSandbox) {
       res.status(403).json({ error: 'Reset is restricted to the demonstration sandbox.' });
       return;
@@ -466,7 +481,7 @@ async function start() {
   // `/org/support` is intentionally available to every workspace member so
   // they can open a support case without an administrator account.
   const orgAdminRole = requireRole('org_admin', 'platform_admin');
-  app.use('/api/v1/org', requireAuthScoped, (req, res, next) => {
+  app.use('/api/v1/org', requireAuthScoped, subscriptionAccessGate, (req, res, next) => {
     if ((req.method === 'POST' || req.method === 'GET') && req.path === '/support') {
       next();
       return;
@@ -511,7 +526,7 @@ async function start() {
   // Mount the limiter and auth once, then compose the routers. Previously the
   // limiter/auth pair was repeated on every router mount, consuming one token
   // per skipped router (up to 11 tokens for requests handled by later routers).
-  app.use('/api/v1', apiLimiter, requireAuthScoped, tenantWriteGate);
+  app.use('/api/v1', apiLimiter, requireAuthScoped, tenantWriteGate, subscriptionAccessGate);
   app.use('/api/v1', createCoreRouter());
   app.use('/api/v1', createDiscoveryRouter());
   app.use('/api/v1', createIntroductionsRouter());

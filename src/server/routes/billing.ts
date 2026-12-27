@@ -16,6 +16,7 @@ import {
   type PlanKey,
 } from '../../domain/billingAndTools.ts';
 import { verifyPaystackWebhookRequest } from '../../domain/securityGuards.ts';
+import { subscriptionKeepsAccess } from '../../domain/subscriptionAccess.ts';
 import { requireRole, type AuthedRequest } from '../middleware/auth.ts';
 import { appendAuditEvent, recordSecurityEvent } from '../services/audit.ts';
 import { fireAndForget, sendFounderBillingEventEmail, sendOpsNotificationEmail, sendPaymentFailedEmail, sendSubscriptionChangedEmail, supportOpsEmail } from '../services/email.ts';
@@ -293,7 +294,7 @@ export function createPaystackWebhookHandler() {
           const subCode = webhookString(data['subscription_code']); const token = webhookString(data['email_token']); const next = webhookString(data['next_payment_date']); const nextDate = next && !Number.isNaN(new Date(next).getTime()) ? new Date(next) : null;
           if (subCode) await db.update(s.subscriptions).set({ paystackSubscriptionCode: token ? `${subCode}|${token}` : subCode, ...(webhookString(customer['customer_code']) ? { paystackCustomerCode: webhookString(customer['customer_code']) } : {}), ...(nextDate ? { renewsAt: nextDate } : {}), updatedAt: new Date() }).where(eq(s.subscriptions.organizationId, resolved.organizationId));
         } else if (eventType === 'subscription.not_renew' && resolved.organizationId) await db.update(s.subscriptions).set({ cancelAtPeriodEnd: true, updatedAt: new Date() }).where(eq(s.subscriptions.organizationId, resolved.organizationId));
-        else if (eventType === 'subscription.enable' && resolved.organizationId) await db.update(s.subscriptions).set({ status: 'active', cancelAtPeriodEnd: false, cancelledReason: null, updatedAt: new Date() }).where(eq(s.subscriptions.organizationId, resolved.organizationId));
+        else if (eventType === 'subscription.enable' && resolved.organizationId) await db.update(s.subscriptions).set({ status: 'active', cancelAtPeriodEnd: false, cancelledReason: null, trialStartAt: null, trialEndsAt: null, updatedAt: new Date() }).where(eq(s.subscriptions.organizationId, resolved.organizationId));
         else if (eventType === 'subscription.disable' && resolved.organizationId) await db.update(s.subscriptions).set({ status: 'cancelled', cancelAtPeriodEnd: true, cancelledReason: 'Paystack subscription disabled', updatedAt: new Date() }).where(eq(s.subscriptions.organizationId, resolved.organizationId));
         else if (eventType === 'invoice.payment_failed' && resolved.organizationId) {
           await db.update(s.subscriptions).set({ status: 'past_due', updatedAt: new Date() }).where(eq(s.subscriptions.organizationId, resolved.organizationId));
@@ -937,7 +938,7 @@ export function createBillingRouter(): Router {
         res.status(404).json({ error: 'Subscription not found.' });
         return;
       }
-      if (sub.status !== 'active' && sub.status !== 'trial') {
+      if (!subscriptionKeepsAccess(sub)) {
         res.status(402).json({ error: `Subscription is ${sub.status}; extra seats require an active subscription. Renew or upgrade to continue.` });
         return;
       }

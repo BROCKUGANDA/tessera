@@ -1191,6 +1191,8 @@ interface BillingData {
     cancelAtPeriodEnd: boolean;
     cancelledReason: string | null;
     renewsAt: string;
+    trialStartAt?: string | null;
+    trialEndsAt?: string | null;
   } | null;
   billingProfile: {
     legalName: string;
@@ -1247,6 +1249,18 @@ interface InvoiceDetail {
   billingProfile: BillingData['billingProfile'];
 }
 
+function formatTrialCountdown(ms: number): string {
+  const total = Math.max(0, Math.floor(ms / 1000));
+  const d = Math.floor(total / 86400);
+  const h = Math.floor((total % 86400) / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const parts: string[] = [];
+  if (d > 0) parts.push(`${d}d`);
+  if (h > 0 || d > 0) parts.push(`${h}h`);
+  parts.push(`${m}m`);
+  return parts.join(' ');
+}
+
 export function BillingEnterpriseTab({ onReload }: { onReload: () => Promise<void> }) {
   const { pushToast } = useToast();
   const [data, setData] = useState<BillingData | null>(null);
@@ -1286,6 +1300,13 @@ export function BillingEnterpriseTab({ onReload }: { onReload: () => Promise<voi
       setLoading(false);
     }
   }, [pushToast]);
+
+  const trialSub = data?.subscription;
+  const trialEndAt = trialSub?.trialEndsAt ? new Date(trialSub.trialEndsAt).getTime() : null;
+  const trialCountdown =
+    trialSub?.status === 'trial' && trialEndAt && trialEndAt > Date.now()
+      ? formatTrialCountdown(trialEndAt - Date.now())
+      : null;
 
   useEffect(() => {
     void load();
@@ -1359,6 +1380,12 @@ export function BillingEnterpriseTab({ onReload }: { onReload: () => Promise<voi
 
   return (
     <div className="space-y-6">
+      {trialCountdown ? (
+        <Alert tone="info" title="Free trial active">
+          Your two-day trial ends in <span className="font-mono">{trialCountdown}</span>.
+          Upgrade before it ends to keep access to your workspace.
+        </Alert>
+      ) : null}
       <Surface className="space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="space-y-1">

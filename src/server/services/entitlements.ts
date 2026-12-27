@@ -17,6 +17,7 @@ import {
   type UsageMetricKey,
 } from '../../domain/entitlements.ts';
 import { BILLING_PLANS, type PlanKey } from '../../domain/billingAndTools.ts';
+import { subscriptionKeepsAccess, trialActive } from '../../domain/subscriptionAccess.ts';
 
 export interface Entitlement {
   planKey: PlanKey;
@@ -41,6 +42,21 @@ export async function loadEntitlement(organizationId: string): Promise<Entitleme
     .from(s.subscriptions)
     .where(eq(s.subscriptions.organizationId, organizationId));
   if (sub) {
+    // Active trial: full platform unlocked through the virtual enterprise plan
+    // (highest feature rank, lenient seat/usage numerics). trialActive() itself
+    // checks the stored trial window; an expired trial keeps its real planKey so
+    // entitlement gates stay strict until the tenant upgrades.
+    if (sub.status === 'trial' && trialActive(sub)) {
+      const trialPlan = BILLING_PLANS.enterprise;
+      return {
+        planKey: 'enterprise',
+        planName: 'Trial - full platform',
+        seatLimit: trialPlan.includedSeats,
+        extraSeats: trialPlan.maxExtraSeats,
+        subscriptionStatus: sub.status,
+        addons: Array.isArray(sub.addons) ? (sub.addons as string[]) : [],
+      };
+    }
     return {
       planKey: (sub.planKey as PlanKey) || 'professional',
       planName: sub.planName || sub.planKey || 'Professional',
@@ -76,11 +92,10 @@ export interface FeatureGate {
 export async function requireFeature(organizationId: string, feature: PlanFeature): Promise<FeatureGate> {
   const ent = await loadEntitlement(organizationId);
   if (!ent) return { ok: false, status: 403, message: planFeatureNotInPlanMessage(null, feature) };
-  if (
-    ent.subscriptionStatus !== 'none' &&
-    ent.subscriptionStatus !== 'active' &&
-    ent.subscriptionStatus !== 'trial'
-  ) {
+  const [subRow] = await bypassScope(() =>
+    db.select().from(s.subscriptions).where(eq(s.subscriptions.organizationId, organizationId)).limit(1),
+  );
+  if (!subscriptionKeepsAccess(subRow ?? null)) {
     return {
       ok: false,
       status: 402,
@@ -145,9 +160,12 @@ export async function seatUsage(organizationId: string): Promise<SeatUsage> {
  */
 export async function seatRoom(res: JsonRes, organizationId: string, seatsNeeded = 1): Promise<boolean> {
   const ent = await loadEntitlement(organizationId);
-  if (ent && ent.subscriptionStatus !== 'none' && ent.subscriptionStatus !== 'active' && ent.subscriptionStatus !== 'trial') {
+  const [subRow] = await bypassScope(() =>
+    db.select().from(s.subscriptions).where(eq(s.subscriptions.organizationId, organizationId)).limit(1),
+  );
+  if (!subscriptionKeepsAccess(subRow ?? null)) {
     res.status(402).json({
-      error: `Subscription is ${ent.subscriptionStatus}; seat changes require an active subscription. Renew or upgrade to continue.`,
+      error: `Subscription is ${ent?.subscriptionStatus ?? 'none'}; seat changes require an active subscription. Renew or upgrade to continue.`,
     });
     return false;
   }
@@ -235,9 +253,12 @@ export async function currentUsage(organizationId: string, metricKey: string): P
 /** Rejects with 402 when the org is at/over its plan allowance for the metric. */
 export async function usageGate(res: JsonRes, organizationId: string, metricKey: string): Promise<boolean> {
   const ent = await loadEntitlement(organizationId);
-  if (ent && ent.subscriptionStatus !== 'none' && ent.subscriptionStatus !== 'active' && ent.subscriptionStatus !== 'trial') {
+  const [subRow] = await bypassScope(() =>
+    db.select().from(s.subscriptions).where(eq(s.subscriptions.organizationId, organizationId)).limit(1),
+  );
+  if (!subscriptionKeepsAccess(subRow ?? null)) {
     res.status(402).json({
-      error: `Subscription is ${ent.subscriptionStatus}; paid usage meters require an active subscription. Renew or upgrade to continue.`,
+      error: `Subscription is ${ent?.subscriptionStatus ?? 'none'}; paid usage meters require an active subscription. Renew or upgrade to continue.`,
       code: 'SUBSCRIPTION_INACTIVE',
       metricKey,
     });

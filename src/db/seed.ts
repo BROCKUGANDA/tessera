@@ -1140,7 +1140,9 @@ export async function provisionRealUserWorkspace(
     seatsUsed: 1,
     monthlyPriceUsd: 0,
     status: 'trial',
-    renewsAt: daysFromNow(30),
+    renewsAt: daysFromNow(2),
+    trialStartAt: new Date(),
+    trialEndsAt: daysFromNow(2),
     isDemo: false,
   }).onConflictDoNothing();
 

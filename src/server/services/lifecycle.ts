@@ -272,9 +272,12 @@ export async function runLifecycleJobs(now: Date = new Date(), purgesEnabled: bo
           result.billingTransitions += 1;
           continue;
         }
-        if (sub.status === 'trial' && renewsAt.getTime() <= now.getTime()) {
-          await sys.update(s.subscriptions).set({ status: 'past_due', updatedAt: now }).where(eq(s.subscriptions.id, sub.id));
-          await notifyAdmins(sys, sub.organizationId, 'Your trial has ended', 'Choose a paid plan to keep paid workspace capabilities active. Your data remains available for export.', '/org/checkout');
+        const trialEnd = sub.trialEndsAt instanceof Date ? sub.trialEndsAt : renewsAt;
+        if (sub.status === 'trial' && trialEnd.getTime() <= now.getTime()) {
+          // Trial ended without a paid plan: cancel (never past_due) so the tenant
+          // loses platform access immediately - no free fallback retry window.
+          await sys.update(s.subscriptions).set({ status: 'cancelled', cancelAtPeriodEnd: false, cancelledReason: 'Trial ended without a paid subscription', trialEndsAt: trialEnd, updatedAt: now }).where(eq(s.subscriptions.id, sub.id));
+          await notifyAdmins(sys, sub.organizationId, 'Your trial has ended', 'Your 2-day trial has ended - upgrade to keep access. Your data remains available for export.', '/org/billing');
           result.billingTransitions += 1;
           continue;
         }

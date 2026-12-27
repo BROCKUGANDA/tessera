@@ -126,6 +126,9 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
   }, [mobileOpen]);
 
   const actor = me?.actor;
+  const billingAccess = me?.billingAccess;
+  const bannerUpgrade = Boolean(billingAccess?.bannerUpgrade && !actor?.isSandbox);
+  const bannerTrialExpired = bannerUpgrade && billingAccess?.subscriptionStatus !== 'past_due';
   const isOrgAdmin = actor?.role === 'org_admin' || actor?.role === 'platform_admin';
   const isPlatformAdmin = actor?.role === 'platform_admin' || actor?.platformRole === 'platform_admin';
   const showMobileNav = pathname.startsWith('/app');
@@ -444,6 +447,19 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
             </Link>
           </div>
         </header>
+
+        {bannerUpgrade ? (
+          <div className="flex items-center justify-between gap-3 border-b border-tone-warn/30 bg-tone-warn/10 px-4 py-2 text-xs text-ink sm:text-sm">
+            <span>
+              {bannerTrialExpired
+                ? 'Your 2-day trial has ended - upgrade to keep access.'
+                : 'Your subscription payment is past due - upgrade to keep access.'}
+            </span>
+            <Link to="/org/billing" className="shrink-0 font-medium underline">
+              Upgrade now
+            </Link>
+          </div>
+        ) : null}
 
         {actor?.isSandbox && (
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-warm-soft/70 px-4 py-1.5 text-[11px] text-ink-secondary md:hidden">
