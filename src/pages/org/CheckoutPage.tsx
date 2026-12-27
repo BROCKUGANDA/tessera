@@ -237,7 +237,7 @@ export function CheckoutPage() {
             mode: res.transaction?.mode || 'live',
           });
           setLiveSession(null);
-          pushToast('Payment verified and subscription activated.', 'ok');
+          pushToast('Payment verified.', 'ok');
           await loadOverview();
         } else {
           pushToast(res.message || 'Payment not yet settled.', 'info');

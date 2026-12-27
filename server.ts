@@ -171,7 +171,7 @@ async function start() {
   app.post(
     '/api/webhooks/resend',
     rateLimit({ capacity: 30, refillPerSecond: 1 }),
-    express.json({ limit: '256kb' }),
+    express.raw({ type: 'application/json', limit: '256kb' }),
     createResendWebhookHandler(),
   );
 

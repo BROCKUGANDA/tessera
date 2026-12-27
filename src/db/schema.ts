@@ -7,6 +7,7 @@ import {
   timestamp,
   jsonb,
   doublePrecision,
+  numeric,
   index,
   uniqueIndex,
 } from 'drizzle-orm/pg-core';
@@ -1156,6 +1157,30 @@ export const usageRecords = pgTable('usage_records', {
   recordedAt: timestamp('recorded_at').notNull().defaultNow(),  isDemo: boolean('is_demo').notNull().default(false),
   },
   (t) => [index('idx_usageRecords_organizationId').on(t.organizationId)],
+);
+
+export const aiCostEvents = pgTable(
+  'ai_cost_events',
+  {
+    id: text('id').primaryKey(),
+    organizationId: text('organization_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    feature: text('feature').notNull(), // intent_extract | match_explain | intro_brief | home_summary | message_draft | meeting_prep
+    model: text('model').notNull(),
+    inputTokens: integer('input_tokens').notNull().default(0),
+    cachedTokens: integer('cached_tokens').notNull().default(0),
+    outputTokens: integer('output_tokens').notNull().default(0),
+    thoughtTokens: integer('thought_tokens').notNull().default(0),
+    costUsd: numeric('cost_usd', { precision: 12, scale: 6 }).notNull().default('0'),
+    latencyMs: integer('latency_ms').notNull().default(0),
+    isDemo: boolean('is_demo').notNull().default(false),
+    createdAt: timestamp('created_at').notNull().defaultNow(),
+  },
+  (t) => [
+    index('idx_ai_cost_events_org_created').on(t.organizationId, t.createdAt),
+    index('idx_ai_cost_events_created').on(t.createdAt),
+  ],
 );
 
 export const invoices = pgTable('invoices', {

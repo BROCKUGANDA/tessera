@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { db } from '../../db/index.ts';
 import * as s from '../../db/schema.ts';
 import { BILLING_ADDONS, BILLING_PLANS, CURRENCIES, calculateBillingQuote, type CurrencyCode, type PlanKey } from '../../domain/billingAndTools.ts';
@@ -406,4 +406,96 @@ export async function activateSubscriptionFromTransaction(txId: string, meta: { 
     );
   }
   return { transaction: tx, invoice: settled.invoice, alreadyProcessed: false };
+}
+
+/**
+ * Settle a one-off prorated extra-seat purchase (`TSR-SEAT-…` reference).
+ * Adds the purchased seats to `seatLimit` for the remainder of the current
+ * billing period, records an invoice, and audits `billing.seats_purchased`.
+ * Recurring extras (`extraSeats`) and the renewal schedule are intentionally
+ * untouched: renewals re-derive `seatLimit` from the Paystack plan's extras.
+ */
+export async function settleSeatPurchaseTransaction(
+  txId: string,
+  meta: {
+    paidMinor: number;
+    currency: string;
+    channel?: string;
+    gatewayResponse?: string;
+    actorUserId?: string | null;
+    actorLabel?: string;
+    correlationId?: string;
+  },
+): Promise<{
+  transaction: typeof s.paystackTransactions.$inferSelect;
+  invoice: typeof s.invoices.$inferSelect | null;
+  alreadyProcessed: boolean;
+  seats: number;
+}> {
+  const settled = await db.transaction(async (txDb) => {
+    const [tx] = await txDb.select().from(s.paystackTransactions).where(eq(s.paystackTransactions.id, txId)).for('update');
+    if (!tx) throw new Error('Seat purchase transaction not found.');
+    const seats = typeof tx.extraSeats === 'number' ? tx.extraSeats : 0;
+    if (tx.status === 'success') {
+      const [inv] = await txDb.select().from(s.invoices).where(eq(s.invoices.paystackReference, tx.reference)).limit(1);
+      return { transaction: tx, invoice: inv ?? null, alreadyProcessed: true, seats };
+    }
+    if (seats <= 0) throw new Error('Seat purchase transaction carries no seats.');
+    const paidAt = new Date();
+    const [updatedTx] = await txDb
+      .update(s.paystackTransactions)
+      .set({
+        status: 'success',
+        channel: meta.channel || tx.channel,
+        gatewayResponse: meta.gatewayResponse || 'Seat purchase settled',
+        paidAt,
+      })
+      .where(and(eq(s.paystackTransactions.id, tx.id), eq(s.paystackTransactions.status, 'initialized')))
+      .returning();
+    if (!updatedTx) throw new Error('Seat purchase settlement raced with another request.');
+    const [sub] = await txDb
+      .select()
+      .from(s.subscriptions)
+      .where(eq(s.subscriptions.organizationId, tx.organizationId))
+      .for('update')
+      .limit(1);
+    if (!sub || sub.status === 'cancelled') throw new Error('Subscription is not active for seat purchase grant.');
+    await txDb
+      .update(s.subscriptions)
+      .set({ seatLimit: sql`${s.subscriptions.seatLimit} + ${seats}`, updatedAt: paidAt })
+      .where(eq(s.subscriptions.organizationId, tx.organizationId));
+    const invoiceNumber = `INV-TSR-${paidAt.getUTCFullYear()}${String(paidAt.getUTCMonth() + 1).padStart(2, '0')}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+    const [invoice] = await txDb
+      .insert(s.invoices)
+      .values({
+        id: `inv_${crypto.randomBytes(6).toString('hex')}`,
+        organizationId: tx.organizationId,
+        invoiceNumber,
+        amountUsd: chargedUsdFromMinor(meta.paidMinor, meta.currency),
+        currency: tx.currency,
+        amountMinor: tx.amountMinor,
+        planName: sub.planName || 'Extra seats',
+        billingCycle: sub.billingCycle || 'monthly',
+        paystackReference: tx.reference,
+        status: 'paid',
+        periodLabel: `${paidAt.toLocaleString('en-US', { month: 'short', year: 'numeric', timeZone: 'UTC' })} · Extra seats`,
+        issuedAt: paidAt,
+        isDemo: false,
+      })
+      .returning();
+    return { transaction: updatedTx, invoice: invoice ?? null, alreadyProcessed: false, seats };
+  });
+  if (settled.alreadyProcessed) return settled;
+  await appendAuditEvent({
+    organizationId: settled.transaction.organizationId,
+    actorUserId: meta.actorUserId ?? null,
+    actorLabel: meta.actorLabel || 'Paystack Billing',
+    action: 'billing.seats_purchased',
+    resourceType: 'subscription',
+    resourceId: settled.transaction.organizationId,
+    summary: `Extra seats purchased (${settled.seats}) for ${settled.transaction.currency} ${(meta.paidMinor / 100).toFixed(2)} via ${settled.transaction.reference}.`,
+    correlationId: meta.correlationId,
+    isDemo: false,
+  });
+  return settled;
 }

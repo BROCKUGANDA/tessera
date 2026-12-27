@@ -18,6 +18,7 @@ import {
   type PlanKey,
 } from '../../domain/billingAndTools.ts';
 import { clampRetentionDays, planRetentionCapDays } from '../../domain/entitlements.ts';
+import { AI_MODEL_PRICES, DEFAULT_AI_MODEL } from '../../domain/aiPricing.ts';
 import { SUPPORT_CATEGORIES, supportSla } from '../../domain/supportSla.ts';
 import { fireAndForget, sendOpsNotificationEmail, sendSupportCaseEmail, supportOpsEmail } from '../services/email.ts';
 import { loadEntitlement, listUsage, seatUsage as seatUsageService, syncUsageLimits } from '../services/entitlements.ts';
@@ -498,6 +499,130 @@ export function createAdminRouter(): Router {
     } catch {
       res.status(500).json({ error: 'Unable to load platform overview.' });
     }
+    });
+  });
+
+  // Platform unit economics: MRR from subscriptions vs recorded AI spend and
+  // fixed monthly cost, plus the plan/pricing reference table.
+  router.get('/platform/costs', requireRole('platform_admin'), async (req: AuthedRequest, res) => {
+    return await platformQuery(async () => {
+      try {
+        const actor = req.actor!;
+        const now = new Date();
+        const monthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+        const monthLabel = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}`;
+        const sandbox = actor.isSandbox;
+
+        const subRows = sandbox
+          ? await db.select().from(s.subscriptions).where(and(eq(s.subscriptions.isDemo, true), eq(s.subscriptions.organizationId, actor.organizationId)))
+          : await db.select().from(s.subscriptions).where(eq(s.subscriptions.isDemo, false));
+        const paidSubs = subRows.filter((sb) => sb.status === 'active' || sb.status === 'past_due');
+        const mrrUsd = paidSubs.reduce((sum, sb) => sum + (Number(sb.monthlyPriceUsd) || 0), 0);
+        const activePaidSubscriptions = paidSubs.length;
+        const trialingSubscriptions = subRows.filter((sb) => sb.status === 'trial').length;
+
+        const costScope = sandbox
+          ? and(eq(s.aiCostEvents.isDemo, true), eq(s.aiCostEvents.organizationId, actor.organizationId))
+          : eq(s.aiCostEvents.isDemo, false);
+        const monthWhere = and(costScope, gte(s.aiCostEvents.createdAt, monthStart));
+
+        const [monthTotals] = await db
+          .select({
+            calls: sql<number>`count(*)::int`,
+            inputTokens: sql<number>`coalesce(sum(${s.aiCostEvents.inputTokens}), 0)::int`,
+            cachedTokens: sql<number>`coalesce(sum(${s.aiCostEvents.cachedTokens}), 0)::int`,
+            outputTokens: sql<number>`coalesce(sum(${s.aiCostEvents.outputTokens}), 0)::int`,
+            thoughtTokens: sql<number>`coalesce(sum(${s.aiCostEvents.thoughtTokens}), 0)::int`,
+            costUsd: sql<number>`coalesce(sum(${s.aiCostEvents.costUsd}), 0)::float`,
+          })
+          .from(s.aiCostEvents)
+          .where(monthWhere);
+        const [allTime] = await db
+          .select({ costUsd: sql<number>`coalesce(sum(${s.aiCostEvents.costUsd}), 0)::float` })
+          .from(s.aiCostEvents)
+          .where(costScope);
+        const aiCostByFeature = await db
+          .select({
+            feature: s.aiCostEvents.feature,
+            calls: sql<number>`count(*)::int`,
+            inputTokens: sql<number>`coalesce(sum(${s.aiCostEvents.inputTokens}), 0)::int`,
+            cachedTokens: sql<number>`coalesce(sum(${s.aiCostEvents.cachedTokens}), 0)::int`,
+            outputTokens: sql<number>`coalesce(sum(${s.aiCostEvents.outputTokens}), 0)::int`,
+            thoughtTokens: sql<number>`coalesce(sum(${s.aiCostEvents.thoughtTokens}), 0)::int`,
+            costUsd: sql<number>`coalesce(sum(${s.aiCostEvents.costUsd}), 0)::float`,
+          })
+          .from(s.aiCostEvents)
+          .where(monthWhere)
+          .groupBy(s.aiCostEvents.feature)
+          .orderBy(desc(sql`coalesce(sum(${s.aiCostEvents.costUsd}), 0)`));
+        const aiCostByTenant = await db
+          .select({
+            organizationId: s.aiCostEvents.organizationId,
+            organizationName: s.organizations.name,
+            calls: sql<number>`count(*)::int`,
+            costUsd: sql<number>`coalesce(sum(${s.aiCostEvents.costUsd}), 0)::float`,
+          })
+          .from(s.aiCostEvents)
+          .innerJoin(s.organizations, eq(s.organizations.id, s.aiCostEvents.organizationId))
+          .where(monthWhere)
+          .groupBy(s.aiCostEvents.organizationId, s.organizations.name)
+          .orderBy(desc(sql`coalesce(sum(${s.aiCostEvents.costUsd}), 0)`))
+          .limit(10);
+
+        const fixedRaw = Number(process.env['PLATFORM_MONTHLY_FIXED_COST_USD'] || '0');
+        const fixedMonthlyCostUsd = Number.isFinite(fixedRaw) && fixedRaw > 0 ? fixedRaw : 0;
+        const aiSpendMonthUsd = Number(monthTotals?.costUsd ?? 0);
+        const grossMarginUsd = mrrUsd - aiSpendMonthUsd - fixedMonthlyCostUsd;
+        const grossMarginPercent = mrrUsd > 0 ? Math.round((grossMarginUsd / mrrUsd) * 1000) / 10 : null;
+
+        res.json({
+          generatedAt: now.toISOString(),
+          monthLabel,
+          mrrUsd,
+          activePaidSubscriptions,
+          trialingSubscriptions,
+          aiSpendMonthUsd,
+          aiSpendAllTimeUsd: Number(allTime?.costUsd ?? 0),
+          aiCallsMonth: Number(monthTotals?.calls ?? 0),
+          tokensMonth: {
+            input: Number(monthTotals?.inputTokens ?? 0),
+            cached: Number(monthTotals?.cachedTokens ?? 0),
+            output: Number(monthTotals?.outputTokens ?? 0),
+            thought: Number(monthTotals?.thoughtTokens ?? 0),
+          },
+          fixedMonthlyCostUsd,
+          grossMarginUsd,
+          grossMarginPercent,
+          aiCostByFeature: aiCostByFeature.map((row) => ({
+            feature: row.feature,
+            calls: Number(row.calls ?? 0),
+            inputTokens: Number(row.inputTokens ?? 0),
+            cachedTokens: Number(row.cachedTokens ?? 0),
+            outputTokens: Number(row.outputTokens ?? 0),
+            thoughtTokens: Number(row.thoughtTokens ?? 0),
+            costUsd: Number(row.costUsd ?? 0),
+          })),
+          aiCostByTenant: aiCostByTenant.map((row) => ({
+            organizationId: row.organizationId,
+            organizationName: row.organizationName,
+            calls: Number(row.calls ?? 0),
+            costUsd: Number(row.costUsd ?? 0),
+          })),
+          aiPricing: [{ model: DEFAULT_AI_MODEL, ...AI_MODEL_PRICES[DEFAULT_AI_MODEL] }],
+          plans: Object.values(BILLING_PLANS).map((p) => ({
+            key: p.key,
+            name: p.name,
+            monthlyUsd: p.monthlyUsd,
+            includedSeats: p.includedSeats,
+            extraSeatMonthlyUsd: p.extraSeatMonthlyUsd,
+            maxExtraSeats: p.maxExtraSeats,
+          })),
+          pricingNote: 'AI spend = recorded Gemini token usage × list prices ($1.50/1M input, $0.075/1M cached input, $7.50/1M output incl. thinking). Fixed cost = PLATFORM_MONTHLY_FIXED_COST_USD (Render Starter $7 + Postgres Basic 256MB $6 + domain ~$1). MRR = active/past_due non-demo subscriptions monthlyPriceUsd. Payment processing fees are variable and not included.',
+        });
+      } catch (err) {
+        console.error('GET /platform/costs failed:', err instanceof Error ? err.message : err);
+        res.status(500).json({ error: 'Unable to load platform costs.' });
+      }
     });
   });
 

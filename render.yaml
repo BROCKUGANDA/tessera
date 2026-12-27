@@ -67,6 +67,12 @@ services:
         value: Tessera by AI Azimara <contact@aiazimara.com>
       - key: RESEND_REPLY_TO
         value: founder@aiazimara.com
+      - key: RESEND_WEBHOOK_SECRET
+        sync: false
+      # Fixed monthly infra cost subtracted from MRR on the platform Costs tab:
+      # Render Starter web ($7) + Render Postgres Basic 256MB ($6) + aiazimara.com (~$1).
+      - key: PLATFORM_MONTHLY_FIXED_COST_USD
+        value: "14"
       - key: SUPPORT_OPS_EMAIL
         value: founder@aiazimara.com
       - key: FOUNDER_EMAIL

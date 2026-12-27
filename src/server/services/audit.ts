@@ -98,14 +98,21 @@ export async function recordSecurityEvent(params: {
   isDemo?: boolean;
 }): Promise<void> {
   try {
-    await db.insert(s.securityEvents).values({
+    const row = {
       id: `sec_${crypto.randomBytes(8).toString('hex')}`,
       organizationId: params.organizationId ?? null,
       severity: params.severity,
       eventType: params.eventType,
       summary: params.summary,
       isDemo: params.isDemo ?? false,
-    });
+    };
+    // Null-organization bookkeeping rows are only writable under RLS by the
+    // app_bypass role; tenant-scoped events stay on the tenant connection.
+    if (row.organizationId === null) {
+      await bypassScope(() => db.insert(s.securityEvents).values(row));
+    } else {
+      await db.insert(s.securityEvents).values(row);
+    }
     if (params.organizationId) {
       void emitWebhookEvent(params.organizationId, `security.${params.eventType}`, {
         severity: params.severity,

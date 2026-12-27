@@ -16,12 +16,11 @@ import {
   type PlanKey,
 } from '../../domain/billingAndTools.ts';
 import { verifyPaystackWebhookRequest } from '../../domain/securityGuards.ts';
-import { subscriptionKeepsAccess } from '../../domain/subscriptionAccess.ts';
 import { requireRole, type AuthedRequest } from '../middleware/auth.ts';
 import { appendAuditEvent, recordSecurityEvent } from '../services/audit.ts';
 import { fireAndForget, sendFounderBillingEventEmail, sendOpsNotificationEmail, sendPaymentFailedEmail, sendSubscriptionChangedEmail, supportOpsEmail } from '../services/email.ts';
 import { listUsage, loadEntitlement, syncSeatsUsed } from '../services/entitlements.ts';
-import { activateSubscriptionFromTransaction, chargedUsdFromMinor, disablePaystackSubscription, ensurePaystackPlan, expectedRenewalCharge, getPaystackMode, getPaystackSecret, getPaystackWebhookSecret, initializePaystackTransaction, isPaystackConfigured, livePaystackInitializationAllowed, parsePaystackPlanName, paystackPlanName, splitPaystackSubscriptionCode, verifyPaystackTransaction } from '../services/paystack.ts';
+import { activateSubscriptionFromTransaction, chargedUsdFromMinor, disablePaystackSubscription, ensurePaystackPlan, expectedRenewalCharge, getPaystackMode, getPaystackSecret, getPaystackWebhookSecret, initializePaystackTransaction, isPaystackConfigured, livePaystackInitializationAllowed, parsePaystackPlanName, paystackPlanName, settleSeatPurchaseTransaction, splitPaystackSubscriptionCode, verifyPaystackTransaction } from '../services/paystack.ts';
 
 const quoteSchema = z.object({
   planKey: z.enum(['professional', 'team', 'network', 'enterprise']),
@@ -143,20 +142,14 @@ async function applySeatPurchaseWebhook(input: SeatPurchaseWebhookInput): Promis
       await recordSecurityEvent({ organizationId: tx.organizationId, severity: 'medium', eventType: 'billing.seat_purchase_amount_mismatch', summary: `Rejected seat purchase ${input.reference}: paid does not match initialized amount; retryable.` });
       return { organizationId: tx.organizationId, applied: false, response: { status: 502, body: { received: true, rejected: true, error: 'Seat purchase amount does not match initialized transaction; retryable webhook error recorded.' } } };
     }
-    const seats = typeof tx.extraSeats === 'number' ? tx.extraSeats : 0;
-    if (seats <= 0) return reject(502, 'Seat purchase transaction carries no seats; retryable.');
-    const paidAt = new Date();
-    await db.transaction(async (txDb) => {
-      const [updatedTx] = await txDb.update(s.paystackTransactions).set({ status: 'success', channel: webhookString(input.data['channel']) || tx.channel, gatewayResponse: webhookString(input.data['gateway_response']) || 'Webhook charge.success', paidAt }).where(and(eq(s.paystackTransactions.id, tx.id), eq(s.paystackTransactions.status, 'initialized'))).returning();
-      if (!updatedTx) throw new Error('Seat purchase settlement raced with another request.');
-      const [sub] = await txDb.select().from(s.subscriptions).where(eq(s.subscriptions.organizationId, tx.organizationId)).for('update').limit(1);
-      if (!sub || sub.status === 'cancelled') throw new Error('Subscription not active for seat purchase grant.');
-      await txDb.update(s.subscriptions).set({ seatLimit: sql`${s.subscriptions.seatLimit} + ${seats}`, updatedAt: paidAt }).where(eq(s.subscriptions.organizationId, tx.organizationId));
-      const invoiceNumber = `INV-TSR-${paidAt.getUTCFullYear()}${String(paidAt.getUTCMonth() + 1).padStart(2, '0')}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
-      await txDb.insert(s.invoices).values({ id: `inv_${crypto.randomBytes(6).toString('hex')}`, organizationId: tx.organizationId, invoiceNumber, amountUsd: chargedUsdFromMinor(input.paid, input.currency), currency: tx.currency, amountMinor: tx.amountMinor, planName: sub?.planName || 'Extra seats', billingCycle: sub?.billingCycle || 'monthly', paystackReference: tx.reference, status: 'paid', periodLabel: `${paidAt.toLocaleString('en-US', { month: 'short', year: 'numeric', timeZone: 'UTC' })} · Extra seats`, issuedAt: paidAt, isDemo: false }).returning();
+    await settleSeatPurchaseTransaction(tx.id, {
+      paidMinor: input.paid,
+      currency: tx.currency,
+      channel: webhookString(input.data['channel']) || tx.channel,
+      gatewayResponse: webhookString(input.data['gateway_response']) || 'Webhook charge.success',
+      actorLabel: 'Paystack Webhook',
     });
     await db.update(s.webhookEvents).set({ organizationId: tx.organizationId, status: 'processed', payloadSummary: `charge.success · seat purchase ref ${tx.reference}` }).where(eq(s.webhookEvents.id, input.eventId));
-    await appendAuditEvent({ organizationId: tx.organizationId, actorUserId: null, actorLabel: 'Paystack Webhook', action: 'billing.seats_purchased', resourceType: 'subscription', resourceId: tx.organizationId, summary: `Extra seats purchased (${seats}) for ${tx.currency} ${(tx.amountMinor / 100).toFixed(2)} via ${tx.reference}.`, isDemo: false });
     return { organizationId: tx.organizationId, applied: true, response: { status: 200, body: { received: true } } };
   } catch (err) {
     console.error('Seat purchase webhook processing error:', err instanceof Error ? err.message : err);
@@ -908,17 +901,29 @@ export function createBillingRouter(): Router {
         return;
       }
       if (verified.status === 'success' && verified.currency.toUpperCase() === tx.currency.toUpperCase() && verified.amount === tx.amountMinor) {
-        const result = await activateSubscriptionFromTransaction(tx.id, {
-          actorUserId: actor.userId,
-          actorLabel: actor.displayName,
-          channel: verified.channel,
-          gatewayResponse: verified.gatewayResponse,
-          cardBrand: verified.cardBrand,
-          cardLast4: verified.cardLast4,
-          cardBank: verified.cardBank,
-          customerCode: verified.customerCode,
-          correlationId: req.correlationId,
-        });
+        // One-off seat purchases settle separately: they must never rewrite the
+        // subscription plan, recurring extras, add-ons, or renewal schedule.
+        const result = reference.startsWith('TSR-SEAT')
+          ? await settleSeatPurchaseTransaction(tx.id, {
+              paidMinor: verified.amount,
+              currency: tx.currency,
+              channel: verified.channel,
+              gatewayResponse: verified.gatewayResponse,
+              actorUserId: actor.userId,
+              actorLabel: actor.displayName,
+              correlationId: req.correlationId,
+            })
+          : await activateSubscriptionFromTransaction(tx.id, {
+              actorUserId: actor.userId,
+              actorLabel: actor.displayName,
+              channel: verified.channel,
+              gatewayResponse: verified.gatewayResponse,
+              cardBrand: verified.cardBrand,
+              cardLast4: verified.cardLast4,
+              cardBank: verified.cardBank,
+              customerCode: verified.customerCode,
+              correlationId: req.correlationId,
+            });
         res.json({ verified: true, transaction: result.transaction, invoice: result.invoice });
         return;
       }
@@ -952,8 +957,8 @@ export function createBillingRouter(): Router {
         res.status(404).json({ error: 'Subscription not found.' });
         return;
       }
-      if (!subscriptionKeepsAccess(sub)) {
-        res.status(402).json({ error: 'Your subscription is not active right now; extra seats require an active subscription. Renew or upgrade to continue.' });
+      if (sub.status !== 'active') {
+        res.status(402).json({ error: 'Extra seats can only be purchased on an active paid subscription.', code: 'SUBSCRIPTION_NOT_ACTIVE' });
         return;
       }
       const planDef = BILLING_PLANS[(sub.planKey as PlanKey)] ?? BILLING_PLANS.professional;

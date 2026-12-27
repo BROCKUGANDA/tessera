@@ -82,6 +82,7 @@ const ORG_NAV = [
 
 const PLATFORM_NAV = [
   { to: '/platform/tenants', label: 'Tenants', icon: Server },
+  { to: '/platform/costs', label: 'Costs & Margin', icon: BarChart3 },
   { to: '/platform/requests', label: 'Request Queue', icon: Inbox },
   { to: '/platform/health', label: 'System Health', icon: Activity },
   { to: '/platform/security', label: 'Security & Flags', icon: Shield },

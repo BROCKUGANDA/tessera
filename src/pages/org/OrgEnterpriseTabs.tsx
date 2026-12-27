@@ -392,7 +392,7 @@ interface InboundWebhookRow {
 }
 
 const API_SCOPES = ['read:intents', 'read:introductions', 'read:relationships', 'read:opportunities', 'read:analytics'];
-const WEBHOOK_EVENTS = ['introduction.proposed', 'introduction.revealed', 'introduction.declined', 'match.created', 'billing.updated'];
+const WEBHOOK_EVENTS = ['introduction.proposal_created', 'introduction.revealed', 'introduction.declined', 'consent.approved', 'consent.revoked', 'billing.payment_settled', 'billing.payment_failed', 'billing.seats_purchased'];
 
 export function DevelopersTab() {
   const { pushToast } = useToast();
@@ -1271,6 +1271,9 @@ export function BillingEnterpriseTab({ onReload }: { onReload: () => Promise<voi
   const [cancelReason, setCancelReason] = useState('');
   const [busySub, setBusySub] = useState(false);
   const [receipt, setReceipt] = useState<InvoiceDetail | null>(null);
+  const [seatBuyOpen, setSeatBuyOpen] = useState(false);
+  const [seatCount, setSeatCount] = useState(1);
+  const [buyingSeats, setBuyingSeats] = useState(false);
 
   const [legalName, setLegalName] = useState('');
   const [billingEmail, setBillingEmail] = useState('');
@@ -1364,6 +1367,28 @@ export function BillingEnterpriseTab({ onReload }: { onReload: () => Promise<voi
     }
   };
 
+  const handleBuySeats = async (e: FormEvent) => {
+    e.preventDefault();
+    setBuyingSeats(true);
+    try {
+      const res = await apiJson<{ authorizationUrl?: string; seats?: number; proratedUsd?: number; settlementCurrency?: string }>(
+        '/api/v1/billing/seats/purchase',
+        { method: 'POST', body: JSON.stringify({ seats: seatCount }) },
+      );
+      if (res.authorizationUrl) {
+        window.location.assign(res.authorizationUrl);
+        return;
+      }
+      pushToast('Seat purchase initialized.', 'ok');
+      setSeatBuyOpen(false);
+      await onReload();
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Unable to start seat purchase.', 'danger');
+    } finally {
+      setBuyingSeats(false);
+    }
+  };
+
   const openReceipt = async (id: string) => {
     try {
       const res = await apiJson<InvoiceDetail>(`/api/v1/billing/invoices/${id}`);
@@ -1423,6 +1448,11 @@ export function BillingEnterpriseTab({ onReload }: { onReload: () => Promise<voi
                 <CreditCard className="h-3.5 w-3.5" /> Open Paystack Checkout
               </Button>
             </Link>
+            {sub && sub.status === 'active' && data.paystackConfigured && !data.isSandbox && (
+              <Button size="sm" variant="secondary" onClick={() => setSeatBuyOpen(true)}>
+                <Plus className="h-3.5 w-3.5" /> Buy extra seats
+              </Button>
+            )}
             <Button size="sm" variant="secondary" onClick={() => setProfileOpen(true)}>
               Edit billing profile
             </Button>
@@ -1581,6 +1611,27 @@ export function BillingEnterpriseTab({ onReload }: { onReload: () => Promise<voi
           <div className="flex justify-end gap-2 pt-2">
             <Button variant="ghost" onClick={() => setProfileOpen(false)}>Cancel</Button>
             <Button type="submit" variant="primary" loading={savingProfile}>Save profile</Button>
+          </div>
+        </form>
+      </Dialog>
+
+      <Dialog open={seatBuyOpen} onClose={() => setSeatBuyOpen(false)} title="Buy extra seats">
+        <form onSubmit={handleBuySeats} className="space-y-4">
+          <p className="text-xs text-ink-secondary">
+            Add extra seats for the remainder of the current billing period. Prorated one-time charge; seats reset at renewal unless added at checkout.
+          </p>
+          <Field label="Extra seats to add (1–100)">
+            <Input
+              type="number"
+              min={1}
+              max={100}
+              value={seatCount}
+              onChange={(e) => setSeatCount(Math.max(1, Math.min(100, Number(e.target.value) || 1)))}
+            />
+          </Field>
+          <div className="flex justify-end gap-2">
+            <Button variant="ghost" type="button" onClick={() => setSeatBuyOpen(false)}>Cancel</Button>
+            <Button type="submit" variant="primary" loading={buyingSeats}>Continue to Paystack</Button>
           </div>
         </form>
       </Dialog>

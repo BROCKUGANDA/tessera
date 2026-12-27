@@ -398,7 +398,7 @@ export function createCoreRouter(): Router {
           kind: p.state,
           title: p.title,
         })),
-      });
+      }, { organizationId: actor.organizationId, isDemo: actor.isSandbox });
       await incrementUsage(actor.organizationId, 'ai_tasks', 1).catch((e) =>
         console.error('AI task usage increment failed:', e instanceof Error ? e.message : e),
       );
@@ -464,7 +464,7 @@ export function createCoreRouter(): Router {
         res.status(400).json({ error: 'Please enter at least 10 characters describing the relationship you seek.' });
         return;
       }
-      const result = await extractIntentWithAi(prompt);
+      const result = await extractIntentWithAi(prompt, { organizationId: actor.organizationId, isDemo: actor.isSandbox });
       const [agent] = await db
         .select({ id: s.agents.id })
         .from(s.agents)

@@ -4,6 +4,7 @@ import { SUPPORT_CATEGORIES, SUPPORT_PRIORITY_HOURS, supportSla } from './suppor
 import { parsePaystackPlanName, paystackPlanName } from '../server/services/paystack.ts';
 import { INITIAL_HEALTH_ALERT_STATE, nextHealthAlertState } from './healthAlert.ts';
 import { reconcilePaystackSettlements } from './financeReconciliation.ts';
+import { AI_MODEL_PRICES, DEFAULT_AI_MODEL, computeAiCostUsd } from './aiPricing.ts';
 test('support SLA targets and breach detection', () => {
   assert.ok(SUPPORT_PRIORITY_HOURS.urgent < SUPPORT_PRIORITY_HOURS.high && SUPPORT_PRIORITY_HOURS.high < SUPPORT_PRIORITY_HOURS.normal && SUPPORT_PRIORITY_HOURS.normal < SUPPORT_PRIORITY_HOURS.low);
   const created = new Date('2026-01-01T00:00:00Z');
@@ -61,4 +62,27 @@ test('finance reconciliation detects amount, currency, and missing ledger mismat
     'local-only:missing_on_paystack',
     'remote-only:missing_in_ledger',
   ]);
+});
+
+test('AI cost computation prices Gemini Helium input, cached input, output and thinking tokens', () => {
+  assert.equal(AI_MODEL_PRICES[DEFAULT_AI_MODEL].inputPerMillionUsd, 1.5);
+  assert.equal(AI_MODEL_PRICES[DEFAULT_AI_MODEL].cachedInputPerMillionUsd, 0.075);
+  assert.equal(AI_MODEL_PRICES[DEFAULT_AI_MODEL].outputPerMillionUsd, 7.5);
+  assert.equal(computeAiCostUsd('gemini-helium', { inputTokens: 1_000_000 }).costUsd, 1.5);
+  assert.equal(computeAiCostUsd('gemini-helium', { inputTokens: 1_000_000, cachedTokens: 1_000_000 }).costUsd, 0.075);
+  assert.equal(computeAiCostUsd('gemini-helium', { outputTokens: 1_000_000 }).costUsd, 7.5);
+  // Thinking tokens are billed at the output rate.
+  assert.equal(computeAiCostUsd('gemini-helium', { thoughtTokens: 1_000_000 }).costUsd, 7.5);
+  // Cached tokens are carved out of input tokens at the cached rate.
+  const mixed = computeAiCostUsd('gemini-helium', { inputTokens: 1_000_000, cachedTokens: 400_000, outputTokens: 100_000, thoughtTokens: 50_000 });
+  assert.equal(mixed.cachedTokens, 400_000);
+  assert.equal(mixed.costUsd, 2.055); // 600k*1.5/1M + 400k*0.075/1M + 150k*7.5/1M = 0.9 + 0.03 + 1.125
+  // Cached tokens clamp to input tokens; invalid values become zero.
+  const clamped = computeAiCostUsd('gemini-helium', { inputTokens: 100_000, cachedTokens: 500_000 });
+  assert.equal(clamped.cachedTokens, 100_000);
+  assert.equal(clamped.costUsd, 0.0075);
+  const invalid = computeAiCostUsd('gemini-helium', { inputTokens: -5, cachedTokens: Number.NaN, outputTokens: -1, thoughtTokens: 0 });
+  assert.deepEqual({ ...invalid }, { inputTokens: 0, cachedTokens: 0, outputTokens: 0, thoughtTokens: 0, costUsd: 0 });
+  // Unknown models fall back to the default model's price table.
+  assert.equal(computeAiCostUsd('unknown-model', { inputTokens: 1_000_000 }).costUsd, 1.5);
 });

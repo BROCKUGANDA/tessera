@@ -824,7 +824,7 @@ export function createWorkspaceRouter(): Router {
         res.status(400).json({ error: 'Provide a topic (at least 3 characters).' });
         return;
       }
-      const result = await draftMessageWithAi(parsed.data);
+      const result = await draftMessageWithAi(parsed.data, { organizationId: actor.organizationId, isDemo: actor.isSandbox });
       await incrementUsage(actor.organizationId, 'ai_tasks', 1).catch((e) =>
         console.error('AI task usage increment failed:', e instanceof Error ? e.message : e),
       );
@@ -852,7 +852,7 @@ export function createWorkspaceRouter(): Router {
         res.status(400).json({ error: 'Provide meeting title and attendee label.' });
         return;
       }
-      const result = await generateMeetingPrepWithAi(parsed.data);
+      const result = await generateMeetingPrepWithAi(parsed.data, { organizationId: actor.organizationId, isDemo: actor.isSandbox });
       await incrementUsage(actor.organizationId, 'ai_tasks', 1).catch((e) =>
         console.error('AI task usage increment failed:', e instanceof Error ? e.message : e),
       );

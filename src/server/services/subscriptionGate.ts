@@ -68,7 +68,11 @@ export function subscriptionAccessGate(req: AuthedRequest, res: Response, next: 
       const message = upgradeRequiredMessage(sub);
       res.status(403).json({ error: message, code: 'UPGRADE_REQUIRED' });
     } catch {
-      next();
+      // Fail closed: an unverifiable subscription state must never bypass the gate.
+      res.status(503).json({
+        error: 'Unable to verify subscription state right now. Please retry shortly.',
+        code: 'SUBSCRIPTION_CHECK_FAILED',
+      });
     }
   })();
 }

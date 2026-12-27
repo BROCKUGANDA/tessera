@@ -13,7 +13,7 @@ const APP_ROLE = (process.env['APP_DB_USER'] || '').trim();
 // the platform console's explicit per-query helper (app.platform_scope gated).
 const LOOKUP_BYPASS_TABLES = new Set(['api_keys','scim_tokens','workspace_invitations','paystack_transactions']);
 const BOOKKEEPING_BYPASS_TABLES = new Set(['webhook_events','security_events']);
-const PLATFORM_READ_TABLES = new Set(['support_cases','security_events','compliance_requests','billing_profiles','invoices','paystack_transactions','agent_tasks']);
+const PLATFORM_READ_TABLES = new Set(['support_cases','security_events','compliance_requests','billing_profiles','invoices','paystack_transactions','agent_tasks','ai_cost_events']);
 
 function tenantPolicyUsing(table) {
   const tenantArm = "organization_id = current_setting('app.tenant_id', true)::text";

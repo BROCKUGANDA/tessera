@@ -21,6 +21,7 @@ import {
   verifyAuditChain,
   verifyPaystackWebhookSignature,
   verifyPaystackWebhookRequest,
+  verifyResendWebhookRequest,
   generatePrefixedToken,
   hashSecretToken,
 } from './securityGuards.ts';
@@ -584,4 +585,32 @@ test('platform request queue status helpers classify open vs terminal states acc
   assert.equal(isOpenComplianceStatus('in_review'), true);
   assert.equal(isOpenComplianceStatus('fulfilled'), false);
   assert.equal(isOpenComplianceStatus('rejected'), false);
+});
+
+test('Resend (Svix) webhook verification accepts valid signatures and rejects tampering, stale timestamps, and malformed secrets', () => {
+  const rawKey = Buffer.from('resend-test-signing-key-0123456789');
+  const secret = `whsec_${rawKey.toString('base64')}`;
+  const id = 'msg_test_123';
+  const ts = '1766800000';
+  const body = JSON.stringify({ type: 'email.bounced', data: { email_id: 'em_1' } });
+  const sign = (payload: string, key: Buffer = rawKey) => crypto.createHmac('sha256', key).update(payload).digest('base64');
+  const nowMs = Number(ts) * 1000 + 5_000;
+  const validSig = `v1,${sign(`${id}.${ts}.${body}`)}`;
+  const headers = { id, timestamp: ts, signature: validSig };
+  assert.equal(verifyResendWebhookRequest(body, headers, secret, nowMs).ok, true);
+  // Multiple space-separated signatures including the valid one.
+  const multi = `v1,${sign('rotated-old-key')} ${validSig}`;
+  assert.equal(verifyResendWebhookRequest(body, { ...headers, signature: multi }, secret, nowMs).ok, true);
+  // Tampered body.
+  assert.equal(verifyResendWebhookRequest(body.replace('em_1', 'em_2'), headers, secret, nowMs).ok, false);
+  // Stale timestamp (10 minutes old vs 5 minute tolerance).
+  assert.equal(verifyResendWebhookRequest(body, headers, secret, Number(ts) * 1000 + 600_000).ok, false);
+  // Missing headers.
+  assert.equal(verifyResendWebhookRequest(body, { ...headers, id: '' }, secret, nowMs).ok, false);
+  assert.equal(verifyResendWebhookRequest(body, { ...headers, timestamp: '' }, secret, nowMs).ok, false);
+  assert.equal(verifyResendWebhookRequest(body, { ...headers, signature: '' }, secret, nowMs).ok, false);
+  // Malformed secret and empty secret.
+  assert.equal(verifyResendWebhookRequest(body, headers, 'not-a-svix-secret', nowMs).ok, false);
+  assert.equal(verifyResendWebhookRequest(body, headers, 'whsec_', nowMs).ok, false);
+  assert.equal(verifyResendWebhookRequest(body, headers, '', nowMs).ok, false);
 });

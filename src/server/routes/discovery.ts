@@ -415,6 +415,7 @@ export function createDiscoveryRouter(): Router {
         res.status(404).json({ error: 'Match not found.' });
         return;
       }
+      if (!(await usageGate(res, actor.organizationId, 'ai_tasks'))) return;
       const [intent] = await db.select().from(s.intents).where(eq(s.intents.id, match.intentId));
       const [person] = await db.select().from(s.people).where(eq(s.people.id, match.personId));
       const result = await explainMatchWithAi({
@@ -426,7 +427,10 @@ export function createDiscoveryRouter(): Router {
           provenance: sg.provenance,
           rationale: sg.rationale,
         })),
-      });
+      }, { organizationId: actor.organizationId, isDemo: actor.isSandbox });
+      await incrementUsage(actor.organizationId, 'ai_tasks', 1).catch((e) =>
+        console.error('AI task usage increment failed:', e instanceof Error ? e.message : e),
+      );
       await db
         .update(s.matchCandidates)
         .set({ aiExplanation: result.data.explanation })

@@ -592,3 +592,71 @@ export function verifyPaystackWebhookRequest(
   }
   return { ok: false, scheme: null, reason: 'No Paystack signature header present.' };
 }
+
+export interface ResendWebhookHeaders {
+  /** `svix-id` header (unique message id). */
+  id?: string;
+  /** `svix-timestamp` header (unix seconds). */
+  timestamp?: string;
+  /** `svix-signature` header: space-separated `v1,<base64-hmac>` entries. */
+  signature?: string;
+}
+
+export interface ResendWebhookVerification {
+  ok: boolean;
+  reason?: string;
+}
+
+/**
+ * Verify a Resend webhook request (Svix signature scheme).
+ * Resend signs `${svix-id}.${svix-timestamp}.${rawBody}` with HMAC-SHA256 keyed
+ * by the base64-decoded `whsec_...` webhook signing secret and sends the
+ * base64 digest as `v1,<sig>` (space-separated when multiple signatures exist).
+ * Rejects missing headers, malformed secrets, stale timestamps, and mismatches.
+ */
+export function verifyResendWebhookRequest(
+  rawBody: Buffer | string,
+  headers: ResendWebhookHeaders,
+  secret: string | undefined,
+  nowMs: number = Date.now(),
+  toleranceSeconds: number = 300,
+): ResendWebhookVerification {
+  const trimmedSecret = (secret || '').trim();
+  if (!trimmedSecret.startsWith('whsec_')) {
+    return { ok: false, reason: 'RESEND_WEBHOOK_SECRET is not a whsec_ signing secret.' };
+  }
+  const key = Buffer.from(trimmedSecret.slice('whsec_'.length), 'base64');
+  if (key.length === 0) {
+    return { ok: false, reason: 'RESEND_WEBHOOK_SECRET could not be decoded.' };
+  }
+  const id = (headers.id || '').trim();
+  const timestamp = (headers.timestamp || '').trim();
+  const signatureHeader = (headers.signature || '').trim();
+  if (!id || !timestamp || !signatureHeader) {
+    return { ok: false, reason: 'Missing svix-id, svix-timestamp, or svix-signature header.' };
+  }
+  if (!/^\d+$/.test(timestamp)) {
+    return { ok: false, reason: 'Invalid svix-timestamp header.' };
+  }
+  const tsMs = Number(timestamp) * 1000;
+  if (!Number.isFinite(tsMs) || Math.abs(nowMs - tsMs) > toleranceSeconds * 1000) {
+    return { ok: false, reason: 'Webhook timestamp is outside the allowed tolerance.' };
+  }
+  const raw = typeof rawBody === 'string' ? Buffer.from(rawBody, 'utf8') : rawBody;
+  const expected = crypto
+    .createHmac('sha256', key)
+    .update(`${id}.${timestamp}.`)
+    .update(raw)
+    .digest('base64');
+  const expectedBuf = Buffer.from(expected, 'utf8');
+  for (const entry of signatureHeader.split(' ')) {
+    const part = entry.trim();
+    if (!part.startsWith('v1,')) continue;
+    const candidate = part.slice(3).trim();
+    const candidateBuf = Buffer.from(candidate, 'utf8');
+    if (candidateBuf.length === expectedBuf.length && crypto.timingSafeEqual(candidateBuf, expectedBuf)) {
+      return { ok: true };
+    }
+  }
+  return { ok: false, reason: 'Invalid svix-signature.' };
+}

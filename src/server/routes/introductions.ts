@@ -1198,7 +1198,7 @@ export function createIntroductionsRouter(): Router {
         region: projected.regionLabel,
         overlapReasons: projected.sharedOverlapReasons,
         participantLabels: projected.participants.map((p) => `${p.label} (${p.title || p.role})`),
-      });
+      }, { organizationId: actor.organizationId, isDemo: actor.isSandbox });
       await db
         .update(s.introductionRooms)
         .set({ brief: result.data.brief, suggestedTopics: result.data.suggestedTopics })

@@ -27,7 +27,7 @@ const orgViews = [
   '/org', '/org/overview', '/org/members', '/org/policies', '/org/audit', '/org/billing',
   '/org/security', '/org/compliance', '/org/developers', '/org/checkout',
 ];
-const platformViews = ['/platform', '/platform/tenants', '/platform/requests', '/platform/health', '/platform/security'];
+const platformViews = ['/platform', '/platform/tenants', '/platform/costs', '/platform/requests', '/platform/health', '/platform/security'];
 const staticAssets = [
   '/favicon.svg', '/favicon-32.png', '/apple-touch-icon.png', '/og-image.png', '/llms.txt',
   '/robots.txt', '/sitemap.xml', '/site.webmanifest',
@@ -146,6 +146,9 @@ for (const path of ['/api/health', '/api/public/status', '/api/v1/openapi.json']
   const platform = await get('/api/v1/platform/overview', { headers: auth });
   await platform.arrayBuffer();
   check(platform.status === 403, 'org_admin blocked from platform API', `HTTP ${platform.status}`);
+  const costsBlocked = await get('/api/v1/platform/costs', { headers: auth });
+  await costsBlocked.arrayBuffer();
+  check(costsBlocked.status === 403, 'org_admin blocked from platform costs API', `HTTP ${costsBlocked.status}`);
   const platformTokenRes = await get('/api/sandbox/role', {
     method: 'POST',
     headers: { ...auth, 'Content-Type': 'application/json' },
@@ -155,6 +158,9 @@ for (const path of ['/api/health', '/api/public/status', '/api/v1/openapi.json']
   const p = await get('/api/v1/platform/overview', { headers: { Authorization: `Bearer ${platformToken.token}` } });
   await p.arrayBuffer();
   check(p.status === 200, 'platform_admin platform API', `HTTP ${p.status}`);
+  const pc = await get('/api/v1/platform/costs', { headers: { Authorization: `Bearer ${platformToken.token}` } });
+  const pcBody = await pc.json().catch(() => ({}));
+  check(pc.status === 200 && typeof pcBody.mrrUsd === 'number' && Array.isArray(pcBody.plans), 'platform_admin platform costs API', `HTTP ${pc.status}`);
   const memberTokenRes = await get('/api/sandbox/role', {
     method: 'POST',
     headers: { ...auth, 'Content-Type': 'application/json' },

@@ -95,8 +95,54 @@ interface PlatformOverview {
   privacyNotice: string;
 }
 
+interface PlatformCosts {
+  generatedAt: string;
+  monthLabel: string;
+  mrrUsd: number;
+  activePaidSubscriptions: number;
+  trialingSubscriptions: number;
+  aiSpendMonthUsd: number;
+  aiSpendAllTimeUsd: number;
+  aiCallsMonth: number;
+  tokensMonth: { input: number; cached: number; output: number; thought: number };
+  fixedMonthlyCostUsd: number;
+  grossMarginUsd: number;
+  grossMarginPercent: number | null;
+  aiCostByFeature: Array<{
+    feature: string;
+    calls: number;
+    inputTokens: number;
+    cachedTokens: number;
+    outputTokens: number;
+    thoughtTokens: number;
+    costUsd: number;
+  }>;
+  aiCostByTenant: Array<{
+    organizationId: string;
+    organizationName: string;
+    calls: number;
+    costUsd: number;
+  }>;
+  aiPricing: Array<{
+    model: string;
+    inputPerMillionUsd: number;
+    cachedInputPerMillionUsd: number;
+    outputPerMillionUsd: number;
+  }>;
+  plans: Array<{
+    key: string;
+    name: string;
+    monthlyUsd: number | null;
+    includedSeats: number;
+    extraSeatMonthlyUsd: number;
+    maxExtraSeats: number;
+  }>;
+  pricingNote: string;
+}
+
 const PLAT_TABS = [
   { value: 'tenants', label: 'Tenants & Billing', to: '/platform/tenants' },
+  { value: 'costs', label: 'Costs & Margin', to: '/platform/costs' },
   { value: 'requests', label: 'Request Queue', to: '/platform/requests' },
   { value: 'health', label: 'Health & Support', to: '/platform/health' },
   { value: 'security', label: 'Security & Flags', to: '/platform/security' },
@@ -127,6 +173,9 @@ export function PlatformOpsPage() {
   const [search, setSearch] = useState('');
   const [noteDrafts, setNoteDrafts] = useState<Record<string, string>>({});
   const [savingNoteId, setSavingNoteId] = useState<string | null>(null);
+  const [costs, setCosts] = useState<PlatformCosts | null>(null);
+  const [costsLoading, setCostsLoading] = useState(false);
+  const [costsError, setCostsError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -152,6 +201,22 @@ export function PlatformOpsPage() {
   useEffect(() => {
     void load();
   }, [load]);
+
+  const loadCosts = useCallback(async () => {
+    setCostsLoading(true);
+    setCostsError(null);
+    try {
+      setCosts(await apiJson<PlatformCosts>('/api/v1/platform/costs'));
+    } catch (err) {
+      setCostsError(err instanceof Error ? err.message : 'Unable to load platform costs.');
+    } finally {
+      setCostsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (section === 'costs') void loadCosts();
+  }, [section, loadCosts]);
 
   const updateCase = async (id: string, status: string) => {
     try {
@@ -542,6 +607,130 @@ export function PlatformOpsPage() {
                 </Button>
               </Surface>
             </div>
+          ) : section === 'costs' ? (
+            costsError ? (
+              <Alert tone="danger">{costsError}</Alert>
+            ) : costsLoading || !costs ? (
+              <Skeleton className="h-80 w-full" />
+            ) : (
+              <div className="space-y-6">
+                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                  {[
+                    ['MRR', formatUsd(costs.mrrUsd), `${costs.activePaidSubscriptions} active · ${costs.trialingSubscriptions} trialing`],
+                    ['AI spend (month)', formatUsd(costs.aiSpendMonthUsd), `${costs.aiCallsMonth} calls · ${costs.monthLabel}`],
+                    ['Gross margin', formatUsd(costs.grossMarginUsd), costs.grossMarginPercent == null ? 'No MRR yet' : `${costs.grossMarginPercent}% of MRR`],
+                    ['Fixed monthly cost', formatUsd(costs.fixedMonthlyCostUsd), 'PLATFORM_MONTHLY_FIXED_COST_USD'],
+                  ].map(([label, val, sub]) => (
+                    <Surface key={label} padding="sm" className="space-y-1">
+                      <p className="text-xs text-ink-muted">{label}</p>
+                      <p className="font-mono text-2xl font-semibold tabular-nums text-ink">{val}</p>
+                      <p className="text-[11px] text-ink-muted">{sub}</p>
+                    </Surface>
+                  ))}
+                </div>
+
+                <Surface className="space-y-2">
+                  <h2 className="text-sm font-semibold text-ink">Cost basis</h2>
+                  <MetaLine
+                    mono
+                    items={[
+                      `month: ${costs.monthLabel}`,
+                      `all-time AI spend: ${formatUsd(costs.aiSpendAllTimeUsd)}`,
+                      `input: ${costs.tokensMonth.input.toLocaleString()}`,
+                      `cached: ${costs.tokensMonth.cached.toLocaleString()}`,
+                      `output: ${costs.tokensMonth.output.toLocaleString()}`,
+                      `thinking: ${costs.tokensMonth.thought.toLocaleString()}`,
+                    ]}
+                  />
+                  <p className="text-xs text-ink-muted">{costs.pricingNote}</p>
+                </Surface>
+
+                <Surface className="space-y-3">
+                  <h2 className="text-sm font-semibold text-ink">AI spend by feature ({costs.monthLabel})</h2>
+                  {costs.aiCostByFeature.length === 0 ? (
+                    <p className="text-xs text-ink-muted">No AI cost events recorded this month yet.</p>
+                  ) : (
+                    <div className="overflow-x-auto">
+                      <table className="w-full min-w-[560px] text-left text-sm">
+                        <thead className="border-b border-line text-xs text-ink-muted">
+                          <tr>
+                            <th className="py-2 pr-4 font-medium">Feature</th>
+                            <th className="py-2 pr-4 font-medium">Calls</th>
+                            <th className="py-2 pr-4 font-medium">Input tokens</th>
+                            <th className="py-2 pr-4 font-medium">Output tokens</th>
+                            <th className="py-2 pr-4 font-medium">Thinking tokens</th>
+                            <th className="py-2 font-medium">Cost</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-line">
+                          {costs.aiCostByFeature.map((f) => (
+                            <tr key={f.feature}>
+                              <td className="py-2.5 pr-4 font-mono text-xs text-ink">{f.feature}</td>
+                              <td className="py-2.5 pr-4 font-mono text-xs tabular-nums text-ink-secondary">{f.calls.toLocaleString()}</td>
+                              <td className="py-2.5 pr-4 font-mono text-xs tabular-nums text-ink-secondary">{f.inputTokens.toLocaleString()}</td>
+                              <td className="py-2.5 pr-4 font-mono text-xs tabular-nums text-ink-secondary">{f.outputTokens.toLocaleString()}</td>
+                              <td className="py-2.5 pr-4 font-mono text-xs tabular-nums text-ink-secondary">{f.thoughtTokens.toLocaleString()}</td>
+                              <td className="py-2.5 font-mono text-xs font-semibold tabular-nums text-ink">{formatUsd(f.costUsd)}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </Surface>
+
+                <Surface className="space-y-3">
+                  <h2 className="text-sm font-semibold text-ink">Top tenants by AI cost ({costs.monthLabel})</h2>
+                  {costs.aiCostByTenant.length === 0 ? (
+                    <p className="text-xs text-ink-muted">No tenant AI spend recorded this month yet.</p>
+                  ) : (
+                    <div className="divide-y divide-line">
+                      {costs.aiCostByTenant.map((t) => (
+                        <div key={t.organizationId} className="flex flex-wrap items-center justify-between gap-3 py-3">
+                          <div className="space-y-0.5">
+                            <p className="text-sm font-medium text-ink">{t.organizationName}</p>
+                            <p className="font-mono text-[11px] text-ink-muted">{t.organizationId}</p>
+                          </div>
+                          <div className="text-right">
+                            <p className="font-mono text-sm font-semibold tabular-nums text-ink">{formatUsd(t.costUsd)}</p>
+                            <p className="font-mono text-[11px] text-ink-muted">{t.calls.toLocaleString()} calls</p>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </Surface>
+
+                <Surface className="space-y-3">
+                  <h2 className="text-sm font-semibold text-ink">Plans & pricing</h2>
+                  <div className="overflow-x-auto">
+                    <table className="w-full min-w-[560px] text-left text-sm">
+                      <thead className="border-b border-line text-xs text-ink-muted">
+                        <tr>
+                          <th className="py-2 pr-4 font-medium">Plan</th>
+                          <th className="py-2 pr-4 font-medium">Monthly</th>
+                          <th className="py-2 pr-4 font-medium">Included seats</th>
+                          <th className="py-2 pr-4 font-medium">Extra seat / mo</th>
+                          <th className="py-2 font-medium">Max extra seats</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-line">
+                        {costs.plans.map((p) => (
+                          <tr key={p.key}>
+                            <td className="py-2.5 pr-4 font-medium text-ink">{p.name}</td>
+                            <td className="py-2.5 pr-4 font-mono text-xs text-ink-secondary">{p.monthlyUsd == null ? 'Custom quote' : `${formatUsd(p.monthlyUsd)}/mo`}</td>
+                            <td className="py-2.5 pr-4 font-mono text-xs tabular-nums text-ink-secondary">{p.includedSeats}</td>
+                            <td className="py-2.5 pr-4 font-mono text-xs tabular-nums text-ink-secondary">{formatUsd(p.extraSeatMonthlyUsd)}</td>
+                            <td className="py-2.5 font-mono text-xs tabular-nums text-ink-secondary">{p.maxExtraSeats}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                  <p className="text-[11px] text-ink-muted">Annual billing saves 20%. Enterprise is custom-quote only. Every signup starts with a 2-day trial at Professional-equivalent limits.</p>
+                </Surface>
+              </div>
+            )
           ) : (
             <div className="space-y-6">
               <Surface className="space-y-3">
