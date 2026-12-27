@@ -277,6 +277,9 @@ export function safeOutboundFetch(rawUrl: string, init: SafeFetchInit = {}): Pro
       req.end();
     };
 
+    if (init.signal) {
+      init.signal.addEventListener('abort', () => fail(new Error('Request aborted.')), { once: true });
+    }
     if (net.isIP(hostname) !== 0) {
       if (!isInternalTest && ipIsBlocked(hostname)) { fail(new Error('Private, loopback, link-local, or reserved IP addresses are blocked.')); return; }
       doConnect(hostname, net.isIP(hostname));
@@ -297,9 +300,21 @@ export function safeOutboundFetch(rawUrl: string, init: SafeFetchInit = {}): Pro
 /** Resolve a hostname once and return the first address that passes the blocklist. */
 export async function resolvePinnedAddress(
   host: string,
+  timeoutMs = 5000,
 ): Promise<{ ok: boolean; reason?: string; address?: string; family?: number }> {
   try {
-    const records = await dns.promises.lookup(host, { all: true });
+    let records: dns.LookupAddress[] = [];
+    let lookupDone = false;
+    const lookupPromise = dns.promises.lookup(host, { all: true }).then((r) => { lookupDone = true; return r; });
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      const t = setTimeout(() => {
+        if (!lookupDone) reject(new Error('Destination DNS resolution timed out.'));
+      }, timeoutMs);
+      t.unref?.();
+    });
+    records = await Promise.race([lookupPromise, timeoutPromise]).catch((err) => {
+      throw err instanceof Error ? err : new Error('Destination could not be resolved safely.');
+    });
     for (const rec of records) {
       if (ipIsBlocked(rec.address)) {
         return { ok: false, reason: `Destination resolves to a blocked address (${rec.address}).` };

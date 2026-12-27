@@ -4,7 +4,7 @@ import { drizzle } from 'drizzle-orm/node-postgres';
 import type { PoolClient } from 'pg';
 import * as schema from './schema.ts';
 import { DEMO_ORG_ID } from './seed.ts';
-import { verifySandboxToken } from '../server/middleware/auth.ts';
+import { verifySandboxToken, isSandboxPlatformPreviewRoute } from '../server/middleware/auth.ts';
 import { pool, tenantAls } from './index.ts';
 import type { TenantRequestContext } from './index.ts';
 
@@ -87,7 +87,9 @@ function sandboxTenantFor(req: Request): string | null {
     if (typeof header !== 'string' || !header.startsWith('Bearer sbx.')) return null;
     const verified = verifySandboxToken(header.slice('Bearer '.length).trim());
     if (!verified) return null;
-    return DEMO_ORG_ID; // sandbox tokens are pinned strictly to the demo org by verifySandboxToken
+    // Sandbox tokens pin exactly their demo tenant (meridian or helios); a
+    // mismatched or forged org fails closed above.
+    return verified.tenantId;
   } catch {
     return null;
   }
@@ -109,16 +111,17 @@ export function tenantScope(options: TenantScopeOptions = {}): (req: Request, re
         const actor = authActor.actor;
         let tenantId = actor?.organizationId ?? null;
         // No request ever SET ROLE platform_admin ambiently: sandbox or not, every
-        // request runs as the app role tenant-scoped (DEMO_ORG_ID for sandbox) so
+        // request runs as the app role tenant-scoped (its demo tenant for sandbox) so
         // tenant_isolation RLS stays enforced; platform-wide bypass is the explicit
         // per-query platformQuery helper only.
         let platformAdmin = Boolean(actor?.platformRole === 'platform_admin' && !actor.isSandbox);
-        // Sandbox platform_admin persona preview on /platform/* routes: the routes
-        // pin every query to the persona's own demo tenant, and platformQuery stays
-        // scoped to the narrow app_bypass platform read tables - allow the preview
-        // flag so the sandbox platform console keeps working.
-        if (!platformAdmin && actor?.isSandbox && actor?.role === 'platform_admin' && path.includes('/platform/')) {
-          platformAdmin = true;
+        let sandboxPlatformPreview = false;
+        // Sandbox platform_admin persona preview is allowed on the platform
+        // console routes (/api/v1/platform/*) only, tenant-scoped to the persona's
+        // own demo tenant: platformQuery stays tenant-scoped instead of running
+        // app-level bypass.
+        if (!platformAdmin && actor?.isSandbox && actor?.role === 'platform_admin' && isSandboxPlatformPreviewRoute(req)) {
+          sandboxPlatformPreview = true;
         }
         const sbxTenant = sandboxTenantFor(req);
         if (path.startsWith('/api/sandbox')) {
@@ -152,14 +155,16 @@ export function applyTenant(req: Request, res: Response, next: NextFunction): vo
   const tenantId = actor?.organizationId ?? null;
   // No actor takes an ambient PG bypass here; platformAdmin only flags the explicit platformQuery helper's app-level re-check.
   let platformAdmin = Boolean(actor?.platformRole === 'platform_admin' && !actor?.isSandbox);
-  // Sandbox platform_admin persona preview on /platform/* routes (routes pin
-  // queries to the persona's own demo tenant; platformQuery stays scoped to the
-  // narrow app_bypass platform read tables).
-  if (!platformAdmin && actor?.isSandbox && actor?.role === 'platform_admin' && (req.originalUrl || req.path || '').includes('/platform/')) {
-    platformAdmin = true;
+  let sandboxPlatformPreview = false;
+  // Sandbox platform_admin persona preview on the platform console routes
+  // (/api/v1/platform/*) only; platformQuery scopes the persona to its own demo
+  // tenant instead of granting the app-level bypass.
+  if (!platformAdmin && actor?.isSandbox && actor?.role === 'platform_admin' && isSandboxPlatformPreviewRoute(req)) {
+    sandboxPlatformPreview = true;
   }
   ctx.tenantId = tenantId;
   ctx.platformAdmin = platformAdmin;
+  (ctx as { sandboxPlatformPreview?: boolean }).sandboxPlatformPreview = sandboxPlatformPreview;
   void applyTenantSettings(ctx.client, tenantId, platformAdmin)
     .then(() => next())
     .catch((e) => next(e));

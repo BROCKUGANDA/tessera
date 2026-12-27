@@ -155,11 +155,37 @@ export async function seatUsage(organizationId: string): Promise<SeatUsage> {
   });
 }
 
+async function seatUsageOn(q: typeof db, organizationId: string): Promise<SeatUsage> {
+  const ent = await loadEntitlement(organizationId);
+  const capacity = Math.max(0, ent ? ent.seatLimit : 0);
+  const memberRows = await q
+    .select({ roleKey: s.organizationMembers.roleKey, status: s.organizationMembers.status })
+    .from(s.organizationMembers)
+    .where(eq(s.organizationMembers.organizationId, organizationId));
+  const activeSeats = memberRows.filter((m) => m.status === 'active' && roleConsumesSeat(m.roleKey)).length;
+  const invRows = await q
+    .select({ roleKey: s.workspaceInvitations.roleKey, status: s.workspaceInvitations.status })
+    .from(s.workspaceInvitations)
+    .where(eq(s.workspaceInvitations.organizationId, organizationId));
+  const pendingSeats = invRows.filter((i) => i.status === 'pending' && roleConsumesSeat(i.roleKey)).length;
+  return { capacity, activeSeats, pendingSeats, available: Math.max(0, capacity - activeSeats - pendingSeats) };
+}
+
 /**
  * Rejects with 402 when fewer than `seatsNeeded` seats are free. Pending
  * invitations reserve their seat until accepted, revoked, or expired.
+ *
+ * The check runs inside a transaction that takes pg_advisory_xact_lock on the
+ * organization, so concurrent invites/accepts serialize: the seat-consuming
+ * write passed as `writeInside` commits inside the same locked transaction and
+ * is visible to the next waiter before its check.
  */
-export async function seatRoom(res: JsonRes, organizationId: string, seatsNeeded = 1): Promise<boolean> {
+export async function seatRoom(
+  res: JsonRes,
+  organizationId: string,
+  seatsNeeded = 1,
+  writeInside?: (tx: typeof db) => Promise<void>,
+): Promise<boolean> {
   const ent = await loadEntitlement(organizationId);
   const [subRow] = await bypassScope(() =>
     db.select().from(s.subscriptions).where(eq(s.subscriptions.organizationId, organizationId)).limit(1),
@@ -170,8 +196,25 @@ export async function seatRoom(res: JsonRes, organizationId: string, seatsNeeded
     });
     return false;
   }
-  const usage = await seatUsage(organizationId);
-  if (usage.available < seatsNeeded) {
+  // Check-and-reserve inside one advisory-locked transaction: concurrent
+  // invites/accepts serialize on the organization's lock, re-read seat usage
+  // inside the lock, and commit the seat-consuming write in the same transaction
+  // so the next waiter observes it before its own check.
+  let room = false;
+  try {
+    room = await db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${organizationId}))`);
+      const usage = await seatUsageOn(tx, organizationId);
+      if (usage.available < seatsNeeded) return false;
+      if (writeInside) await writeInside(tx);
+      return true;
+    });
+  } catch (err) {
+    room = false;
+    throw err;
+  }
+  if (!room) {
+    const usage = await seatUsage(organizationId);
     res.status(402).json({
       error:
         usage.capacity > 0

@@ -75,6 +75,12 @@ export async function appendAuditEvent(params: {
       createdAt,
       isDemo,
     });
+    if (params.organizationId) {
+      await tx
+        .update(s.organizations)
+        .set({ auditExpectedCount: sql`${s.organizations.auditExpectedCount} + 1` })
+        .where(eq(s.organizations.id, params.organizationId));
+    }
     return id;
   });
   void emitWebhookEvent(params.organizationId, params.action, {
@@ -137,10 +143,12 @@ export async function verifyOrgAuditChain(organizationId: string, expectedCount?
       .where(eq(s.auditEvents.organizationId, organizationId))
       .orderBy(asc(s.auditEvents.createdAt), asc(s.auditEvents.id));
 
-    const [{ count }] = await tx
-      .select({ count: sql<number>`count(*)` })
-      .from(s.auditEvents)
-      .where(eq(s.auditEvents.organizationId, organizationId));
-    return verifyAuditChain(rows, expectedCount ?? Number(count ?? 0));
+    const [orgRow] = await tx
+      .select({ expected: s.organizations.auditExpectedCount })
+      .from(s.organizations)
+      .where(eq(s.organizations.id, organizationId))
+      .limit(1);
+    const independent = expectedCount ?? Number(orgRow?.expected ?? 0);
+    return verifyAuditChain(rows, independent);
   });
 }

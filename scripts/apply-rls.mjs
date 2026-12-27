@@ -3,7 +3,7 @@ import pg from 'pg';
 const { Client } = pg;
 const ssl = process.env['SQL_SSL'] === 'require' ? { rejectUnauthorized: false } : process.env['SQL_SSL'] === 'verify-ca' || process.env['SQL_SSL'] === 'verify-full' ? { rejectUnauthorized: true } : false;
 const client = new Client({ host: process.env['SQL_HOST'], port: Number(process.env['SQL_PORT'] || 5432), user: process.env['SQL_ADMIN_USER'] || process.env['SQL_USER'], password: process.env['SQL_ADMIN_PASSWORD'] || process.env['SQL_PASSWORD'], database: process.env['SQL_DB_NAME'], ssl });
-const PUBLIC_TABLES = ['roles','permissions','promo_codes','feature_flags','contact_requests'];
+const PUBLIC_TABLES = ['roles','permissions','promo_codes','feature_flags'];
 const APP_ROLE = (process.env['APP_DB_USER'] || '').trim();
 
 // Narrow bypass tables for the app_bypass role (granted ONLY to the app role, never
@@ -22,6 +22,7 @@ function tenantPolicyUsing(table) {
   if (LOOKUP_BYPASS_TABLES.has(table) && table !== 'subscriptions') arms.push("current_user = 'app_bypass'");
   if (table === 'subscriptions') arms.push("(current_user = 'app_bypass' AND (organization_id = current_setting('app.tenant_id', true)::text OR current_setting('app.webhook_resolve', true) = 'on' OR current_setting('app.platform_scope', true) = 'on'))");
   if (BOOKKEEPING_BYPASS_TABLES.has(table)) arms.push("(current_user = 'app_bypass' AND (organization_id IS NULL OR organization_id = current_setting('app.tenant_id', true)::text OR current_setting('app.webhook_resolve', true) = 'on' OR current_setting('app.platform_scope', true) = 'on'))");
+  if (table === 'audit_events') arms.push("(current_user = 'app_bypass' AND current_setting('app.platform_scope', true) = 'on')");
   if (PLATFORM_READ_TABLES.has(table)) arms.push("(current_user = 'app_bypass' AND current_setting('app.platform_scope', true) = 'on')");
   return arms.join(' OR ');
 }
@@ -65,6 +66,21 @@ async function main() {
     await client.query(`ALTER TABLE public."${table}" ENABLE ROW LEVEL SECURITY`);
     await client.query(`DROP POLICY IF EXISTS public_access ON public."${table}"`);
     await client.query(`CREATE POLICY public_access ON public."${table}" USING (true) WITH CHECK (true)`);
+  }
+  // contact_requests carries inbound PII (fullName/email/message) with no single
+  // tenant owner until assigned: tenant-scoped app sessions must never read or
+  // write rows outside their tenant arm, so the legacy public_access USING(true)
+  // is replaced by a tenant-scoped policy. Platform console reads keep working
+  // through the narrow app_bypass + app.platform_scope arm; unauthenticated
+  // inbound submissions insert organization_id IS NULL rows through the insert arm.
+  {
+    const contactArms = "(current_user = 'platform_admin') OR (current_user = 'app_bypass' AND current_setting('app.platform_scope', true) = 'on') OR (organization_id IS NOT NULL AND organization_id = current_setting('app.tenant_id', true)::text)";
+    await client.query(`ALTER TABLE public."contact_requests" ENABLE ROW LEVEL SECURITY`);
+    await client.query(`DROP POLICY IF EXISTS public_access ON public."contact_requests"`);
+    await client.query(`DROP POLICY IF EXISTS tenant_isolation ON public."contact_requests"`);
+    await client.query(`CREATE POLICY tenant_isolation ON public."contact_requests" USING (${contactArms}) WITH CHECK (${contactArms})`);
+    await client.query(`DROP POLICY IF EXISTS contact_requests_inbound_insert ON public."contact_requests"`);
+    await client.query(`CREATE POLICY contact_requests_inbound_insert ON public."contact_requests" FOR INSERT WITH CHECK (organization_id IS NULL OR ${contactArms})`);
   }
   let childPolicies = 0;
   for (const [table, { parent, fk }] of Object.entries(CHILD_TENANT_TABLES)) {

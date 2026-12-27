@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, lt, sql } from 'drizzle-orm';
 import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres';
-import { pool } from '../../db/index.ts';
+import { pool, withSystemDb } from '../../db/index.ts';
 import * as s from '../../db/schema.ts';
 import { assertSafeOutboundUrl, safeOutboundFetch } from '../../domain/securityGuards.ts';
 import { decryptWebhookSecret } from './webhookSecrets.ts';
@@ -166,11 +166,41 @@ interface RetryItem {
 
 const pendingRetries = new Map<string, NodeJS.Timeout>();
 
+function persistRetry(key: string, item: RetryItem, nextAttempt: number, nextAttemptAt: Date): void {
+  tenantScoped(item.orgId, (d) =>
+    d
+      .insert(s.webhookRetryQueue)
+      .values({
+        id: `whr_${crypto.randomBytes(6).toString('hex')}`,
+        endpointId: item.epId,
+        organizationId: item.orgId,
+        eventType: item.eventType,
+        envelope: item.envelope,
+        payloadSummary: item.payloadSummary,
+        attempt: nextAttempt,
+        nextAttemptAt,
+        key,
+        isDemo: false,
+      })
+      .onConflictDoUpdate({ target: s.webhookRetryQueue.key, set: { attempt: nextAttempt, nextAttemptAt } }),
+  ).catch((err) => console.error('Webhook retry queue persist failed:', err instanceof Error ? err.message : err));
+}
+
+function dropRetry(orgId: string, key: string): void {
+  tenantScoped(orgId, (d) => d.delete(s.webhookRetryQueue).where(eq(s.webhookRetryQueue.key, key))).catch(() => undefined);
+}
+
 function scheduleRetry(key: string, item: RetryItem, nextAttempt: number): void {
-  if (nextAttempt > MAX_ATTEMPTS) return;
+  if (nextAttempt > MAX_ATTEMPTS) {
+    dropRetry(item.orgId, key);
+    return;
+  }
   const delay = RETRY_BACKOFF_MS[nextAttempt - 2] ?? RETRY_BACKOFF_MS[RETRY_BACKOFF_MS.length - 1];
+  const nextAttemptAt = new Date(Date.now() + delay);
+  persistRetry(key, item, nextAttempt, nextAttemptAt);
   const timer = setTimeout(() => {
     pendingRetries.delete(key);
+    dropRetry(item.orgId, key);
     void dispatchOnce(item, nextAttempt, key).catch(() => undefined);
   }, delay);
   timer.unref?.();
@@ -264,4 +294,48 @@ export async function emitWebhookEvent(orgId: string, eventType: string, payload
   } catch (err) {
     console.error('emitWebhookEvent failed:', err instanceof Error ? err.message : err);
   }
+}
+
+let retryPoller: NodeJS.Timeout | null = null;
+
+async function drainDueRetries(): Promise<void> {
+  try {
+    const due = await withSystemDb(async (sys) =>
+      sys
+        .select({
+          key: s.webhookRetryQueue.key,
+          endpointId: s.webhookRetryQueue.endpointId,
+          organizationId: s.webhookRetryQueue.organizationId,
+          eventType: s.webhookRetryQueue.eventType,
+          envelope: s.webhookRetryQueue.envelope,
+          payloadSummary: s.webhookRetryQueue.payloadSummary,
+          attempt: s.webhookRetryQueue.attempt,
+        })
+        .from(s.webhookRetryQueue)
+        .where(lt(s.webhookRetryQueue.nextAttemptAt, new Date()))
+        .limit(50),
+    );
+    for (const row of due) {
+      const item: RetryItem = {
+        epId: row.endpointId,
+        orgId: row.organizationId,
+        eventType: row.eventType,
+        envelope: row.envelope,
+        payloadSummary: row.payloadSummary,
+      };
+      void dispatchOnce(item, row.attempt, row.key).catch(() => undefined);
+    }
+  } catch (err) {
+    console.error('Webhook retry drain failed:', err instanceof Error ? err.message : err);
+  }
+}
+
+/** Starts the persisted-retry poller once; survives restarts by draining due rows. */
+export function ensureWebhookRetryPoller(): void {
+  if (retryPoller) return;
+  retryPoller = setInterval(() => {
+    void drainDueRetries();
+  }, 15_000);
+  retryPoller.unref?.();
+  void drainDueRetries();
 }

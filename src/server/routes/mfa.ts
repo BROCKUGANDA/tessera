@@ -183,11 +183,12 @@ export function createMfaRouter(): Router {
           res.status(400).json({ error: 'Invalid authenticator code.' });
           return;
         }
-        resetFailures(lockKey);
         if (typeof result.matchedStep === 'number' && !consumeTotpStep(actor.userId, result.matchedStep)) {
+          recordFailure(lockKey);
           res.status(400).json({ error: 'This authenticator code was already used. Wait for the next code.' });
           return;
         }
+        resetFailures(lockKey);
         res.json({ mfaEnabled: true, valid: true });
         return;
       }
@@ -244,6 +245,10 @@ export function createMfaRouter(): Router {
           isDemo: actor.isSandbox,
         });
         res.status(400).json({ error: 'Invalid authenticator code.' });
+        return;
+      }
+      if (typeof result.matchedStep === 'number' && !consumeTotpStep(actor.userId, result.matchedStep)) {
+        res.status(400).json({ error: 'This authenticator code was already used. Wait for the next code.' });
         return;
       }
       resetFailures(lockKey);

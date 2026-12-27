@@ -229,8 +229,13 @@ export function createScimRouter(): Router {
     if (!(await featureGate(res, tok.organizationId, 'samlScim'))) return;
     try {
       // SCIM 2.0 pagination: startIndex is 1-based, count is page size (absent = all).
-      const rawStart = Number(req.query['startIndex'] ?? 1);
-      const startIndex = Number.isFinite(rawStart) && rawStart >= 1 ? Math.floor(rawStart) : 1;
+      const rawStartPresent = req.query['startIndex'] !== undefined && req.query['startIndex'] !== '';
+      const rawStart = rawStartPresent ? Number(req.query['startIndex']) : 1;
+      if (rawStartPresent && (!Number.isFinite(rawStart) || !Number.isInteger(rawStart) || rawStart < 1)) {
+        res.status(400).json({ schemas: ['urn:ietf:params:scim:api:messages:2.0:Error'], detail: 'startIndex must be a positive integer (1-based).', status: '400' });
+        return;
+      }
+      const startIndex = rawStartPresent ? Number(rawStart) : 1;
       const hasCount = req.query['count'] !== undefined && req.query['count'] !== '';
       const rawCount = hasCount ? Number(req.query['count']) : NaN;
       let count: number | null = null;
@@ -246,7 +251,7 @@ export function createScimRouter(): Router {
       let userNameEq: string | null = null;
       if (filter) {
         const quoted = /^userName\s+eq\s+"([^"]*)"$/i.exec(filter);
-        const bare = /^userName\s+eq\s+(\S+)$/i.exec(filter);
+        const bare = /^userName\s+eq\s+([^\s"]+)$/i.exec(filter);
         if (!quoted && !bare) {
           res.status(400).json({ schemas: ['urn:ietf:params:scim:api:messages:2.0:Error'], detail: 'This SCIM filter is not supported; only simple user name lookups work.', status: '400' });
           return;
@@ -647,27 +652,48 @@ export function createEnterpriseRouter(): Router {
         return;
       }
       // Entitlement: every seat-consuming invitation reserves one of the plan's seats.
-      if (roleConsumesSeat(parsed.data.roleKey)) {
-        const room = await seatRoom(res, actor.organizationId, 1);
-        if (!room) return;
-      }
       const tok = generatePrefixedToken('inv_');
-      const [created] = await db
-        .insert(s.workspaceInvitations)
-        .values({
-          id: `winv_${crypto.randomBytes(6).toString('hex')}`,
-          organizationId: actor.organizationId,
-          email: parsed.data.email.toLowerCase(),
-          roleKey: parsed.data.roleKey,
-          teamId: parsed.data.teamId || null,
-          invitedByUserId: actor.userId,
-          invitedByName: actor.displayName,
-          tokenHash: tok.hash,
-          status: 'pending',
-          expiresAt: new Date(Date.now() + 7 * 86_400_000),
-          isDemo: actor.isSandbox,
-        })
-        .returning();
+      let created: any;
+      if (roleConsumesSeat(parsed.data.roleKey)) {
+        const room = await seatRoom(res, actor.organizationId, 1, async (tx) => {
+          const [row] = await tx
+            .insert(s.workspaceInvitations)
+            .values({
+              id: `winv_${crypto.randomBytes(6).toString('hex')}`,
+              organizationId: actor.organizationId,
+              email: parsed.data.email.toLowerCase(),
+              roleKey: parsed.data.roleKey,
+              teamId: parsed.data.teamId || null,
+              invitedByUserId: actor.userId,
+              invitedByName: actor.displayName,
+              tokenHash: tok.hash,
+              status: 'pending',
+              expiresAt: new Date(Date.now() + 7 * 86_400_000),
+              isDemo: actor.isSandbox,
+            })
+            .returning();
+          created = row;
+        });
+        if (!room) return;
+      } else {
+        const [row] = await db
+          .insert(s.workspaceInvitations)
+          .values({
+            id: `winv_${crypto.randomBytes(6).toString('hex')}`,
+            organizationId: actor.organizationId,
+            email: parsed.data.email.toLowerCase(),
+            roleKey: parsed.data.roleKey,
+            teamId: parsed.data.teamId || null,
+            invitedByUserId: actor.userId,
+            invitedByName: actor.displayName,
+            tokenHash: tok.hash,
+            status: 'pending',
+            expiresAt: new Date(Date.now() + 7 * 86_400_000),
+            isDemo: actor.isSandbox,
+          })
+          .returning();
+        created = row;
+      }
 
       const inviteUrl = `${getAppOrigin(req)}/auth/invitation?token=${encodeURIComponent(tok.raw)}`;
       await appendAuditEvent({
@@ -914,19 +940,36 @@ export function createEnterpriseRouter(): Router {
             )
             .limit(1),
         );
-        if (!already && !(await seatRoom(res, inv.organizationId, 1))) return;
+        if (!already) {
+          const room = await seatRoom(res, inv.organizationId, 1, async (tx) => {
+            await tx
+              .insert(s.organizationMembers)
+              .values({
+                id: `om_${crypto.randomBytes(6).toString('hex')}`,
+                organizationId: inv.organizationId,
+                userId: actor.userId,
+                teamId: inv.teamId,
+                roleKey: inv.roleKey === 'platform_admin' ? 'member' : inv.roleKey,
+                status: 'active',
+              })
+              .onConflictDoNothing();
+          });
+          if (!room) return;
+        }
       }
-      await db
-        .insert(s.organizationMembers)
-        .values({
-          id: `om_${crypto.randomBytes(6).toString('hex')}`,
-          organizationId: inv.organizationId,
-          userId: actor.userId,
-          teamId: inv.teamId,
-          roleKey: inv.roleKey === 'platform_admin' ? 'member' : inv.roleKey,
-          status: 'active',
-        })
-        .onConflictDoNothing();
+      if (!roleConsumesSeat(inv.roleKey)) {
+        await db
+          .insert(s.organizationMembers)
+          .values({
+            id: `om_${crypto.randomBytes(6).toString('hex')}`,
+            organizationId: inv.organizationId,
+            userId: actor.userId,
+            teamId: inv.teamId,
+            roleKey: inv.roleKey === 'platform_admin' ? 'member' : inv.roleKey,
+            status: 'active',
+          })
+          .onConflictDoNothing();
+      }
       await db
         .update(s.users)
         .set({ activeOrganizationId: inv.organizationId, updatedAt: new Date() })

@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { AsyncLocalStorage } from 'node:async_hooks';
 
 /** Default founder / operations inbox for every inquiry, alert and account event. */
 export const FOUNDER_EMAIL = 'founder@aiazimara.com';
@@ -74,20 +75,21 @@ export function isEmailConfigured(): boolean {
  * logged (never recipient addresses, subjects or message bodies); a failed flow
  * is dead-lettered to the founder/ops inbox without any recipient or content.
  */
-let activeEmailLabel: string | null = null;
+// Per-task email label context: fireAndForget pins its label for exactly its own
+// async task (AsyncLocalStorage propagates through every await inside it), so
+// concurrent flows can never read another flow's label. Direct send* callers
+// outside any fireAndForget task fall back to 'email'.
+const emailLabelAls = new AsyncLocalStorage<string>();
 
 export function fireAndForget(label: string, task: () => Promise<unknown>): void {
-  const previous = activeEmailLabel;
-  activeEmailLabel = label;
-  void Promise.resolve()
-    .then(task)
-    .catch((err) => {
-      console.error(`Email flow failed [${label}]:`, err instanceof Error ? err.message : err);
-      void reportDeadLetter(label, err instanceof Error ? err.message : String(err));
-    })
-    .finally(() => {
-      activeEmailLabel = previous;
-    });
+  void emailLabelAls.run(label, () =>
+    Promise.resolve()
+      .then(task)
+      .catch((err) => {
+        console.error(`Email flow failed [${label}]:`, err instanceof Error ? err.message : err);
+        void reportDeadLetter(label, err instanceof Error ? err.message : String(err));
+      }),
+  );
 }
 
 export interface EmailShellOptions {
@@ -244,25 +246,24 @@ async function reportDeadLetter(label: string, detail: string): Promise<void> {
   if (deadLetterAt[label] && now - deadLetterAt[label] < DEAD_LETTER_COOLDOWN_MS) return;
   deadLetterAt[label] = now;
   deadLetterInFlight = true;
-  const previousLabel = activeEmailLabel;
-  activeEmailLabel = 'email-dead-letter';
   try {
-    await sendOpsNotificationEmail(
-      supportOpsEmail(),
-      `Email delivery failed: ${label}`,
-      `dl_${now.toString(36)}`,
-      [['Event', 'email.delivery_failed'], ['Label', label]],
-      `A Tessera email flow failed and was dead-lettered (${detail || 'unknown error'}). No recipient, subject or body is included.`,
+    await emailLabelAls.run('email-dead-letter', () =>
+      sendOpsNotificationEmail(
+        supportOpsEmail(),
+        `Email delivery failed: ${label}`,
+        `dl_${now.toString(36)}`,
+        [['Event', 'email.delivery_failed'], ['Label', label]],
+        `A Tessera email flow failed and was dead-lettered (${detail || 'unknown error'}). No recipient, subject or body is included.`,
+      ),
     );
   } catch {
     // The dead-letter notice itself must never loop or throw into the caller.
   } finally {
-    activeEmailLabel = previousLabel;
     deadLetterInFlight = false;
   }
 }
 
-async function send(to: string, subject: string, html: string, text?: string, label: string = activeEmailLabel ?? 'email'): Promise<boolean> {
+async function send(to: string, subject: string, html: string, text?: string, label: string = emailLabelAls.getStore() ?? 'email'): Promise<boolean> {
   const key = resendApiKey();
   if (!key) return false;
   const recipient = cleanHeader(to);
@@ -290,7 +291,19 @@ async function send(to: string, subject: string, html: string, text?: string, la
       if (res.ok) return true;
       lastStatus = res.status;
       // Log status + label only (never recipient/content) so delivery failures are visible.
-      console.error(`Email send failed (Resend HTTP ${res.status}) [${label}].`);
+      // The provider's refusal reason (for example a test-domain policy 422) is
+      // included so a refused send is logged honestly instead of as a bare status.
+      let providerReason = '';
+      try {
+        const body = (await res.json()) as { message?: unknown; error?: unknown } | null;
+        if (body && typeof body === 'object') {
+          const raw = String((body as { message?: unknown }).message ?? (body as { error?: unknown }).error ?? '').trim();
+          providerReason = raw.slice(0, 160);
+        }
+      } catch {
+        /* non-JSON refusal body */
+      }
+      console.error(`Email send failed (Resend HTTP ${res.status}) [${label}]${providerReason ? `: ${providerReason}` : ''}.`);
       if (!resendFailureIsTransient(res.status)) break;
     } catch (err) {
       lastError = err instanceof Error ? err.message : String(err);

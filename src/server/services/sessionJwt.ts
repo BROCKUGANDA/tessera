@@ -1,4 +1,7 @@
 import crypto from 'node:crypto';
+import { eq } from 'drizzle-orm';
+import { db, bypassScope } from '../../db/index.ts';
+import * as s from '../../db/schema.ts';
 
 // ── Session JWT (HS256, signed with SESSION_SECRET) ─────────────────────────
 // Issued after a successful first-party email/password sign-in or passkey
@@ -17,10 +20,50 @@ export interface SessionClaims {
   iat: number;
   exp: number;
   iss: string;
+  sid?: string; // bound sessions row id; requireAuth refuses tokens without it
+  v?: number; // users.passwordResetTokenVersion at mint; password reset bumps it
 }
 
 function b64url(input: Buffer | string): string {
   return Buffer.from(input).toString('base64url');
+}
+
+export interface SessionBinding {
+  sid: string;
+  v: number;
+}
+
+/** Creates the sessions row a session JWT is bound to and mints the bound token. */
+export async function mintBoundSessionJwt(
+  claims: { sub: string; org: string; role: string; name: string; email: string },
+  authMethod: string,
+  deviceLabel = 'Web browser',
+): Promise<{ token: string; sessionId: string }> {
+  const [userRow] = await bypassScope(() =>
+    db
+      .select({ version: s.users.passwordResetTokenVersion })
+      .from(s.users)
+      .where(eq(s.users.id, claims.sub))
+      .limit(1),
+  );
+  const sessionId = `sess_${crypto.randomBytes(6).toString('hex')}`;
+  await bypassScope(() =>
+    db.insert(s.sessions).values({
+      id: sessionId,
+      userId: claims.sub,
+      organizationId: claims.org,
+      deviceLabel: deviceLabel.slice(0, 80),
+      authMethod,
+      revoked: false,
+      expiresAt: new Date(Date.now() + 60 * 60 * 24 * 7 * 1000),
+    }),
+  );
+  const token = mintSessionJwt({
+    ...claims,
+    sid: sessionId,
+    v: typeof userRow?.version === 'number' ? userRow.version : 0,
+  });
+  return { token, sessionId };
 }
 
 export function mintSessionJwt(claims: Omit<SessionClaims, 'iat' | 'exp' | 'iss'>, ttlSeconds = 60 * 60 * 24 * 7): string {
@@ -55,6 +98,10 @@ export function verifySessionJwt(token: string): SessionClaims | null {
     if (claims.iss !== SESSION_ISSUER) return null;
     if (typeof claims.exp !== 'number' || claims.exp <= 0) return null;
     if (claims.exp * 1000 < Date.now()) return null;
+    // Issued-at is enforced here so a forged/future-dated token cannot extend
+    // validity beyond its mint window; a small clock-skew allowance is applied.
+    if (typeof claims.iat !== 'number' || claims.iat <= 0) return null;
+    if (claims.iat * 1000 > Date.now() + 30_000) return null;
     return claims;
   } catch {
     return null;

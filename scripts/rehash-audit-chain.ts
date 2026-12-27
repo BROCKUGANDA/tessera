@@ -19,11 +19,21 @@ async function main() {
       const rows = await client.query('SELECT * FROM audit_events WHERE organization_id = $1 ORDER BY created_at ASC, id ASC', [orgId]);
       let expectedPrev = 'GENESIS';
       for (const ev of rows.rows) {
-        const payload = [expectedPrev, ev.id, ev.organization_id, ev.action, ev.resource_type, ev.resource_id, ev.outcome, ev.summary, ev.correlation_id, ev.actor_user_id ?? null, ev.actor_label ?? '', ev.created_at instanceof Date ? ev.created_at.toISOString() : String(ev.created_at ?? ''), ev.is_demo ?? false];
-        const canonical = JSON.stringify(payload);
-        const hash = crypto.createHash('sha256').update(canonical).digest('hex');
-        await client.query('UPDATE audit_events SET prev_hash = $1, event_hash = $2 WHERE id = $3', [expectedPrev, hash, ev.id]);
-        expectedPrev = hash;
+        const chainPayload = [expectedPrev, ev.id, ev.organization_id, ev.action, ev.resource_type, ev.resource_id, ev.outcome, ev.summary, ev.correlation_id, ev.actor_user_id ?? null, ev.actor_label ?? '', ev.created_at instanceof Date ? ev.created_at.toISOString() : String(ev.created_at ?? ''), ev.is_demo ?? false];
+        const chainHash = crypto.createHash('sha256').update(JSON.stringify(chainPayload)).digest('hex');
+        const storedPrev = ev.prev_hash ?? 'GENESIS';
+        const selfPayload = [storedPrev, ev.id, ev.organization_id, ev.action, ev.resource_type, ev.resource_id, ev.outcome, ev.summary, ev.correlation_id, ev.actor_user_id ?? null, ev.actor_label ?? '', ev.created_at instanceof Date ? ev.created_at.toISOString() : String(ev.created_at ?? ''), ev.is_demo ?? false];
+        const selfHash = crypto.createHash('sha256').update(JSON.stringify(selfPayload)).digest('hex');
+        const storedHashOk = typeof ev.event_hash === 'string' && selfHash === ev.event_hash;
+        if (storedHashOk && ev.prev_hash === expectedPrev && chainHash === ev.event_hash) {
+          expectedPrev = ev.event_hash;
+          continue; // already matches the chain: never rewrite a sound row
+        }
+        if (storedHashOk && ev.prev_hash !== expectedPrev) {
+          throw new Error(`linkage tamper at ${ev.id}: self-consistent row does not chain; hashes left untouched`);
+        }
+        await client.query('UPDATE audit_events SET prev_hash = $1, event_hash = $2 WHERE id = $3', [expectedPrev, chainHash, ev.id]);
+        expectedPrev = chainHash;
         rehashed += 1;
       }
       await client.query('COMMIT');

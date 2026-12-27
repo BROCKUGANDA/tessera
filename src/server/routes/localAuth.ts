@@ -15,7 +15,7 @@ import { hashPassword, mintEmailVerificationToken, mintPasswordResetToken, timin
 import { isLocked, recordFailure, resetFailures } from '../services/lockout.ts';
 import { verifyMfaStepUpCode } from '../services/mfaStepUp.ts';
 import { rateLimit } from '../middleware/rateLimit.ts';
-import { mintSessionJwt } from '../services/sessionJwt.ts';
+import { mintBoundSessionJwt } from '../services/sessionJwt.ts';
 import { creditReferralSignup } from '../services/referral.ts';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -109,7 +109,7 @@ export function createLocalAuthRouter(): Router {
         .where(and(eq(s.organizationMembers.organizationId, orgId), eq(s.organizationMembers.userId, userId)));
       const role = membership?.roleKey || workspaceRole;
       const platformRole = 'user';
-      const token = mintSessionJwt({ sub: userId, org: orgId, role, name: fullName, email });
+      const { token } = await mintBoundSessionJwt({ sub: userId, org: orgId, role, name: fullName, email }, 'password_signup');
       void creditReferralSignup(parsed.data.ref || undefined);
       fireAndForget('welcome', () => sendWelcomeEmail(email, fullName));
       fireAndForget('verify-email', () => sendVerificationEmail(email, verificationLink(userId, email, req)));
@@ -208,7 +208,7 @@ export function createLocalAuthRouter(): Router {
         }
       }
       resetFailures(lockKey);
-      const token = mintSessionJwt({ sub: user.id, org: orgId, role, name: user.displayName, email: user.email });
+      const { token } = await mintBoundSessionJwt({ sub: user.id, org: orgId, role, name: user.displayName, email: user.email }, 'password');
       void creditReferralSignup(parsed.data.ref || undefined);
       res.json({
         token,

@@ -2,7 +2,7 @@
 import { friendlyReason } from './introductions.ts';
 import crypto from 'node:crypto';
 import { Router, type Response, type NextFunction } from 'express';
-import { and, asc, eq, lt } from 'drizzle-orm';
+import { and, asc, eq, gt, lt } from 'drizzle-orm';
 import { db, scopeRequestTenant } from '../../db/index.ts';
 import * as s from '../../db/schema.ts';
 import type { AuthedRequest } from '../middleware/auth.ts';
@@ -10,7 +10,7 @@ import { requireAuth } from '../middleware/auth.ts';
 import { applyTenant } from '../../db/tenant.ts';
 import { rateLimit } from '../middleware/rateLimit.ts';
 import { appendAuditEvent } from '../services/audit.ts';
-import { mintSessionJwt } from '../services/sessionJwt.ts';
+import { mintBoundSessionJwt } from '../services/sessionJwt.ts';
 import { verifyMfaStepUpCode } from '../services/mfaStepUp.ts';
 import {
   generateRegistrationOptions,
@@ -105,6 +105,26 @@ async function readChallenge(key: string): Promise<StoredChallenge | null> {
     return parsed && typeof parsed.challenge === 'string' ? parsed : null;
   } catch (err) {
     console.error('Passkey challenge store read failed:', err instanceof Error ? err.message : err);
+    return null;
+  }
+}
+
+/**
+ * Atomically claims (consumes) a challenge row: the DELETE returns the row only to
+ * the first caller, so a replayed/duplicate ceremony cannot both verify against
+ * the same challenge. Missing or expired rows return null and stay consumed.
+ */
+async function consumeChallenge(key: string): Promise<StoredChallenge | null> {
+  try {
+    const [row] = await db
+      .delete(s.webauthnChallenges)
+      .where(and(eq(s.webauthnChallenges.key, key), gt(s.webauthnChallenges.expiresAt, new Date())))
+      .returning({ challenge: s.webauthnChallenges.challenge });
+    if (!row) return null;
+    const parsed = JSON.parse(row.challenge) as StoredChallenge;
+    return parsed && typeof parsed.challenge === 'string' ? parsed : null;
+  } catch (err) {
+    console.error('Passkey challenge consume failed:', err instanceof Error ? err.message : err);
     return null;
   }
 }
@@ -233,7 +253,7 @@ export function createPasskeysRouter(): Router {
         res.status(400).json({ error: 'Authenticator response is required.' });
         return;
       }
-      const stored = await readChallenge(`reg:${actor.userId}`);
+      const stored = await consumeChallenge(`reg:${actor.userId}`);
       if (!stored || stored.exp < Date.now()) {
         res.status(400).json({ error: 'Registration challenge expired or missing. Start again.' });
         return;
@@ -353,12 +373,11 @@ export function createPasskeysRouter(): Router {
         res.status(400).json({ error: 'Provide your email and passkey response to sign in.' });
         return;
       }
-      const stored = await readChallenge(`login:${email}`);
+      const stored = await consumeChallenge(`login:${email}`);
       if (!stored || stored.exp < Date.now()) {
         res.status(400).json({ error: 'Sign-in challenge expired or missing. Start again.' });
         return;
       }
-      await dropChallenge(`login:${email}`);
       const user = await findUserByEmail(email);
       if (!user || !stored.userId || stored.userId !== user.id) {
         res.status(401).json({ error: 'Unknown account for this passkey sign-in.' });
@@ -418,10 +437,18 @@ export function createPasskeysRouter(): Router {
         res.status(401).json({ error: 'Replayed authenticator counter; sign-in rejected.' });
         return;
       }
-      await db
+      // Atomic counter bump: the UPDATE only wins when the stored counter is still
+      // the one read before verification, so two concurrent replays of the same
+      // assertion cannot both pass; the loser updates zero rows and is rejected.
+      const bumped = await db
         .update(s.webauthnCredentials)
         .set({ counter: info.newCounter, lastUsedAt: new Date() })
-        .where(eq(s.webauthnCredentials.id, row.id));
+        .where(and(eq(s.webauthnCredentials.id, row.id), eq(s.webauthnCredentials.counter, row.counter)))
+        .returning({ id: s.webauthnCredentials.id });
+      if (bumped.length === 0) {
+        res.status(401).json({ error: 'Replayed authenticator counter; sign-in rejected.' });
+        return;
+      }
       const membership = await membershipRole(user.id, orgId);
       const isPlatformAdmin = user.platformRole === 'platform_admin';
       if (!isPlatformAdmin && (!membership || membership.status !== 'active')) {
@@ -438,13 +465,17 @@ export function createPasskeysRouter(): Router {
       }
       let token: string;
       try {
-        token = mintSessionJwt({
-          sub: user.id,
-          org: orgId,
-          role: roleKey,
-          name: user.displayName,
-          email: user.email,
-        });
+        const bound = await mintBoundSessionJwt(
+          {
+            sub: user.id,
+            org: orgId,
+            role: roleKey,
+            name: user.displayName,
+            email: user.email,
+          },
+          'passkey',
+        );
+        token = bound.token;
       } catch (err) {
         res.status(503).json({ configured: false, error: 'Session signing is unavailable right now.' });
         return;

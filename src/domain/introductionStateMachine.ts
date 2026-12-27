@@ -40,7 +40,7 @@ export const REVEALED_STATES: ReadonlySet<IntroductionState> = new Set([
 export const ALLOWED_TRANSITIONS: Record<IntroductionState, ReadonlySet<IntroductionState>> = {
   draft: new Set(['candidate_detected', 'cancelled']),
   candidate_detected: new Set(['policy_check', 'blocked', 'cancelled']),
-  policy_check: new Set(['eligible', 'blocked', 'failed']),
+  policy_check: new Set(['eligible', 'blocked', 'failed', 'cancelled']),
   eligible: new Set(['proposal_created', 'expired', 'cancelled']),
   proposal_created: new Set([
     'awaiting_participant_approvals',
@@ -242,15 +242,29 @@ export interface RedactedParticipantView {
  * identifying details are NEVER included in the returned payload.
  * Even after reveal, direct email requires `contactShared === true`.
  */
+function isSelfParticipant(
+  participant: ParticipantRecord,
+  viewerUserId: string | null,
+  viewerRole: 'requester' | 'counterparty' | 'connector' | null,
+): boolean {
+  return (
+    (viewerUserId !== null && participant.userId === viewerUserId) ||
+    (viewerRole !== null && participant.role === viewerRole)
+  );
+}
+
 export function projectParticipantForViewer(
   participant: ParticipantRecord,
   proposalState: IntroductionState,
   viewerUserId: string | null,
-  viewerRole: 'requester' | 'counterparty' | 'connector' = 'requester',
+  viewerRole: 'requester' | 'counterparty' | 'connector' | null = null,
+  viewerIsPermittedParty = true,
 ): RedactedParticipantView {
-  const revealed = isRevealedState(proposalState);
-  const isSelf =
-    (viewerUserId !== null && participant.userId === viewerUserId) || participant.role === viewerRole;
+  const isSelf = isSelfParticipant(participant, viewerUserId, viewerRole);
+  // Identity basics are exposed only to the parties the consent protocol permits:
+  // the participant themselves always, and other proposal participants only after
+  // the coordinated reveal. Everyone else keeps the anonymized blind view.
+  const revealed = isRevealedState(proposalState) && (isSelf || viewerIsPermittedParty);
 
   if (isSelf) {
     return {

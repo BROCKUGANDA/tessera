@@ -20,7 +20,7 @@ export function dunningGraceDays(): number { return positiveDays(process.env['BI
 export function scheduledDeletionAt(from: Date = new Date(), graceDays: number = deletionGraceDays()): Date { return new Date(from.getTime() + graceDays * 86_400_000); }
 function splitCode(raw: string | null | undefined) { if (!raw) return null; const [code, token] = raw.split('|'); return code?.startsWith('SUB_') ? { code, token: token || null } : null; }
 
-export interface LifecycleResult { purgedAccounts: number; skippedAccounts: number; purgedOrganizations: number; retentionRowsDeleted: number; billingTransitions: number; expiredProposals?: number; expiredConsents?: number; expiredInvitations?: number; seatsSynced?: number; errors: string[]; }
+export interface LifecycleResult { purgedAccounts: number; skippedAccounts: number; purgedOrganizations: number; retentionRowsDeleted: number; billingTransitions: number; expiredProposals?: number; expiredConsents?: number; expiredInvitations?: number; seatsSynced?: number; retentionAuditPurgeRefused?: number; errors: string[]; }
 type SystemDb = Parameters<Parameters<typeof withSystemDb>[0]>[0];
 
 const USER_OWNERSHIP_FK_EXCLUDE_COLUMNS = new Set(['actor_user_id']);
@@ -112,10 +112,11 @@ async function rechainAuditLedger(organizationId: string, sys: SystemDb): Promis
         return;
       }
       if (ev.prevHash !== expectedPrev) {
-        const repaired = computeAuditEventHash(expectedPrev, payload);
-        await sys.update(s.auditEvents).set({ prevHash: expectedPrev, eventHash: repaired }).where(eq(s.auditEvents.id, ev.id));
-        expectedPrev = repaired;
-        continue;
+        // Self-consistent row that does not chain: linkage tamper (or an unmarked
+        // gap). Never silently relink or rewrite retained hashes; flag and stop.
+        console.error(`Audit ledger linkage gap/tamper at ${ev.id} for org ${organizationId}; rechain stopped, hashes untouched.`);
+        await sys.insert(s.securityEvents).values({ id: `sec_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`, organizationId, severity: 'high', eventType: 'audit.chain_linkage_tamper_detected', summary: `Audit chain linkage broken at event ${ev.id} during rechain; hashes left untouched.`, isDemo: false }).catch(() => undefined);
+        return;
       }
       expectedPrev = ev.eventHash;
     }
@@ -234,9 +235,16 @@ export async function runLifecycleJobs(now: Date = new Date(), purgesEnabled: bo
         const c = await sys.delete(s.agentTasks).where(and(eq(s.agentTasks.organizationId, org.id), inArray(s.agentTasks.status, ['completed','failed','cancelled','denied']), lt(s.agentTasks.createdAt, orgCutoff))).returning({ id: s.agentTasks.id });
         result.retentionRowsDeleted += a.length + b.length + c.length;
         const auditCutoff = await auditCutoffFor(org.id, orgCutoff, now, sys);
-        const auditDeleted = await sys.delete(s.auditEvents).where(and(eq(s.auditEvents.organizationId, org.id), lt(s.auditEvents.createdAt, auditCutoff))).returning({ id: s.auditEvents.id });
-        result.retentionRowsDeleted += auditDeleted.length;
-        if (auditDeleted.length > 0) await rechainAuditLedger(org.id, sys);
+        const auditStale = await sys.select({ id: s.auditEvents.id }).from(s.auditEvents).where(and(eq(s.auditEvents.organizationId, org.id), lt(s.auditEvents.createdAt, auditCutoff))).limit(1);
+        if (auditStale.length > 0) {
+          // Retention purge of audit rows would force rechain rewrites of retained
+          // signed hashes (H10): refuse instead, flagging the skipped purge.
+          result.retentionAuditPurgeRefused = (result.retentionAuditPurgeRefused ?? 0) + 1;
+          await sys.insert(s.securityEvents).values({ id: `sec_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`, organizationId: org.id, severity: 'medium', eventType: 'retention.audit_purge_refused', summary: 'Audit retention purge refused: rechain would rewrite retained signed hashes; audit rows kept.', isDemo: false }).catch(() => undefined);
+        } else {
+          const auditDeleted = await sys.delete(s.auditEvents).where(and(eq(s.auditEvents.organizationId, org.id), lt(s.auditEvents.createdAt, auditCutoff))).returning({ id: s.auditEvents.id });
+          result.retentionRowsDeleted += auditDeleted.length;
+        }
         const expiredInvites = await sys.update(s.workspaceInvitations).set({ status: 'expired' }).where(and(eq(s.workspaceInvitations.organizationId, org.id), eq(s.workspaceInvitations.status, 'pending'), lt(s.workspaceInvitations.expiresAt, now))).returning({ id: s.workspaceInvitations.id });
         result.expiredInvitations = (result.expiredInvitations ?? 0) + expiredInvites.length;
         await syncSeatsUsed(org.id).then((n) => { result.seatsSynced = (result.seatsSynced ?? 0) + 1; }).catch((e) => console.error(`Seats sync failed for ${org.id}:`, e instanceof Error ? e.message : e));
@@ -299,6 +307,8 @@ export async function runLifecycleJobs(now: Date = new Date(), purgesEnabled: bo
   });
 }
 
+let lifecycleTickBusy = false;
+
 export function startLifecycleScheduler(): void {
   // Billing lifecycle transitions (cancel-at-period-end, dunning, trial expiry)
   // run by default so cancelled/past_due/expired-trial workspaces lose paid
@@ -307,7 +317,11 @@ export function startLifecycleScheduler(): void {
   // `npm run lifecycle:run` from an external scheduler.
   const purgesEnabled = process.env['ENABLE_LIFECYCLE_JOBS'] === 'true';
   const minutes = positiveDays(process.env['LIFECYCLE_INTERVAL_MINUTES'], 60);
-  const tick = () => { void runLifecycleJobs(new Date(), purgesEnabled).then((r) => { if (r.purgedAccounts || r.purgedOrganizations || r.billingTransitions || r.errors.length) console.log('Lifecycle job:', JSON.stringify(r)); }).catch((err) => console.error('Lifecycle job failed:', err instanceof Error ? err.message : err)); };
+  const tick = () => {
+    if (lifecycleTickBusy) return; // never overlap ticks
+    lifecycleTickBusy = true;
+    void runLifecycleJobs(new Date(), purgesEnabled).then((r) => { if (r.purgedAccounts || r.purgedOrganizations || r.billingTransitions || r.errors.length) console.log('Lifecycle job:', JSON.stringify(r)); }).catch((err) => console.error('Lifecycle job failed:', err instanceof Error ? err.message : err)).finally(() => { lifecycleTickBusy = false; });
+  };
   setInterval(tick, Math.max(5, minutes) * 60_000).unref();
   setTimeout(tick, 60_000).unref();
 }

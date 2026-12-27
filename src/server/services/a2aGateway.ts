@@ -69,7 +69,21 @@ export function createRemoteTestAgentRouter(): Router {
       return;
     }
 
-    // Check single-use replay nonce
+    let inbound: unknown;
+    try {
+      inbound = JSON.parse(rawBody);
+    } catch {
+      res.status(400).json({ status: 'rejected', error: 'Invalid A2A task JSON.' });
+      return;
+    }
+    const parsed = a2aTaskSchema.safeParse(inbound);
+    if (!parsed.success) {
+      res.status(400).json({ status: 'rejected', error: 'Invalid A2A task schema.' });
+      return;
+    }
+
+    // Check single-use replay nonce (after payload parsing so a transient 400/500
+    // never burns the nonce of a legitimate retry)
     try {
       const seen = await db.select().from(s.a2aNonces).where(eq(s.a2aNonces.nonce, nonce));
       if (seen.length > 0) {
@@ -100,19 +114,6 @@ export function createRemoteTestAgentRouter(): Router {
       }
       console.error('A2A nonce check failed:', err instanceof Error ? err.message : err);
       res.status(500).json({ error: 'Request verification failed.' });
-      return;
-    }
-
-    let inbound: unknown;
-    try {
-      inbound = JSON.parse(rawBody);
-    } catch {
-      res.status(400).json({ status: 'rejected', error: 'Invalid A2A task JSON.' });
-      return;
-    }
-    const parsed = a2aTaskSchema.safeParse(inbound);
-    if (!parsed.success) {
-      res.status(400).json({ status: 'rejected', error: 'Invalid A2A task schema.' });
       return;
     }
 

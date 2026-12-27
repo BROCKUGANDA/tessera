@@ -6,7 +6,9 @@ import { scopeRequestTenant, bypassScope } from '../../db/index.ts';
 import * as s from '../../db/schema.ts';
 import {
   DEMO_ORG_ID,
+  DEMO_ORG_SECONDARY_ID,
   DEMO_USER_ID,
+  DEMO_HELIOS_USER_ID,
   seedDemoWorkspace,
   provisionRealUserWorkspace,
 } from '../../db/seed.ts';
@@ -21,6 +23,14 @@ import { recordSecurityEvent } from '../services/audit.ts';
 const SANDBOX_SIGNING_KEY =
   process.env['SANDBOX_SESSION_KEY'] || crypto.randomBytes(32).toString('hex');
 const SANDBOX_TOKEN_PREFIX = 'sbx.';
+
+// Sandbox demo tenants a persona token may pin to. Each maps to that demo
+// tenant's seeded demo user identity; only these two demo organizations are
+// reachable from sandbox personas, never live tenants.
+const SANDBOX_DEMO_TENANTS: Record<string, { userId: string; uid: string; email: string; displayName: string }> = {
+  [DEMO_ORG_ID]: { userId: DEMO_USER_ID, uid: 'demo_elena_vance', email: 'elena.vance@meridian.example', displayName: 'Elena Vance' },
+  [DEMO_ORG_SECONDARY_ID]: { userId: DEMO_HELIOS_USER_ID, uid: 'demo_amara_diallo', email: 'amara.diallo@helios.example', displayName: 'Dr. Amara Diallo' },
+};
 
 /**
  * Demonstration-sandbox preview feature flag. The sandbox is OFF by default in
@@ -62,10 +72,12 @@ export function correlationMiddleware(req: AuthedRequest, res: Response, next: N
   next();
 }
 
-export function mintSandboxToken(persona: RoleKey = 'org_admin'): string {
+export function mintSandboxToken(persona: RoleKey = 'org_admin', tenantId: string = DEMO_ORG_ID): string {
+  const identity = SANDBOX_DEMO_TENANTS[tenantId];
+  if (!identity) throw new Error('Unknown demonstration tenant.');
   const payload = {
-    sub: DEMO_USER_ID,
-    org: DEMO_ORG_ID,
+    sub: identity.userId,
+    org: tenantId,
     persona,
     sbx: true,
     exp: Date.now() + 8 * 60 * 60 * 1000, // 8 hours
@@ -75,7 +87,7 @@ export function mintSandboxToken(persona: RoleKey = 'org_admin'): string {
   return `${SANDBOX_TOKEN_PREFIX}${encoded}.${sig}`;
 }
 
-export function verifySandboxToken(token: string): { persona: RoleKey } | null {
+export function verifySandboxToken(token: string): { persona: RoleKey; tenantId: string } | null {
   if (!token.startsWith(SANDBOX_TOKEN_PREFIX)) return null;
   const raw = token.slice(SANDBOX_TOKEN_PREFIX.length);
   const parts = raw.split('.');
@@ -93,14 +105,18 @@ export function verifySandboxToken(token: string): { persona: RoleKey } | null {
       sbx?: boolean;
       exp?: number;
     };
-    if (!parsed.sbx || parsed.sub !== DEMO_USER_ID || parsed.org !== DEMO_ORG_ID) return null;
+    if (!parsed.sbx || typeof parsed.org !== 'string') return null;
+    const tenant = SANDBOX_DEMO_TENANTS[parsed.org];
+    // The token's sub must be exactly the demo tenant's seeded demo user: a token
+    // minted for another tenant (or a forged sub) fails closed.
+    if (!tenant || parsed.sub !== tenant.userId) return null;
     if (!parsed.exp || parsed.exp <= Date.now()) return null;
     const allowedPersonas: RoleKey[] = ['member', 'relationship_manager', 'org_admin', 'platform_admin'];
     // A persona outside the sandbox allow-list must never silently map to
     // org_admin: that would hand an external_participant-style request admin
     // privileges. Fail the token closed instead.
     if (!parsed.persona || !allowedPersonas.includes(parsed.persona)) return null;
-    return { persona: parsed.persona };
+    return { persona: parsed.persona, tenantId: parsed.org };
   } catch {
     return null;
   }
@@ -210,7 +226,7 @@ export async function requireAuth(
   const header = req.headers.authorization;
   const token = header?.startsWith('Bearer ') ? header.slice('Bearer '.length).trim() : '';
 
-  // Path 1: Isolated synthetic sandbox preview token (pinned strictly to DEMO_ORG_ID is_demo=true)
+  // Path 1: Isolated synthetic sandbox preview token (pinned strictly to its demo tenant, is_demo=true)
   if (token.startsWith(SANDBOX_TOKEN_PREFIX)) {
     // Demonstration sandbox is off by default: the preview token path refuses
     // DEMO_DISABLED before any demo bootstrap or persona resolution runs, so no
@@ -231,12 +247,13 @@ export async function requireAuth(
       // Demo bootstrap seeds both demo tenants (cross-tenant synthetic rows), so it
       // runs on a dedicated system client instead of the request's tenant-scoped client.
       await withSystemDb(() => seedDemoWorkspace(false));
+      const identity = SANDBOX_DEMO_TENANTS[verified.tenantId];
       req.actor = {
-        userId: DEMO_USER_ID,
-        uid: 'demo_elena_vance',
-        email: 'elena.vance@meridian.example',
-        displayName: 'Elena Vance',
-        organizationId: DEMO_ORG_ID,
+        userId: identity.userId,
+        uid: identity.uid,
+        email: identity.email,
+        displayName: identity.displayName,
+        organizationId: verified.tenantId,
         role: verified.persona,
         // Sandbox personas never carry the real platform_admin PG role: persona
         // sessions run tenant-scoped with RLS enforced (see tenantScope/applyTenant).
@@ -269,6 +286,30 @@ export async function requireAuth(
         }
         if (userRow.status === 'deactivated') {
           res.status(403).json({ error: 'This account has been deactivated.' });
+          return;
+        }
+        // Revocation: every session JWT is bound to its sessions row (sid) and to
+        // the account's password-reset token version. A revoked row (logout /
+        // password reset) or a version bump (password reset) kills the token even
+        // before its 7-day exp; tokens without a binding are refused.
+        if (typeof sessionClaims.sid !== 'string' || typeof sessionClaims.v !== 'number') {
+          res.status(401).json({ error: 'Session token is invalid or expired.' });
+          return;
+        }
+        const [sessionRow] = await bypassScope(() =>
+          db
+            .select({ revoked: s.sessions.revoked })
+            .from(s.sessions)
+            .where(and(eq(s.sessions.id, sessionClaims.sid as string), eq(s.sessions.userId, sessionClaims.sub)))
+            .limit(1),
+        );
+        if (!sessionRow || sessionRow.revoked) {
+          res.status(401).json({ error: 'Session token is invalid or expired.' });
+          return;
+        }
+        const resetVersion = typeof userRow.passwordResetTokenVersion === 'number' ? userRow.passwordResetTokenVersion : 0;
+        if (sessionClaims.v !== resetVersion) {
+          res.status(401).json({ error: 'Session token is invalid or expired.' });
           return;
         }
         const isAdmin = userRow.platformRole === 'platform_admin';
@@ -323,6 +364,15 @@ export async function requireAuth(
   res.status(401).json({ error: 'Authentication required. Please sign in.' });
 }
 
+// Sandbox platform_admin personas may preview the platform console routes under
+// /api/v1/platform/* only, pinned to their own demo tenant by every route's
+// organization_id filter plus tenant-scoped RLS (no app_bypass, no SET ROLE);
+// every other path stays off-limits for personas.
+export function isSandboxPlatformPreviewRoute(req: { originalUrl?: string; path?: string }): boolean {
+  const p = String(req.originalUrl || req.path || '').split('?')[0];
+  return p.startsWith('/api/v1/platform/');
+}
+
 export function requireRole(...allowed: RoleKey[]) {
   return (req: AuthedRequest, res: Response, next: NextFunction): void => {
     const actor = req.actor;
@@ -331,14 +381,14 @@ export function requireRole(...allowed: RoleKey[]) {
       return;
     }
     // A sandbox persona must never satisfy a platform_admin requirement outside
-    // the sandbox preview platform routes (/api/v1/platform/*), which are
-    // aggregates pinned to the persona's own demo tenant. Persona roles stay
-    // demo-only everywhere else.
+    // the sandbox preview platform routes (/api/v1/platform/*), which stay
+    // pinned to the persona's own demo tenant. Persona roles stay demo-only
+    // everywhere else.
     if (
       actor.isSandbox &&
       allowed.includes('platform_admin') &&
       actor.role === 'platform_admin' &&
-      !((req.originalUrl || req.path || '').split('?')[0].includes('/platform/'))
+      !isSandboxPlatformPreviewRoute(req)
     ) {
       res.status(403).json({
         error: "You don't have permission for this area.",

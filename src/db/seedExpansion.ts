@@ -563,6 +563,7 @@ export async function ensureExpansionDemoSeed(demoOrgId: string, demoUserId: str
   await db.insert(s.contactRequests).values([
     {
       id: 'creq_demo_01',
+      organizationId: demoOrgId,
       requestType: 'demo',
       fullName: 'Tunde Adeyemi',
       email: 'tunde@savannahventures.example',
@@ -577,6 +578,7 @@ export async function ensureExpansionDemoSeed(demoOrgId: string, demoUserId: str
     },
     {
       id: 'creq_demo_02',
+      organizationId: demoOrgId,
       requestType: 'enterprise',
       fullName: 'Miriam Lindqvist',
       email: 'miriam@nordicguild.example',
@@ -591,6 +593,7 @@ export async function ensureExpansionDemoSeed(demoOrgId: string, demoUserId: str
     },
     {
       id: 'creq_demo_03',
+      organizationId: demoOrgId,
       requestType: 'contact',
       fullName: 'David Mensah',
       email: 'david@accracapital.example',

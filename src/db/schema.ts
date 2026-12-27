@@ -30,6 +30,7 @@ export const organizations = pgTable(
     planTier: text('plan_tier').notNull().default('network'), // professional | team | network | enterprise
     status: text('status').notNull().default('active'), // active | suspended | pending_deletion
     retentionDays: integer('retention_days').notNull().default(365),
+    auditExpectedCount: integer('audit_expected_count').notNull().default(0),
     policies: jsonb('policies').$type<Record<string, unknown>>().notNull().default({}),
     federatedPeers: jsonb('federated_peers').$type<string[]>().notNull().default([]),
     isDemo: boolean('is_demo').notNull().default(false),
@@ -1269,6 +1270,7 @@ export const notifications = pgTable(
 
 export const contactRequests = pgTable('contact_requests', {
   id: text('id').primaryKey(),
+  organizationId: text('organization_id').references(() => organizations.id, { onDelete: 'set null' }),
   requestType: text('request_type').notNull().default('demo'), // demo | contact | enterprise
   fullName: text('full_name').notNull(),
   email: text('email').notNull(),
@@ -1463,12 +1465,36 @@ export const webhookEndpoints = pgTable(
     description: text('description').notNull().default(''),
     events: jsonb('events').$type<string[]>().notNull().default([]),
     signingSecret: text('signing_secret').notNull(),
+    previousSigningSecret: text('previous_signing_secret'),
+    secretRotatedAt: timestamp('secret_rotated_at'),
     secretPrefix: text('secret_prefix').notNull().default('whsec_'),
     active: boolean('active').notNull().default(true),
     isDemo: boolean('is_demo').notNull().default(false),
     createdAt: timestamp('created_at').notNull().defaultNow(),
   },
   (t) => [index('idx_wh_endpoints_org').on(t.organizationId)],
+);
+
+export const webhookRetryQueue = pgTable(
+  'webhook_retry_queue',
+  {
+    id: text('id').primaryKey(),
+    endpointId: text('endpoint_id')
+      .notNull()
+      .references(() => webhookEndpoints.id, { onDelete: 'cascade' }),
+    organizationId: text('organization_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    eventType: text('event_type').notNull(),
+    envelope: text('envelope').notNull(),
+    payloadSummary: text('payload_summary').notNull().default(''),
+    attempt: integer('attempt').notNull().default(1),
+    nextAttemptAt: timestamp('next_attempt_at').notNull(),
+    key: text('key').notNull().unique(),
+    isDemo: boolean('is_demo').notNull().default(false),
+    createdAt: timestamp('created_at').notNull().defaultNow(),
+  },
+  (t) => [index('idx_wh_retry_org').on(t.organizationId), index('idx_wh_retry_due').on(t.nextAttemptAt)],
 );
 
 export const webhookDeliveries = pgTable(

@@ -455,7 +455,7 @@ export function createAdminRouter(): Router {
         : await db.select().from(s.securityEvents).orderBy(desc(s.securityEvents.createdAt)).limit(30);
       const flags = await db.select().from(s.featureFlags);
       const contactRows = actor.isSandbox
-        ? await db.select().from(s.contactRequests).where(eq(s.contactRequests.isDemo, true)).orderBy(desc(s.contactRequests.createdAt)).limit(50)
+        ? await db.select().from(s.contactRequests).where(and(eq(s.contactRequests.isDemo, true), eq(s.contactRequests.organizationId, actor.organizationId))).orderBy(desc(s.contactRequests.createdAt)).limit(50)
         : await db.select().from(s.contactRequests).orderBy(desc(s.contactRequests.createdAt)).limit(100);
       const complianceRows = actor.isSandbox
         ? await db.select().from(s.complianceRequests).where(and(eq(s.complianceRequests.isDemo, true), eq(s.complianceRequests.organizationId, actor.organizationId))).orderBy(desc(s.complianceRequests.createdAt)).limit(50)
@@ -642,11 +642,20 @@ export function createAdminRouter(): Router {
       const whereClause = req.actor!.isSandbox
         ? and(eq(s.supportCases.id, id), eq(s.supportCases.isDemo, true), eq(s.supportCases.organizationId, req.actor!.organizationId))
         : eq(s.supportCases.id, id);
-      const [updated] = await db.update(s.supportCases).set({ ...parsed.data, updatedAt: new Date() }).where(whereClause).returning();
-      if (!updated) { res.status(404).json({ error: 'Support case not found.' }); return; }
-      await appendAuditEvent({ organizationId: updated.organizationId, actorUserId: req.actor!.userId, actorLabel: req.actor!.displayName, action: 'platform.support_case_updated', resourceType: 'support_case', resourceId: updated.id, summary: `Support case "${updated.subject}" moved to ${String(updated.status).replace(/_/g, ' ')}.` });
+      // Mutation and its audit trail commit together: an audit failure rolls the
+      // update back, so a client 500 never coexists with a committed mutation and
+      // the platform.* ledger row is always written before the 200.
+      const outcome = await db.transaction(async (tx) => {
+        const [updated] = await tx.update(s.supportCases).set({ ...parsed.data, updatedAt: new Date() }).where(whereClause).returning();
+        if (!updated) return { notFound: true } as const;
+        await appendAuditEvent({ organizationId: updated.organizationId, actorUserId: req.actor!.userId, actorLabel: req.actor!.displayName, action: 'platform.support_case_updated', resourceType: 'support_case', resourceId: updated.id, summary: `Support case "${updated.subject}" moved to ${String(updated.status).replace(/_/g, ' ')}.`, correlationId: req.correlationId, isDemo: Boolean(req.actor!.isSandbox) }, tx);
+        return { updated } as const;
+      });
+      if ('notFound' in outcome) { res.status(404).json({ error: 'Support case not found.' }); return; }
+      const updated = outcome.updated;
       res.json({ supportCase: updated, sla: supportSla(updated) });
-    } catch {
+    } catch (err) {
+      console.error('PATCH /platform/support/:id failed:', err instanceof Error ? err.message : err);
       res.status(500).json({ error: 'Unable to update support case.' });
     }
     });
@@ -667,33 +676,43 @@ export function createAdminRouter(): Router {
         return;
       }
       const whereClause = actor.isSandbox
-        ? and(eq(s.contactRequests.id, id), eq(s.contactRequests.isDemo, true))
+        ? and(eq(s.contactRequests.id, id), eq(s.contactRequests.isDemo, true), eq(s.contactRequests.organizationId, actor.organizationId))
         : eq(s.contactRequests.id, id);
-      const [updated] = await db
-        .update(s.contactRequests)
-        .set({
-          ...(parsed.data.status !== undefined ? { status: parsed.data.status } : {}),
-          ...(parsed.data.reviewNote !== undefined ? { reviewNote: parsed.data.reviewNote.trim() } : {}),
-        })
-        .where(whereClause)
-        .returning();
-      if (!updated) {
+      // Mutation and audit commit together (see platform/support): a failed audit
+      // rolls the update back so the platform.* ledger row is always written on 200.
+      const outcome = await db.transaction(async (tx) => {
+        const [updated] = await tx
+          .update(s.contactRequests)
+          .set({
+            ...(parsed.data.status !== undefined ? { status: parsed.data.status } : {}),
+            ...(parsed.data.reviewNote !== undefined ? { reviewNote: parsed.data.reviewNote.trim() } : {}),
+          })
+          .where(whereClause)
+          .returning();
+        if (!updated) {
+          return { notFound: true } as const;
+        }
+        await appendAuditEvent({
+          organizationId: actor.organizationId,
+          actorUserId: actor.userId,
+          actorLabel: actor.displayName,
+          action: 'platform.contact_request_updated',
+          resourceType: 'contact_request',
+          resourceId: updated.id,
+          summary: `Updated ${updated.requestType} inquiry from ${updated.fullName} to "${String(updated.status).replace(/_/g, ' ')}".`,
+          correlationId: req.correlationId,
+          isDemo: actor.isSandbox,
+        }, tx);
+        return { updated } as const;
+      });
+      if ('notFound' in outcome) {
         res.status(404).json({ error: 'Contact request not found.' });
         return;
       }
-      await appendAuditEvent({
-        organizationId: actor.organizationId,
-        actorUserId: actor.userId,
-        actorLabel: actor.displayName,
-        action: 'platform.contact_request_updated',
-        resourceType: 'contact_request',
-        resourceId: updated.id,
-        summary: `Updated ${updated.requestType} inquiry from ${updated.fullName} to "${String(updated.status).replace(/_/g, ' ')}".`,
-        correlationId: req.correlationId,
-        isDemo: actor.isSandbox,
-      });
+      const updated = outcome.updated;
       res.json({ contactRequest: updated });
-    } catch {
+    } catch (err) {
+      console.error('PATCH /platform/contact-requests/:id failed:', err instanceof Error ? err.message : err);
       res.status(500).json({ error: 'Unable to update contact request.' });
     }
     });
@@ -716,31 +735,41 @@ export function createAdminRouter(): Router {
       const whereClause = actor.isSandbox
         ? and(eq(s.complianceRequests.id, id), eq(s.complianceRequests.isDemo, true), eq(s.complianceRequests.organizationId, actor.organizationId))
         : eq(s.complianceRequests.id, id);
-      const [updated] = await db
-        .update(s.complianceRequests)
-        .set({
-          ...(parsed.data.status !== undefined ? { status: parsed.data.status } : {}),
-          ...(parsed.data.reviewNote !== undefined ? { reviewNote: parsed.data.reviewNote.trim() } : {}),
-        })
-        .where(whereClause)
-        .returning();
-      if (!updated) {
+      // Mutation and audit commit together (see platform/support): a failed audit
+      // rolls the update back so the platform.* ledger row is always written on 200.
+      const outcome = await db.transaction(async (tx) => {
+        const [updated] = await tx
+          .update(s.complianceRequests)
+          .set({
+            ...(parsed.data.status !== undefined ? { status: parsed.data.status } : {}),
+            ...(parsed.data.reviewNote !== undefined ? { reviewNote: parsed.data.reviewNote.trim() } : {}),
+          })
+          .where(whereClause)
+          .returning();
+        if (!updated) {
+          return { notFound: true } as const;
+        }
+        await appendAuditEvent({
+          organizationId: updated.organizationId || actor.organizationId,
+          actorUserId: actor.userId,
+          actorLabel: actor.displayName,
+          action: 'platform.compliance_request_updated',
+          resourceType: 'compliance_request',
+          resourceId: updated.id,
+          summary: `Updated ${updated.requestType} request from ${updated.requesterName} to "${String(updated.status).replace(/_/g, ' ')}".`,
+          correlationId: req.correlationId,
+          isDemo: actor.isSandbox,
+        }, tx);
+        return { updated } as const;
+      });
+      if ('notFound' in outcome) {
         res.status(404).json({ error: 'Compliance request not found.' });
         return;
       }
-      await appendAuditEvent({
-        organizationId: updated.organizationId || actor.organizationId,
-        actorUserId: actor.userId,
-        actorLabel: actor.displayName,
-        action: 'platform.compliance_request_updated',
-        resourceType: 'compliance_request',
-        resourceId: updated.id,
-        summary: `Updated ${updated.requestType} request from ${updated.requesterName} to "${String(updated.status).replace(/_/g, ' ')}".`,
-        correlationId: req.correlationId,
-        isDemo: actor.isSandbox,
-      });
+      const updated = outcome.updated;
       res.json({ complianceRequest: updated });
-    } catch {
+    } catch (err) {
+      console.error('PATCH /platform/compliance-requests/:id failed:', err instanceof Error ? err.message : err);
       res.status(500).json({ error: 'Unable to update compliance request.' });
     }
     });

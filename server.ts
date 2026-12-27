@@ -9,7 +9,7 @@ import { firstFieldMessage } from './src/server/zodFriendly.ts';
 import { createServer as createViteServer, type ViteDevServer } from 'vite';
 import { db, pool, withSystemDb } from './src/db/index.ts';
 import * as s from './src/db/schema.ts';
-import { seedDemoWorkspace } from './src/db/seed.ts';
+import { seedDemoWorkspace, DEMO_ORG_ID, DEMO_ORG_SECONDARY_ID } from './src/db/seed.ts';
 import { hashSecretToken } from './src/domain/securityGuards.ts';
 import {
   allowSandbox,
@@ -27,6 +27,7 @@ import { createDiscoveryRouter } from './src/server/routes/discovery.ts';
 import { createIntroductionsRouter } from './src/server/routes/introductions.ts';
 import { createAgentsRouter } from './src/server/routes/agents.ts';
 import { createAdminRouter } from './src/server/routes/admin.ts';
+import { ensureWebhookRetryPoller } from './src/server/services/webhookDispatcher.ts';
 import { createBillingRouter, createPaystackWebhookHandler } from './src/server/routes/billing.ts';
 import { createResendWebhookHandler } from './src/server/routes/resendWebhook.ts';
 import { createEnterpriseRouter, createScimRouter } from './src/server/routes/enterprise.ts';
@@ -412,11 +413,19 @@ async function start() {
         });
         return;
       }
+      const requestedTenant = String(((req.body as { tenant?: string })?.tenant) || DEMO_ORG_ID).trim();
+      if (requestedTenant !== DEMO_ORG_ID && requestedTenant !== DEMO_ORG_SECONDARY_ID) {
+        res.status(400).json({
+          error: `Tenant "${requestedTenant}" is not available in the demonstration sandbox.`,
+        });
+        return;
+      }
       const persona = requested;
-      const token = mintSandboxToken(persona);
+      const token = mintSandboxToken(persona, requestedTenant);
       res.json({
         token,
         persona,
+        tenant: requestedTenant,
         isDemo: true,
         notice: 'Demonstration workspace uses synthetic data isolated from live customer tenants.',
       });
@@ -444,7 +453,11 @@ async function start() {
       return;
     }
     const persona = requested;
-    res.json({ token: mintSandboxToken(persona), persona });
+    // Persona switching keeps the sandbox persona's demo tenant: a helios persona
+    // switched to org_admin stays pinned to the helios demo tenant.
+    const currentTenant = req.actor!.organizationId;
+    const tenant = currentTenant === DEMO_ORG_ID || currentTenant === DEMO_ORG_SECONDARY_ID ? currentTenant : DEMO_ORG_ID;
+    res.json({ token: mintSandboxToken(persona, tenant), persona, tenant });
   });
 
   app.post('/api/sandbox/reset', requireAuthScoped, async (req: AuthedRequest, res) => {
@@ -533,6 +546,7 @@ async function start() {
   app.use('/api/v1', createAgentsRouter());
   app.use('/api/v1', createAdminRouter());
   app.use('/api/v1', createBillingRouter());
+  ensureWebhookRetryPoller();
   app.use('/api/v1', createEnterpriseRouter());
   app.use('/api/v1', createWorkspaceRouter());
   app.use('/api/v1', createExtensionsRouter());

@@ -10,10 +10,15 @@ const HEALTH_PROBE_TIMED_OUT = Symbol('health-probe-timeout');
 
 async function probeDatabase(timeoutMs: number): Promise<{ ok: boolean; latencyMs: number }> {
   const startedAt = Date.now();
-  const controller = new AbortController();
+  let client: import('pg').PoolClient | null | undefined;
   try {
-    const probe = pool.query('SELECT 1');
-    const timeout = delay(timeoutMs, HEALTH_PROBE_TIMED_OUT, { signal: controller.signal });
+    const acquired = await Promise.race([
+      pool.connect().then((c) => { client = c; return c; }),
+      delay(timeoutMs, HEALTH_PROBE_TIMED_OUT),
+    ]);
+    if (acquired === HEALTH_PROBE_TIMED_OUT) throw new Error('Database health probe timed out acquiring a connection.');
+    const probe = client!.query('SELECT 1');
+    const timeout = delay(timeoutMs, HEALTH_PROBE_TIMED_OUT);
     const outcome = await Promise.race([probe, timeout]);
     if (outcome === HEALTH_PROBE_TIMED_OUT) throw new Error('Database health probe timed out.');
     return { ok: true, latencyMs: Date.now() - startedAt };
@@ -21,7 +26,7 @@ async function probeDatabase(timeoutMs: number): Promise<{ ok: boolean; latencyM
     console.error('Health monitor DB probe failed:', err instanceof Error ? err.message : err);
     return { ok: false, latencyMs: Date.now() - startedAt };
   } finally {
-    controller.abort();
+    if (client) { try { client.release(); } catch { /* already released */ } }
   }
 }
 
@@ -81,7 +86,13 @@ export function startHealthMonitor(): void {
     }
   };
 
-  const timer = setInterval(() => void tick(), intervalSeconds * 1000);
+  let tickBusy = false;
+  const runTick = () => {
+    if (tickBusy) return;
+    tickBusy = true;
+    void tick().finally(() => { tickBusy = false; });
+  };
+  const timer = setInterval(runTick, intervalSeconds * 1000);
   timer.unref();
-  setTimeout(() => void tick(), Math.min(10_000, intervalSeconds * 1000)).unref();
+  setTimeout(runTick, Math.min(10_000, intervalSeconds * 1000)).unref();
 }

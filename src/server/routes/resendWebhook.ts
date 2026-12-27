@@ -63,6 +63,7 @@ export function createResendWebhookHandler() {
       return;
     }
     const alertsFounder = RESEND_ALERT_EVENTS[type] === true;
+    let recorded = true;
     try {
       await recordSecurityEvent({
         organizationId: null,
@@ -71,7 +72,11 @@ export function createResendWebhookHandler() {
         summary: `Resend webhook ${type} recorded${emailId ? ` (email id ${emailId})` : ''}.`,
       });
     } catch {
-      // Recording must never break the webhook acknowledgement.
+      recorded = false;
+    }
+    if (!recorded) {
+      res.status(500).json({ received: false, error: 'Unable to record delivery event; delivery-quality signal not acknowledged.' });
+      return;
     }
     if (alertsFounder) {
       fireAndForget('resend-webhook', () =>

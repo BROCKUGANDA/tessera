@@ -14,7 +14,7 @@
 import 'dotenv/config';
 import crypto from 'node:crypto';
 import pg from 'pg';
-import { mintSessionJwt } from '../src/server/services/sessionJwt.ts';
+import { mintBoundSessionJwt } from '../src/server/services/sessionJwt.ts';
 import { runLifecycleJobs } from '../src/server/services/lifecycle.ts';
 import { pool } from '../src/db/index.ts';
 
@@ -189,8 +189,16 @@ async function createSecondOrgFixtures(): Promise<void> {
   );
 }
 
-const userToken = mintSessionJwt({ sub: ids.user, org: ids.org, role: 'org_admin', name: 'DSAR E2E User', email }, 3600);
-const adminToken = mintSessionJwt({ sub: ids.admin, org: ids.org, role: 'platform_admin', name: 'DSAR E2E Platform Admin', email: 'dsar.e2e.admin@example.test' }, 3600);
+let userToken = '';
+let adminToken = '';
+// Session JWTs are bound to a live sessions row (sid) plus the account's reset-token
+// version, so they are minted after the fixtures exist.
+async function mintE2eTokens(): Promise<void> {
+  const user = await mintBoundSessionJwt({ sub: ids.user, org: ids.org, role: 'org_admin', name: 'DSAR E2E User', email }, 'dsar-e2e');
+  const admin = await mintBoundSessionJwt({ sub: ids.admin, org: ids.org, role: 'platform_admin', name: 'DSAR E2E Platform Admin', email: 'dsar.e2e.admin@example.test' }, 'dsar-e2e');
+  userToken = user.token;
+  adminToken = admin.token;
+}
 
 type JsonBody = Record<string, unknown>;
 function record(value: unknown): JsonBody {
@@ -219,6 +227,7 @@ async function api(method: string, path: string, token: string, body?: unknown):
 async function main(): Promise<void> {
   await client.connect();
   await createFixtures();
+  await mintE2eTokens();
 
   await step('session_me', async () => {
     const r = await api('GET', '/api/v1/me', userToken);
@@ -295,6 +304,10 @@ async function main(): Promise<void> {
     return { status: body.status, consentRevoked: body.consentRevoked, graceDays: body.graceDays, scheduledDeletionAt: body.scheduledDeletionAt };
   });
 
+  // Account deletion revokes the account's sessions by design, so the walk re-mints
+  // a bound session for the pending account before continuing.
+  userToken = (await mintBoundSessionJwt({ sub: ids.user, org: ids.org, role: 'org_admin', name: 'DSAR E2E User', email }, 'dsar-e2e')).token;
+
   await step('write_locked_while_pending_deletion', async () => {
     const blocked = await api('POST', '/api/v1/privacy/blocks', userToken, { targetType: 'email', targetValue: 'late@example.test', reason: 'should be blocked' });
     assert(blocked.status === 423, `expected 423, got ${blocked.status}: ${blocked.raw.slice(0, 200)}`);
@@ -368,7 +381,9 @@ async function main(): Promise<void> {
   await step('last_admin_safeguard_blocks_purge_and_records_security_event', async () => {
     await createSecondOrgFixtures();
     // Admin A requests deletion; Admin B remains active org_admin
-    const tokenA = mintSessionJwt({ sub: ids.user2a, org: ids.org2, role: 'org_admin', name: 'DSAR E2E Admin A', email: 'dsar.e2e.a@example.test' }, 3600);
+    const tokenA = (
+        await mintBoundSessionJwt({ sub: ids.user2a, org: ids.org2, role: 'org_admin', name: 'DSAR E2E Admin A', email: 'dsar.e2e.a@example.test' }, 'dsar-e2e')
+      ).token;
     const req = await api('POST', '/api/v1/privacy/account/deletion-request', tokenA, { reason: 'last admin safeguard test' });
     assert(req.status === 200, `deletion request failed: ${req.status}`);
     await client.query("UPDATE users SET updated_at = now() - interval '31 days' WHERE id = $1", [ids.user2a]);

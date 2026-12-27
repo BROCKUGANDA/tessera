@@ -56,6 +56,8 @@ export interface TenantRequestContext {
   platformAdmin: boolean;
   /** Set by the explicit platformQuery helper while its scoped re-check owns isolation. */
   platformScope?: boolean;
+  /** Sandbox platform_admin persona previewing exactly the aggregate preview routes. */
+  sandboxPlatformPreview?: boolean;
 }
 
 export const tenantAls = new AsyncLocalStorage<TenantRequestContext>();
@@ -233,7 +235,8 @@ export async function withSystemDb<T>(fn: (database: NodePgDatabase<typeof schem
 export async function platformQuery<T>(fn: () => Promise<T>): Promise<T> {
   const ctx = tenantAls.getStore();
   if (!ctx) return fn();
-  if (!ctx.platformAdmin && !(ctx as { sandboxPlatformPreview?: boolean }).sandboxPlatformPreview) {
+  const preview = Boolean(ctx.sandboxPlatformPreview);
+  if (!ctx.platformAdmin && !preview) {
     throw new Error('platformQuery requires a platform_admin actor');
   }
   ctx.platformScope = true;
@@ -246,11 +249,18 @@ export async function platformQuery<T>(fn: () => Promise<T>): Promise<T> {
     try {
       await ctx.client.query("SELECT set_config('app.platform_scope', 'on', false)");
     } catch { /* best-effort */ }
-    if (Boolean(row.m)) {
+    if (preview) {
+      // Sandbox platform_admin preview: stay tenant-scoped. No app_bypass role and
+      // no tenant reset, so row policies keep the persona pinned to its own demo
+      // tenant instead of the app-level cross-tenant platform read arm.
+      switched = false;
+    } else if (Boolean(row.m)) {
       await ctx.client.query('SET ROLE app_bypass');
       switched = true;
+      await ctx.client.query('RESET app.tenant_id');
+    } else {
+      await ctx.client.query('RESET app.tenant_id');
     }
-    await ctx.client.query('RESET app.tenant_id');
   } catch {
     switched = false;
   }

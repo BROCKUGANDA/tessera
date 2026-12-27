@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
-import { Router } from 'express';
-import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
+import { Router, type Response } from 'express';
+import { and, asc, desc, eq, inArray, isNull, ne, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../../db/index.ts';
 import * as s from '../../db/schema.ts';
@@ -12,6 +12,7 @@ export function friendlyReason(raw: unknown): string {
 
 import type { AuthedRequest } from '../middleware/auth.ts';
 import {
+  canTransition,
   evaluateApprovalAction,
   evaluateWithdrawAction,
   projectParticipantForViewer,
@@ -78,7 +79,29 @@ export function createIntroductionsRouter(): Router {
     });
   }
 
-  async function loadProjectedProposal(proposalId: string, orgId: string, viewerUserId: string) {
+  /** The viewer's own participant role on this proposal, when they are a party to it. */
+  function viewerParty(parts: Array<typeof s.introductionParticipants.$inferSelect>, actor: { userId: string; email?: string | null }): {
+    role: 'requester' | 'counterparty' | 'connector' | null;
+    permitted: boolean;
+  } {
+    const byUser = parts.find((p) => p.userId === actor.userId);
+    if (byUser) return { role: byUser.role as 'requester' | 'counterparty' | 'connector', permitted: true };
+    const email = String(actor.email ?? '').toLowerCase();
+    if (email) {
+      const byEmail = parts.find(
+        (p) => p.userId === null && String(p.email ?? '').toLowerCase() === email,
+      );
+      if (byEmail) return { role: byEmail.role as 'requester' | 'counterparty' | 'connector', permitted: true };
+    }
+    return { role: null, permitted: false };
+  }
+
+  async function loadProjectedProposal(
+    proposalId: string,
+    orgId: string,
+    actor: { userId: string; email?: string | null },
+  ) {
+    const viewerUserId = actor.userId;
     const [proposal] = await db
       .select()
       .from(s.introductionProposals)
@@ -97,12 +120,13 @@ export function createIntroductionsRouter(): Router {
 
     const state = proposal.state as IntroductionState;
     const revealed = isRevealedState(state);
+    const party = viewerParty(partRows, actor);
     const participants = partRows.map((p) =>
-      projectParticipantForViewer(toParticipantRecord(p), state, viewerUserId, 'requester'),
+      projectParticipantForViewer(toParticipantRecord(p), state, viewerUserId, party.role, party.permitted),
     );
 
     let room: (typeof s.introductionRooms.$inferSelect & { messages: Array<typeof s.introductionMessages.$inferSelect> }) | null = null;
-    if (revealed) {
+    if (revealed && party.permitted) {
       const [roomRow] = await db
         .select()
         .from(s.introductionRooms)
@@ -161,8 +185,10 @@ export function createIntroductionsRouter(): Router {
 
       const projected = rows.map((prop) => {
         const state = prop.state as IntroductionState;
-        const parts = (partsByProp.get(prop.id) ?? []).map((p) =>
-          projectParticipantForViewer(toParticipantRecord(p), state, actor.userId, 'requester'),
+        const propParts = partsByProp.get(prop.id) ?? [];
+        const party = viewerParty(propParts, actor);
+        const parts = propParts.map((p) =>
+          projectParticipantForViewer(toParticipantRecord(p), state, actor.userId, party.role, party.permitted),
         );
         return {
           ...prop,
@@ -192,7 +218,7 @@ export function createIntroductionsRouter(): Router {
   router.get('/introductions/:id', async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
-      const projected = await loadProjectedProposal(String(req.params.id), actor.organizationId, actor.userId);
+      const projected = await loadProjectedProposal(String(req.params.id), actor.organizationId, actor);
       if (!projected) {
         res.status(404).json({ error: 'Introduction proposal not found.' });
         return;
@@ -438,7 +464,7 @@ export function createIntroductionsRouter(): Router {
         notifyParticipants('proposal-created', proposalId, (email) => sendIntroductionProposalEmail(email, title, summaryText));
       }
 
-      const projected = await loadProjectedProposal(proposalId, actor.organizationId, actor.userId);
+      const projected = await loadProjectedProposal(proposalId, actor.organizationId, actor);
       res.status(201).json({ introduction: projected });
     } catch (err) {
       console.error('POST /introductions failed:', err instanceof Error ? err.message : err);
@@ -472,11 +498,25 @@ export function createIntroductionsRouter(): Router {
         const [selfRoleRow] = await db
           .select({ role: s.introductionParticipants.role })
           .from(s.introductionParticipants)
-          .where(and(eq(s.introductionParticipants.proposalId, proposalId), eq(s.introductionParticipants.userId, actor.userId)))
+          .where(
+            and(
+              eq(s.introductionParticipants.proposalId, proposalId),
+              or(
+                eq(s.introductionParticipants.userId, actor.userId),
+                and(
+                  isNull(s.introductionParticipants.userId),
+                  eq(sql`lower(${s.introductionParticipants.email})`, String(actor.email || '').toLowerCase()),
+                ),
+              ),
+            ),
+          )
           .limit(1);
         selfRole = selfRoleRow ? (selfRoleRow.role as 'requester' | 'counterparty' | 'connector') : null;
       }
-      if (!actor.isSandbox && parsed.data.actAsRole !== (selfRole ?? 'requester')) {
+      // Cross-actor consent forgery guard: on live workspaces the actor may act only
+      // as their own participant role. A member who is not a participant (selfRole
+      // null) must never collapse into actAsRole 'requester'.
+      if (!actor.isSandbox && (!selfRole || parsed.data.actAsRole !== selfRole)) {
         res.status(403).json({
           error: 'Only the designated participant may submit their own approval on live workspaces.',
         });
@@ -562,10 +602,66 @@ export function createIntroductionsRouter(): Router {
         if (!(await usageGate(res, actor.organizationId, 'mutual_intros'))) return;
       }
 
-      const targetParticipant = partRows.find((p) => p.role === parsed.data.actAsRole)!;
+      const targetParticipant = partRows.find((p) => p.role === parsed.data.actAsRole);
+      if (!targetParticipant) {
+        res.status(400).json({ error: 'No participant carries the requested role on this proposal.' });
+        return;
+      }
+      if (!actor.isSandbox && !isSimulated) {
+        const ownsTarget =
+          targetParticipant.userId === actor.userId ||
+          (targetParticipant.userId === null &&
+            String(targetParticipant.email || '').toLowerCase() === String(actor.email || '').toLowerCase());
+        if (!ownsTarget) {
+          res.status(403).json({
+            error: 'Only the designated participant may submit their own approval on live workspaces.',
+          });
+          return;
+        }
+      }
 
       // Transactional update + atomic coordinated reveal when all required parties agree
+      try {
       await db.transaction(async (tx) => {
+        // Re-check inside the transaction: a concurrent duplicate approve of the same
+        // role/version must fail closed instead of double-recording consent.
+        const [liveRow] = await tx
+          .select({ approvalStatus: s.introductionParticipants.approvalStatus, approvedVersion: s.introductionParticipants.approvedVersion })
+          .from(s.introductionParticipants)
+          .where(eq(s.introductionParticipants.id, targetParticipant.id))
+          .limit(1);
+        if (liveRow && liveRow.approvalStatus === 'approved' && liveRow.approvedVersion === proposal.version) {
+          throw new Error('DUPLICATE_APPROVE_SAME_VERSION');
+        }
+        const [dupApproval] = await tx
+          .select({ id: s.introductionApprovals.id })
+          .from(s.introductionApprovals)
+          .where(
+            and(
+              eq(s.introductionApprovals.participantId, targetParticipant.id),
+              eq(s.introductionApprovals.proposalVersion, proposal.version),
+              eq(s.introductionApprovals.decision, 'approved'),
+            ),
+          )
+          .limit(1);
+        if (dupApproval) {
+          throw new Error('DUPLICATE_APPROVE_SAME_VERSION');
+        }
+        const [dupConsent] = await tx
+          .select({ id: s.consentRecords.id })
+          .from(s.consentRecords)
+          .where(
+            and(
+              eq(s.consentRecords.proposalId, proposalId),
+              eq(s.consentRecords.userId, actor.userId),
+              eq(s.consentRecords.revocationState, 'active'),
+              eq(s.consentRecords.requestedAction, `approve_${parsed.data.actAsRole}_v${proposal.version}`),
+            ),
+          )
+          .limit(1);
+        if (dupConsent) {
+          throw new Error('DUPLICATE_APPROVE_SAME_VERSION');
+        }
         await tx
           .update(s.introductionParticipants)
           .set({
@@ -691,6 +787,13 @@ export function createIntroductionsRouter(): Router {
           });
         }
       });
+      } catch (err) {
+        if (err instanceof Error && err.message === 'DUPLICATE_APPROVE_SAME_VERSION') {
+          res.status(409).json({ error: friendlyReason('ALREADY_APPROVED'), code: 'ALREADY_APPROVED' });
+          return;
+        }
+        throw err;
+      }
 
       await appendAuditEvent({
         organizationId: actor.organizationId,
@@ -717,7 +820,7 @@ export function createIntroductionsRouter(): Router {
         }
       }
 
-      const projected = await loadProjectedProposal(proposalId, actor.organizationId, actor.userId);
+      const projected = await loadProjectedProposal(proposalId, actor.organizationId, actor);
       res.json({ introduction: projected, revealed: Boolean(evalResult.shouldReveal) });
     } catch (err) {
       console.error('POST /introductions/:id/approve failed:', err instanceof Error ? err.message : err);
@@ -773,8 +876,9 @@ export function createIntroductionsRouter(): Router {
         return;
       }
       const oldVersion = proposal.version;
+      try {
       await db.transaction(async (tx) => {
-        await tx
+        const bumped = await tx
           .update(s.introductionProposals)
           .set({
             version: amendment.nextVersion!,
@@ -784,14 +888,18 @@ export function createIntroductionsRouter(): Router {
             ...(parsed.data.anonymizedSummary ? { anonymizedSummary: parsed.data.anonymizedSummary } : {}),
             updatedAt: new Date(),
           })
-          .where(eq(s.introductionProposals.id, proposalId));
+          .where(and(eq(s.introductionProposals.id, proposalId), eq(s.introductionProposals.version, oldVersion)))
+          .returning({ id: s.introductionProposals.id });
+        if (bumped.length === 0) {
+          throw new Error('EDIT_VERSION_CONFLICT');
+        }
         for (const p of partRows) {
           await tx
             .update(s.introductionParticipants)
             .set({ approvalStatus: 'pending', approvedVersion: null, respondedAt: null })
             .where(eq(s.introductionParticipants.id, p.id));
         }
-        await tx
+        const revokedAmendment = await tx
           .update(s.consentRecords)
           .set({ revocationState: 'revoked' })
           .where(
@@ -800,7 +908,16 @@ export function createIntroductionsRouter(): Router {
               eq(s.consentRecords.revocationState, 'active'),
               sql`${s.consentRecords.requestedAction} LIKE ${`%_v${oldVersion}`}`,
             ),
-          );
+          )
+          .returning({ id: s.consentRecords.id });
+        for (const row of revokedAmendment) {
+          await tx.insert(s.consentRevocations).values({
+            id: `crev_${crypto.randomBytes(6).toString('hex')}`,
+            consentRecordId: row.id,
+            revokedByUserId: actor.userId,
+            reason: 'Prior-version consent revoked by proposal amendment',
+          });
+        }
         await tx.insert(s.introductionEvents).values({
           id: `ie_${crypto.randomBytes(5).toString('hex')}`,
           proposalId,
@@ -810,6 +927,14 @@ export function createIntroductionsRouter(): Router {
           summary: `Proposal amended to version ${amendment.nextVersion}; every prior approval for v${oldVersion} invalidated and re-approval required.`,
         });
       });
+      } catch (err) {
+        if (err instanceof Error && err.message === 'EDIT_VERSION_CONFLICT') {
+          res.status(409).json({ error: friendlyReason('VERSION_CONFLICT'), code: 'VERSION_CONFLICT' });
+          return;
+        }
+        throw err;
+      }
+
       await appendAuditEvent({
         organizationId: actor.organizationId,
         actorUserId: actor.userId,
@@ -827,7 +952,7 @@ export function createIntroductionsRouter(): Router {
           sendIntroductionAmendedEmail(email, parsed.data.title || proposal.title, amendment.nextVersion!),
         );
       }
-      const projected = await loadProjectedProposal(proposalId, actor.organizationId, actor.userId);
+      const projected = await loadProjectedProposal(proposalId, actor.organizationId, actor);
       res.json({ introduction: projected, previousVersion: oldVersion, nextVersion: amendment.nextVersion });
     } catch (err) {
       console.error('PATCH /introductions/:id/edit failed:', err instanceof Error ? err.message : err);
@@ -863,27 +988,65 @@ export function createIntroductionsRouter(): Router {
 
       if (!actor.isSandbox) {
         const [selfRoleRow] = await db
-          .select({ role: s.introductionParticipants.role })
+          .select({ id: s.introductionParticipants.id, role: s.introductionParticipants.role })
           .from(s.introductionParticipants)
-          .where(and(eq(s.introductionParticipants.proposalId, proposalId), eq(s.introductionParticipants.userId, actor.userId)))
+          .where(
+            and(
+              eq(s.introductionParticipants.proposalId, proposalId),
+              or(
+                eq(s.introductionParticipants.userId, actor.userId),
+                and(
+                  isNull(s.introductionParticipants.userId),
+                  eq(sql`lower(${s.introductionParticipants.email})`, String(actor.email || '').toLowerCase()),
+                ),
+              ),
+            ),
+          )
           .limit(1);
-        if (selfRoleRow) {
-          role = selfRoleRow.role as 'requester' | 'counterparty' | 'connector';
+        if (!selfRoleRow) {
+          res.status(403).json({ error: 'Only a designated participant may decline this proposal.' });
+          return;
         }
+        role = selfRoleRow.role as 'requester' | 'counterparty' | 'connector';
       }
 
       let [part] = await db
         .select()
         .from(s.introductionParticipants)
         .where(and(eq(s.introductionParticipants.proposalId, proposalId), eq(s.introductionParticipants.role, role)));
+      if (part) {
+        const ownsPart =
+          part.userId === actor.userId ||
+          (part.userId === null && String(part.email || '').toLowerCase() === String(actor.email || '').toLowerCase());
+        if (!actor.isSandbox && !ownsPart) {
+          res.status(403).json({ error: 'Only the matching participant may decline their own consent row.' });
+          return;
+        }
+      }
       if (!part) {
         // Live workspaces: the rejecting actor may be the participant themselves
         // even when the simulated role label does not match their participant row.
         const [selfPart] = await db
           .select()
           .from(s.introductionParticipants)
-          .where(and(eq(s.introductionParticipants.proposalId, proposalId), eq(s.introductionParticipants.userId, actor.userId)));
-        part = selfPart ?? part;
+          .where(
+            and(
+              eq(s.introductionParticipants.proposalId, proposalId),
+              or(
+                eq(s.introductionParticipants.userId, actor.userId),
+                and(
+                  isNull(s.introductionParticipants.userId),
+                  eq(sql`lower(${s.introductionParticipants.email})`, String(actor.email || '').toLowerCase()),
+                ),
+              ),
+            ),
+          )
+          .limit(1);
+        part = selfPart ?? null;
+      }
+      if (!part && !actor.isSandbox) {
+        res.status(403).json({ error: 'Only a designated participant may decline this proposal.' });
+        return;
       }
       if (part) {
         await db
@@ -907,16 +1070,23 @@ export function createIntroductionsRouter(): Router {
       });
 
       if (body.suppressFuture) {
-        const [cnt] = await db
-          .select()
+        // Suppress future pairing between the declining actor and their opposite
+        // party on this proposal (requester -> counterparty, counterparty -> requester),
+        // never another participant's counterparty row.
+        const otherRows = await db
+          .select({ id: s.introductionParticipants.id, role: s.introductionParticipants.role, personId: s.introductionParticipants.personId })
           .from(s.introductionParticipants)
-          .where(and(eq(s.introductionParticipants.proposalId, proposalId), eq(s.introductionParticipants.role, 'counterparty')));
-        if (cnt?.personId) {
+          .where(and(eq(s.introductionParticipants.proposalId, proposalId), ne(s.introductionParticipants.role, role)));
+        const preferred = role === 'counterparty' ? 'requester' : 'counterparty';
+        const other =
+          otherRows.find((r) => r.role === preferred && r.personId) ??
+          otherRows.find((r) => r.personId);
+        if (other?.personId) {
           await db.insert(s.suppressionRules).values({
             id: `sup_${crypto.randomBytes(6).toString('hex')}`,
             organizationId: actor.organizationId,
             subjectKey: actor.userId,
-            counterpartyKey: cnt.personId,
+            counterpartyKey: other.personId,
             ruleReason: 'repeated_decline',
             active: true,
           });
@@ -938,7 +1108,7 @@ export function createIntroductionsRouter(): Router {
       if (!actor.isSandbox) {
         notifyParticipants('proposal-declined', proposalId, (email) => sendDeclineEmail(email, proposal.title));
       }
-      const projected = await loadProjectedProposal(proposalId, actor.organizationId, actor.userId);
+      const projected = await loadProjectedProposal(proposalId, actor.organizationId, actor);
       res.json({ introduction: projected });
     } catch {
       res.status(500).json({ error: 'Unable to decline proposal.' });
@@ -972,22 +1142,61 @@ export function createIntroductionsRouter(): Router {
         return;
       }
 
+      const partRowsAll = await db
+        .select()
+        .from(s.introductionParticipants)
+        .where(eq(s.introductionParticipants.proposalId, proposalId));
+      const actorPart =
+        partRowsAll.find((p) => p.userId === actor.userId) ||
+        partRowsAll.find(
+          (p) =>
+            p.userId === null &&
+            String(p.email || '').toLowerCase() === String(actor.email || '').toLowerCase(),
+        );
+      if (!actor.isSandbox && !actorPart) {
+        res.status(403).json({ error: 'Only a designated participant may withdraw consent on this proposal.' });
+        return;
+      }
+
       await db
         .update(s.introductionProposals)
         .set({ state: 'withdrawn', updatedAt: new Date() })
         .where(eq(s.introductionProposals.id, proposalId));
-      await db
-        .update(s.introductionParticipants)
-        .set({ approvalStatus: 'withdrawn', respondedAt: new Date() })
-        .where(and(eq(s.introductionParticipants.proposalId, proposalId), eq(s.introductionParticipants.role, 'requester')));
-      await db
+      if (actor.isSandbox) {
+        await db
+          .update(s.introductionParticipants)
+          .set({ approvalStatus: 'withdrawn', respondedAt: new Date() })
+          .where(and(eq(s.introductionParticipants.proposalId, proposalId), eq(s.introductionParticipants.role, 'requester')));
+      } else {
+        await db
+          .update(s.introductionParticipants)
+          .set({ approvalStatus: 'withdrawn', respondedAt: new Date() })
+          .where(
+            and(
+              eq(s.introductionParticipants.proposalId, proposalId),
+              or(
+                eq(s.introductionParticipants.userId, actor.userId),
+                and(
+                  isNull(s.introductionParticipants.userId),
+                  eq(sql`lower(${s.introductionParticipants.email})`, String(actor.email || '').toLowerCase()),
+                ),
+              ),
+            ),
+          );
+      }
+      const revokedRows = await db
         .update(s.consentRecords)
         .set({ revocationState: 'revoked' })
-        .where(eq(s.consentRecords.proposalId, proposalId));
-      const revokedRows = await db
-        .select({ id: s.consentRecords.id })
-        .from(s.consentRecords)
-        .where(eq(s.consentRecords.proposalId, proposalId));
+        .where(
+          actor.isSandbox
+            ? eq(s.consentRecords.proposalId, proposalId)
+            : and(
+                eq(s.consentRecords.proposalId, proposalId),
+                eq(s.consentRecords.userId, actor.userId),
+                eq(s.consentRecords.revocationState, 'active'),
+              ),
+        )
+        .returning({ id: s.consentRecords.id });
       for (const row of revokedRows) {
         await db.insert(s.consentRevocations).values({
           id: `crev_${crypto.randomBytes(6).toString('hex')}`,
@@ -1021,10 +1230,85 @@ export function createIntroductionsRouter(): Router {
       if (!actor.isSandbox) {
         notifyParticipants('proposal-withdrawn', proposalId, (email) => sendWithdrawalEmail(email, proposal.title));
       }
-      const projected = await loadProjectedProposal(proposalId, actor.organizationId, actor.userId);
+      const projected = await loadProjectedProposal(proposalId, actor.organizationId, actor);
       res.json({ introduction: projected });
     } catch {
       res.status(500).json({ error: 'Unable to withdraw consent.' });
+    }
+  });
+
+  // Operator terminals: cancel / block / fail honour the state machine's promised
+  // exit states (cancelled / blocked / failed), including the policy_check escape.
+  async function operatorTerminal(req: AuthedRequest, res: Response, target: 'cancelled' | 'blocked' | 'failed'): Promise<void> {
+    const actor = req.actor!;
+    const proposalId = String(req.params.id);
+    const [proposal] = await db
+      .select()
+      .from(s.introductionProposals)
+      .where(and(eq(s.introductionProposals.id, proposalId), eq(s.introductionProposals.organizationId, actor.organizationId)));
+    if (!proposal) {
+      res.status(404).json({ error: 'Introduction proposal not found.' });
+      return;
+    }
+    const from = proposal.state as IntroductionState;
+    if (!canTransition(from, target)) {
+      res.status(409).json({ error: `This proposal cannot move to ${target} from its current state.` });
+      return;
+    }
+    const operator =
+      proposal.createdByUserId === actor.userId ||
+      actor.role === 'org_admin' ||
+      (actor.isSandbox && actor.sandboxPersona === 'org_admin');
+    if (!operator) {
+      res.status(403).json({ error: 'Only the proposal creator or a workspace administrator may close this proposal.' });
+      return;
+    }
+    await db
+      .update(s.introductionProposals)
+      .set({ state: target, updatedAt: new Date() })
+      .where(eq(s.introductionProposals.id, proposalId));
+    await db.insert(s.introductionEvents).values({
+      id: `ie_${crypto.randomBytes(5).toString('hex')}`,
+      proposalId,
+      fromState: from,
+      toState: target,
+      actorLabel: actor.displayName,
+      summary: `Operator moved proposal from ${from} to ${target}.`,
+    });
+    await appendAuditEvent({
+      organizationId: actor.organizationId,
+      actorUserId: actor.userId,
+      actorLabel: actor.displayName,
+      action: `introduction.${target}`,
+      resourceType: 'introduction',
+      resourceId: proposalId,
+      outcome: 'allowed',
+      summary: `Operator transition ${from} -> ${target}.`,
+      correlationId: req.correlationId,
+      isDemo: actor.isSandbox,
+    });
+    res.json({ ok: true, state: target });
+  }
+
+  router.post('/introductions/:id/cancel', async (req: AuthedRequest, res) => {
+    try {
+      await operatorTerminal(req, res, 'cancelled');
+    } catch {
+      res.status(500).json({ error: 'Unable to cancel introduction proposal.' });
+    }
+  });
+  router.post('/introductions/:id/block', async (req: AuthedRequest, res) => {
+    try {
+      await operatorTerminal(req, res, 'blocked');
+    } catch {
+      res.status(500).json({ error: 'Unable to block introduction proposal.' });
+    }
+  });
+  router.post('/introductions/:id/fail', async (req: AuthedRequest, res) => {
+    try {
+      await operatorTerminal(req, res, 'failed');
+    } catch {
+      res.status(500).json({ error: 'Unable to mark introduction proposal failed.' });
     }
   });
 
@@ -1061,7 +1345,7 @@ export function createIntroductionsRouter(): Router {
         isDemo: actor.isSandbox,
       });
 
-      const projected = await loadProjectedProposal(proposalId, actor.organizationId, actor.userId);
+      const projected = await loadProjectedProposal(proposalId, actor.organizationId, actor);
       res.json({ introduction: projected });
     } catch {
       res.status(500).json({ error: 'Unable to update contact-sharing preference.' });
@@ -1134,7 +1418,7 @@ export function createIntroductionsRouter(): Router {
         actorLabel: actor.displayName,
         summary: `Selected preferred meeting slot: ${slot} (no external calendar invite sent automatically).`,
       });
-      const projected = await loadProjectedProposal(proposalId, actor.organizationId, actor.userId);
+      const projected = await loadProjectedProposal(proposalId, actor.organizationId, actor);
       res.json({ introduction: projected });
     } catch {
       res.status(500).json({ error: 'Unable to schedule introduction.' });
@@ -1174,7 +1458,7 @@ export function createIntroductionsRouter(): Router {
           .set({ state: 'completed', updatedAt: new Date() })
           .where(eq(s.introductionProposals.id, proposalId));
       }
-      const projected = await loadProjectedProposal(proposalId, actor.organizationId, actor.userId);
+      const projected = await loadProjectedProposal(proposalId, actor.organizationId, actor);
       res.json({ introduction: projected });
     } catch {
       res.status(500).json({ error: 'Unable to record feedback.' });
@@ -1187,7 +1471,7 @@ export function createIntroductionsRouter(): Router {
       const actor = req.actor!;
       if (!(await usageGate(res, actor.organizationId, 'ai_tasks'))) return;
       const proposalId = String(req.params.id);
-      const projected = await loadProjectedProposal(proposalId, actor.organizationId, actor.userId);
+      const projected = await loadProjectedProposal(proposalId, actor.organizationId, actor);
       if (!projected || !projected.isRevealed) {
         res.status(409).json({ error: 'Introduction brief can only be generated after mutual reveal.' });
         return;
