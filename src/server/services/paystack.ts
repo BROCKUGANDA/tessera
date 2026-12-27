@@ -1,11 +1,13 @@
 import crypto from 'node:crypto';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { db } from '../../db/index.ts';
 import * as s from '../../db/schema.ts';
 import { BILLING_PLANS, CURRENCIES, calculateBillingQuote, type CurrencyCode, type PlanKey } from '../../domain/billingAndTools.ts';
 import { appendAuditEvent } from './audit.ts';
+import { emitWebhookEvent } from './webhookDispatcher.ts';
 import { fireAndForget, sendBillingReceiptEmail, sendFounderBillingEventEmail } from './email.ts';
-import { syncUsageLimits } from './entitlements.ts';
+import { currentPeriodLabel, syncSeatsUsed, syncUsageLimits } from './entitlements.ts';
+import { PLAN_RETENTION_DAY_CAPS, clampRetentionDays, planRetentionCapDays } from '../../domain/entitlements.ts';
 
 const PAYSTACK_API_BASE = 'https://api.paystack.co';
 
@@ -34,8 +36,23 @@ export function isPaystackConfigured(): boolean {
 export function getPaystackMode(): 'live' | 'test' | 'unconfigured' {
   const secret = getPaystackSecret();
   if (secret.length < 10) return 'unconfigured';
-  if (secret.startsWith('sk_live_')) return 'live';
-  return 'test';
+  const envMode = (process.env['PAYSTACK_MODE'] || '').trim().toLowerCase();
+  let mode: 'live' | 'test';
+  if (envMode === 'live' || envMode === 'test') mode = envMode;
+  else mode = secret.startsWith('sk_live_') ? 'live' : 'test';
+  // Local dev must never initialize live Paystack from `.env` defaults: a live
+  // checkout page (or a completed charge) requires an explicit override.
+  const isProd = process.env['NODE_ENV'] === 'production';
+  const forceLive = (process.env['PAYSTACK_FORCE_LIVE'] || '').trim().toLowerCase() === 'true';
+  if (!isProd && mode === 'live' && !forceLive) return 'test';
+  return mode;
+}
+
+/** Live initialization is refused outside production unless explicitly forced. */
+export function livePaystackInitializationAllowed(): boolean {
+  const isProd = process.env['NODE_ENV'] === 'production';
+  const forceLive = (process.env['PAYSTACK_FORCE_LIVE'] || '').trim().toLowerCase() === 'true';
+  return isProd || forceLive;
 }
 
 export interface PaystackInitParams {
@@ -49,10 +66,11 @@ export interface PaystackInitParams {
   planCode?: string;
 }
 const paystackPlanCache = new Map<string, string>();
-export function paystackPlanName(input: { organizationId: string; planKey: PlanKey; billingCycle: 'monthly' | 'annual'; totalSeats: number; addonKeys: string[]; currency: string }): string {
+export function paystackPlanName(input: { organizationId: string; planKey: PlanKey; billingCycle: 'monthly' | 'annual'; totalSeats: number; addonKeys: string[]; currency: string; amountMinor?: number }): string {
   const addonsHash = crypto.createHash('sha256').update([...input.addonKeys].sort().join(',')).digest('hex').slice(0, 8);
   const safeOrg = input.organizationId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 40);
-  return `TESSERA:${safeOrg}:${input.planKey}:${input.billingCycle}:${input.totalSeats}:${addonsHash}:${input.currency.toUpperCase()}`;
+  const amountTag = typeof input.amountMinor === 'number' ? `:A${Math.round(input.amountMinor)}` : '';
+  return `TESSERA:${safeOrg}:${input.planKey}:${input.billingCycle}:${input.totalSeats}:${addonsHash}:${input.currency.toUpperCase()}${amountTag}`;
 }
 export function parsePaystackPlanName(name: string | null | undefined): { organizationId: string; planKey: string; billingCycle: string; totalSeats: number } | null {
   const parts = String(name || '').split(':');
@@ -61,21 +79,40 @@ export function parsePaystackPlanName(name: string | null | undefined): { organi
   return { organizationId: parts[1], planKey: parts[2], billingCycle: parts[3], totalSeats };
 }
 export async function ensurePaystackPlan(input: { name: string; interval: 'monthly' | 'annually'; amountMinor: number; currency: string }): Promise<string> {
-  const cached = paystackPlanCache.get(input.name); if (cached) return cached;
   const secret = getPaystackSecret(); if (secret.length < 10) throw new Error('PAYSTACK_NOT_CONFIGURED');
-  for (let page = 1; page <= 5; page += 1) {
-    const resp = await fetch(`${PAYSTACK_API_BASE}/plan?perPage=100&page=${page}`, { headers: { Authorization: `Bearer ${secret}` }, signal: AbortSignal.timeout(12_000) });
-    const json = (await resp.json().catch(() => ({}))) as { status?: boolean; message?: string; data?: Array<{ name?: string; plan_code?: string }>; meta?: { pageCount?: number } };
-    if (!resp.ok || !json.status) throw new Error(json.message || `Paystack plan lookup failed (${resp.status}).`);
-    const existing = (json.data || []).find((p) => p.name === input.name && p.plan_code);
-    if (existing?.plan_code) { paystackPlanCache.set(input.name, existing.plan_code); return existing.plan_code; }
-    if (!json.meta?.pageCount || page >= json.meta.pageCount) break;
-  }
+  // Revalidate the requested recurring amount on every charge: a cached or
+  // same-named plan is only trusted when its amount matches the current quote.
+  const existing = await lookupPaystackPlanByAmount(input.name, Math.round(input.amountMinor), secret);
+  if (existing) { paystackPlanCache.set(input.name, existing); return existing; }
   const resp = await fetch(`${PAYSTACK_API_BASE}/plan`, { method: 'POST', headers: { Authorization: `Bearer ${secret}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ name: input.name, interval: input.interval, amount: Math.round(input.amountMinor), currency: input.currency.toUpperCase(), send_invoices: true, send_sms: false }), signal: AbortSignal.timeout(12_000) });
   const json = (await resp.json().catch(() => ({}))) as { status?: boolean; message?: string; data?: { plan_code?: string } };
   if (!resp.ok || !json.status || !json.data?.plan_code) throw new Error(json.message || `Paystack plan creation failed (${resp.status}).`);
   paystackPlanCache.set(input.name, json.data.plan_code); return json.data.plan_code;
 }
+
+interface PaystackPlanRow { name?: string; plan_code?: string; amount?: number }
+
+async function lookupPaystackPlanByAmount(name: string, amountMinor: number, secret: string): Promise<string | null> {
+  let page = 1;
+  for (;;) {
+    const resp = await fetch(`${PAYSTACK_API_BASE}/plan?perPage=100&page=${page}`, { headers: { Authorization: `Bearer ${secret}` }, signal: AbortSignal.timeout(12_000) });
+    const json = (await resp.json().catch(() => ({}))) as { status?: boolean; message?: string; data?: PaystackPlanRow[]; meta?: { pageCount?: number } };
+    if (!resp.ok || !json.status) throw new Error(json.message || `Paystack plan lookup failed (${resp.status}).`);
+    const rows = json.data || [];
+    const match = rows.find((p) => p.name === name && p.plan_code && (typeof p.amount !== 'number' || Math.round(p.amount) === amountMinor));
+    if (match?.plan_code) return match.plan_code;
+    const pageCount = json.meta?.pageCount ?? 1;
+    if (page >= pageCount) break;
+    page += 1;
+  }
+  return null;
+}
+export function splitPaystackSubscriptionCode(raw: string | null | undefined): { code: string; token: string | null } | null {
+  if (!raw) return null;
+  const [code, token] = raw.split('|');
+  return code?.startsWith('SUB_') ? { code, token: token || null } : null;
+}
+
 export async function disablePaystackSubscription(input: { code: string; emailToken?: string | null }): Promise<{ disabled: boolean; message?: string }> {
   if (!isPaystackConfigured()) return { disabled: false, message: 'PAYSTACK_NOT_CONFIGURED' };
   const body: Record<string, string> = { code: input.code }; if (input.emailToken) body['token'] = input.emailToken;
@@ -83,6 +120,13 @@ export async function disablePaystackSubscription(input: { code: string; emailTo
   const json = (await resp.json().catch(() => ({}))) as { status?: boolean; message?: string };
   return resp.ok && json.status ? { disabled: true } : { disabled: false, message: json.message || `Paystack disable failed (${resp.status}).` };
 }
+/** Converts a charged minor amount back to USD for ledger/invoice records. */
+export function chargedUsdFromMinor(amountMinor: number, currency: string): number {
+  const cur = CURRENCIES[(currency || 'USD').toUpperCase() as CurrencyCode] ?? CURRENCIES.USD;
+  if (cur.code === 'USD') return Math.round(amountMinor / cur.minorFactor);
+  return Math.round((amountMinor / cur.minorFactor) / cur.rateFromUsd);
+}
+
 export function expectedRenewalCharge(subscription: { planKey: string; billingCycle: string; currency: string; extraSeats: number; addons: string[] | null }) {
   const plan = BILLING_PLANS[(subscription.planKey as PlanKey)] ?? BILLING_PLANS.professional;
   const cycle = subscription.billingCycle === 'monthly' ? 'monthly' : 'annual';
@@ -211,7 +255,32 @@ export async function verifyPaystackTransaction(reference: string): Promise<Pays
   }
 }
 
-export async function activateSubscriptionFromTransaction(txId: string, meta: { actorUserId?: string | null; actorLabel?: string; channel?: string; gatewayResponse?: string; cardBrand?: string | null; cardLast4?: string | null; cardBank?: string | null; customerCode?: string | null; correlationId?: string } = {}): Promise<{ transaction: typeof s.paystackTransactions.$inferSelect; invoice: typeof s.invoices.$inferSelect | null; alreadyProcessed: boolean }> {
+async function deliverConciergeOnboarding(organizationId: string, userId: string | null): Promise<void> {
+  const [existing] = await db.select({ id: s.supportCases.id }).from(s.supportCases).where(and(eq(s.supportCases.organizationId, organizationId), eq(s.supportCases.category, 'onboarding'), eq(s.supportCases.status, 'open'))).limit(1);
+  if (existing) return;
+  await db.insert(s.supportCases).values({
+    id: `supc_${crypto.randomBytes(6).toString('hex')}`,
+    organizationId,
+    createdByUserId: userId,
+    subject: 'Priority Concierge Onboarding',
+    category: 'onboarding',
+    priority: 'normal',
+    status: 'open',
+    description: 'Assisted CSV/CRM migration, SSO metadata pairing, and governance review delivered with your concierge_onboarding add-on.',
+    isDemo: false,
+  });
+}
+
+/** Calendar-aligned period end: renewsAt drifts when fixed 365/30-day offsets are used. */
+function periodEndAligned(from: Date, months: number): Date {
+  const d = new Date(from.getTime());
+  const day = d.getUTCDate();
+  d.setUTCMonth(d.getUTCMonth() + months);
+  if (d.getUTCDate() < day) d.setUTCDate(0);
+  return d;
+}
+
+export async function activateSubscriptionFromTransaction(txId: string, meta: { actorUserId?: string | null; actorLabel?: string; channel?: string; gatewayResponse?: string; cardBrand?: string | null; cardLast4?: string | null; cardBank?: string | null; customerCode?: string | null; correlationId?: string; chargedAmountUsd?: number; nextRenewsAt?: Date | null } = {}): Promise<{ transaction: typeof s.paystackTransactions.$inferSelect; invoice: typeof s.invoices.$inferSelect | null; alreadyProcessed: boolean }> {
   const settled = await db.transaction(async (txDb) => {
     const [tx] = await txDb.select().from(s.paystackTransactions).where(eq(s.paystackTransactions.id, txId)).for('update');
     if (!tx) throw new Error('Transaction not found.');
@@ -221,26 +290,66 @@ export async function activateSubscriptionFromTransaction(txId: string, meta: { 
     if (!updatedTx) throw new Error('Transaction settlement raced with another request.');
     const plan = BILLING_PLANS[(tx.planKey as PlanKey)] ?? BILLING_PLANS.professional;
     const totalSeats = plan.includedSeats + Math.max(0, tx.extraSeats || 0);
-    const renewsAt = new Date(Date.now() + (tx.billingCycle === 'annual' ? 365 : 30) * 86_400_000);
     const monthlyPriceUsd = tx.billingCycle === 'annual' ? Math.max(1, Math.round(tx.amountUsd / 12)) : tx.amountUsd;
     const [existingSub] = await txDb.select().from(s.subscriptions).where(eq(s.subscriptions.organizationId, tx.organizationId)).for('update');
+    if (existingSub && existingSub.status === 'cancelled') throw new Error('Subscription is cancelled; settlement refused (terminal).');
+    // Period-aligned renewal: keep the subscription's own schedule when this is
+    // a like-for-like renewal, otherwise settle the new period from today.
+    let renewsAt: Date;
+    if (meta.nextRenewsAt instanceof Date) renewsAt = meta.nextRenewsAt;
+    else {
+      let renewsBase = paidAt;
+      if (existingSub && existingSub.renewsAt instanceof Date && existingSub.renewsAt.getTime() > Date.now() && existingSub.planKey === plan.key && existingSub.billingCycle === tx.billingCycle && (existingSub.extraSeats ?? 0) === (tx.extraSeats || 0) && JSON.stringify(existingSub.addons ?? []) === JSON.stringify(tx.addons ?? []) && (existingSub.currency ?? 'USD') === (tx.currency ?? 'USD')) renewsBase = existingSub.renewsAt;
+      renewsAt = periodEndAligned(renewsBase, tx.billingCycle === 'annual' ? 12 : 1);
+    }
     if (existingSub) await txDb.update(s.subscriptions).set({ planKey: plan.key, planName: plan.name, billingCycle: tx.billingCycle, seatLimit: totalSeats, extraSeats: tx.extraSeats || 0, addons: Array.isArray(tx.addons) ? tx.addons : [], currency: tx.currency, monthlyPriceUsd, status: 'active', cancelAtPeriodEnd: false, cancelledReason: null, ...(meta.customerCode ? { paystackCustomerCode: meta.customerCode } : {}), renewsAt, updatedAt: paidAt }).where(eq(s.subscriptions.organizationId, tx.organizationId));
     else await txDb.insert(s.subscriptions).values({ id: `sub_${crypto.randomBytes(6).toString('hex')}`, organizationId: tx.organizationId, planKey: plan.key, planName: plan.name, billingCycle: tx.billingCycle, seatLimit: totalSeats, seatsUsed: 1, extraSeats: tx.extraSeats || 0, addons: Array.isArray(tx.addons) ? tx.addons : [], currency: tx.currency, monthlyPriceUsd, status: 'active', paystackCustomerCode: meta.customerCode ?? null, renewsAt, isDemo: tx.isDemo });
+    const [orgBefore] = await txDb.select({ planTier: s.organizations.planTier, retentionDays: s.organizations.retentionDays }).from(s.organizations).where(eq(s.organizations.id, tx.organizationId)).limit(1);
     await txDb.update(s.organizations).set({ planTier: plan.key, updatedAt: paidAt }).where(eq(s.organizations.id, tx.organizationId));
-    if (meta.cardLast4) { const [p] = await txDb.select({ id: s.billingProfiles.id }).from(s.billingProfiles).where(eq(s.billingProfiles.organizationId, tx.organizationId)); if (p) await txDb.update(s.billingProfiles).set({ lastCardBrand: meta.cardBrand || 'Card', lastCardLast4: meta.cardLast4.slice(-4), lastCardBank: meta.cardBank || (tx.mode === 'sandbox' ? 'Paystack Sandbox' : 'Card Issuer'), preferredCurrency: tx.currency, updatedAt: paidAt }).where(eq(s.billingProfiles.organizationId, tx.organizationId)); }
+    // Audit-log retention is part of what the plan sells: activating a plan
+    // change moves the org to the bought tier (pricing row 90/365/730 days,
+    // Enterprise custom up to 10 years) instead of leaving the previous plan's
+    // window in place until a manual PATCH re-clamps it. A like-for-like renewal
+    // keeps the org's configured window untouched.
+    if (orgBefore && orgBefore.planTier !== plan.key) {
+      const currentDays = orgBefore.retentionDays ?? 365;
+      const tierDays =
+        plan.key === 'enterprise' ? planRetentionCapDays('enterprise', paidAt) : PLAN_RETENTION_DAY_CAPS[plan.key as PlanKey] ?? 365;
+      let nextDays = clampRetentionDays(plan.key, currentDays);
+      if (tierDays > currentDays) nextDays = Math.min(tierDays, planRetentionCapDays(plan.key, paidAt));
+      if (nextDays !== currentDays) {
+        await txDb.update(s.organizations).set({ retentionDays: nextDays, updatedAt: paidAt }).where(eq(s.organizations.id, tx.organizationId));
+      }
+    }
+    if (tx.promoCode && !tx.isDemo) {
+      const [promoRow] = await txDb.select().from(s.promoCodes).where(eq(s.promoCodes.code, tx.promoCode.toUpperCase())).limit(1).for('update');
+      if (!promoRow) throw new Error('Promo code not found; settlement refused.');
+      const maxRedeems = typeof promoRow.maxRedemptions === 'number' ? promoRow.maxRedemptions : 0;
+      if (maxRedeems > 0 && (promoRow.redemptionCount ?? 0) >= maxRedeems) throw new Error('Promo redemption limit reached; settlement refused.');
+      await txDb.update(s.promoCodes).set({ redemptionCount: (promoRow.redemptionCount ?? 0) + 1 }).where(eq(s.promoCodes.id, promoRow.id));
+    }
+    if (meta.cardLast4) {
+      const [p] = await txDb.select({ id: s.billingProfiles.id, preferredCurrency: s.billingProfiles.preferredCurrency }).from(s.billingProfiles).where(eq(s.billingProfiles.organizationId, tx.organizationId));
+      if (p) await txDb.update(s.billingProfiles).set({ lastCardBrand: meta.cardBrand || 'Card', lastCardLast4: meta.cardLast4.slice(-4), lastCardBank: meta.cardBank || (tx.mode === 'sandbox' ? 'Paystack Sandbox' : 'Card Issuer'), ...(p.preferredCurrency ? {} : { preferredCurrency: tx.currency }), updatedAt: paidAt }).where(eq(s.billingProfiles.organizationId, tx.organizationId));
+    }
     const ym = `${paidAt.getUTCFullYear()}${String(paidAt.getUTCMonth() + 1).padStart(2, '0')}`;
     const invoiceNumber = `INV-TSR-${ym}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
-    const [invoice] = await txDb.insert(s.invoices).values({ id: `inv_${crypto.randomBytes(6).toString('hex')}`, organizationId: tx.organizationId, invoiceNumber, amountUsd: tx.amountUsd, currency: tx.currency, amountMinor: tx.amountMinor, planName: plan.name, billingCycle: tx.billingCycle, paystackReference: tx.reference, status: 'paid', periodLabel: `${paidAt.toLocaleString('en-US', { month: 'short', year: 'numeric', timeZone: 'UTC' })} · ${tx.billingCycle === 'annual' ? 'Annual' : 'Monthly'}${tx.isDemo ? ' (Sandbox)' : ''}`, issuedAt: paidAt, isDemo: tx.isDemo }).returning();
-    if (tx.promoCode && !tx.isDemo) await txDb.update(s.promoCodes).set({ redemptionCount: sql`${s.promoCodes.redemptionCount} + 1` }).where(and(eq(s.promoCodes.code, tx.promoCode.toUpperCase()), sql`${s.promoCodes.maxRedemptions} <= 0 OR ${s.promoCodes.redemptionCount} < ${s.promoCodes.maxRedemptions}`));
+    const [invoice] = await txDb.insert(s.invoices).values({ id: `inv_${crypto.randomBytes(6).toString('hex')}`, organizationId: tx.organizationId, invoiceNumber, amountUsd: typeof meta.chargedAmountUsd === 'number' ? meta.chargedAmountUsd : tx.amountUsd, currency: tx.currency, amountMinor: tx.amountMinor, planName: plan.name, billingCycle: tx.billingCycle, paystackReference: tx.reference, status: 'paid', periodLabel: `${paidAt.toLocaleString('en-US', { month: 'short', year: 'numeric', timeZone: 'UTC' })} · ${tx.billingCycle === 'annual' ? 'Annual' : 'Monthly'}${tx.isDemo ? ' (Sandbox)' : ''}`, issuedAt: paidAt, isDemo: tx.isDemo }).returning();
     return { transaction: updatedTx, invoice: invoice ?? null, alreadyProcessed: false, planName: plan.name, invoiceNumber, totalSeats };
   });
   if (settled.alreadyProcessed) return { transaction: settled.transaction, invoice: settled.invoice, alreadyProcessed: true };
   const tx = settled.transaction;
   await appendAuditEvent({ organizationId: tx.organizationId, actorUserId: meta.actorUserId ?? tx.userId, actorLabel: meta.actorLabel || 'Paystack Billing', action: 'billing.payment_settled', resourceType: 'paystack_transaction', resourceId: tx.reference, summary: `Settled ${settled.planName} (${tx.billingCycle}, ${settled.totalSeats} seats) via ${meta.channel || tx.channel} [${tx.mode}] — ${tx.currency} ${(tx.amountMinor / 100).toFixed(2)}.`, correlationId: meta.correlationId, isDemo: tx.isDemo });
+  // Maintain seatsUsed immediately after settlement.
+  await syncSeatsUsed(tx.organizationId).catch((e) => console.error('Seats sync after checkout failed:', e instanceof Error ? e.message : e));
   // Re-align seat allowances and usage meters with the purchased plan immediately.
-  await syncUsageLimits(tx.organizationId, (tx.planKey as PlanKey) ?? 'professional').catch((e) => console.error('Usage sync after checkout failed:', e instanceof Error ? e.message : e));
+  await syncUsageLimits(tx.organizationId, (tx.planKey as PlanKey) ?? 'professional', currentPeriodLabel(), Array.isArray(tx.addons) ? (tx.addons as string[]) : []).catch((e) => console.error('Usage sync after checkout failed:', e instanceof Error ? e.message : e));
+  if (!tx.isDemo && Array.isArray(tx.addons) && (tx.addons as string[]).includes('concierge_onboarding')) {
+    await deliverConciergeOnboarding(tx.organizationId, tx.userId).catch((e) => console.error('Concierge onboarding delivery failed:', e instanceof Error ? e.message : e));
+  }
   if (tx.userId) {
     await db.insert(s.notifications).values({ id: `not_${crypto.randomBytes(6).toString('hex')}`, organizationId: tx.organizationId, userId: tx.userId, kind: 'system', title: `Subscription updated to ${settled.planName}`, body: `Receipt ${settled.invoiceNumber} recorded for reference ${tx.reference}.`, actionUrl: '/org/billing', read: false, isDemo: tx.isDemo }).catch((e) => console.error('Subscription notification insert failed:', e instanceof Error ? e.message : e));
+  void emitWebhookEvent(tx.organizationId, 'notification.created', { kind: 'system', title: `Subscription updated to ${settled.planName}`, body: `Receipt ${settled.invoiceNumber} recorded for reference ${tx.reference}.` }).catch(() => undefined);
   }
   if (!tx.isDemo) {
     // Resolve the receipt recipient: billing profile first, then payer, then org admin.

@@ -14,7 +14,7 @@ export function ContactPage({ mode }: { mode: 'contact' | 'demo' }) {
   const [message, setMessage] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [confirmation, setConfirmation] = useState<{ id: string; message: string } | null>(null);
+  const [confirmation, setConfirmation] = useState<{ id: string; message: string; confirmationQueued?: boolean } | null>(null);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -38,7 +38,7 @@ export function ContactPage({ mode }: { mode: 'contact' | 'demo' }) {
       if (!res.ok || !data.id) {
         throw new Error(data.error || 'Unable to submit your request.');
       }
-      setConfirmation({ id: data.id, message: data.message || 'Your request has been recorded.' });
+      setConfirmation({ id: data.id, message: data.message || 'Your request has been recorded.', confirmationQueued: Boolean((data as { confirmationQueued?: boolean }).confirmationQueued) });
       setFullName('');
       setEmail('');
       setOrganizationName('');
@@ -95,12 +95,18 @@ export function ContactPage({ mode }: { mode: 'contact' | 'demo' }) {
                 <p className="text-sm leading-relaxed text-[#4E3D41]">{confirmation.message}</p>
                 <div className="rounded-[6px] border border-[#E5D9CD] bg-[#F7F1EA] p-4 text-xs leading-relaxed text-[#4E3D41]">
                   <p>
-                    A branded confirmation email is on its way to your inbox. If it does not arrive within a
-                    few minutes, check spam or write directly to{' '}
-                    <a href={`mailto:${FOUNDER_EMAIL}`} className="font-medium text-[#4B303B] underline">
-                      {FOUNDER_EMAIL}
-                    </a>
-                    .
+                    {confirmation.confirmationQueued ? (
+                      <>
+                        A branded confirmation email is on its way to your inbox. If it does not arrive within a few
+                        minutes, check spam or write directly to{' '}
+                        <a href={`mailto:${FOUNDER_EMAIL}`} className="font-medium text-[#4B303B] underline">
+                          {FOUNDER_EMAIL}
+                        </a>
+                        .
+                      </>
+                    ) : (
+                      <>Your request is delivered directly to the founder's inbox; replies usually arrive within two business days.</>
+                    )}
                   </p>
                   <p className="mt-2 font-mono text-[11px] text-[#614E53]">Reference: {confirmation.id}</p>
                 </div>

@@ -1,4 +1,7 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { recordSecurityEvent } from './audit.ts';
 
 // Webhook signing secrets are needed in plaintext to HMAC outgoing pings, but
 // they must not sit raw in the database/backups. AES-256-GCM envelope when a
@@ -13,6 +16,34 @@ import crypto from 'node:crypto';
 
 const KEY_ENV = 'WEBHOOK_SECRET_ENCRYPTION_KEY';
 const PREVIOUS_KEY_ENV = 'WEBHOOK_SECRET_ENCRYPTION_KEY_PREVIOUS';
+const GENERATED_KEY_FILE = '.local/webhook-encryption.key';
+
+/**
+ * Boot-time key bootstrap: when WEBHOOK_SECRET_ENCRYPTION_KEY is unset outside
+ * production, generate a stable per-install key persisted to a local file so
+ * webhook signing secrets encrypt at rest by default instead of sitting raw.
+ * Production deployments keep requiring the env var (validateProductionConfig).
+ */
+export function ensureWebhookEncryptionKey(): void {
+  if ((process.env[KEY_ENV] || '').trim()) return;
+  if (process.env['NODE_ENV'] === 'production') return;
+  try {
+    const file = path.join(process.cwd(), GENERATED_KEY_FILE);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    let key = '';
+    if (fs.existsSync(file)) key = fs.readFileSync(file, 'utf8').trim();
+    if (!key) {
+      key = crypto.randomBytes(32).toString('hex');
+      fs.writeFileSync(file, key, { mode: 0o600 });
+    }
+    process.env[KEY_ENV] = key;
+    console.warn(
+      `WEBHOOK_SECRET_ENCRYPTION_KEY is not set; generated a local key at ${GENERATED_KEY_FILE} so webhook signing secrets encrypt at rest. Set the env var for deployments and keep WEBHOOK_SECRET_ENCRYPTION_KEY_PREVIOUS during rotation.`,
+    );
+  } catch {
+    // Key bootstrap must never fail boot; raw-at-rest warning still fires below.
+  }
+}
 
 function deriveKeyFrom(raw: string): Buffer {
   return crypto.createHash('sha256').update(raw).digest();
@@ -50,10 +81,13 @@ function decryptWithKey(blob: Buffer, key: Buffer): string {
   return Buffer.concat([decipher.update(enc), decipher.final()]).toString('utf8');
 }
 
-export function decryptWebhookSecret(stored: string): string {
+export function decryptWebhookSecret(stored: string): string | null {
   if (!stored.startsWith('enc:v1:')) return stored; // legacy raw row
   const key = deriveKey();
-  if (!key) return stored;
+  if (!key) {
+    flagUndecryptable('WEBHOOK_SECRET_ENCRYPTION_KEY is not configured');
+    return null;
+  }
   const blob = Buffer.from(stored.slice('enc:v1:'.length), 'base64');
   try {
     return decryptWithKey(blob, key);
@@ -63,20 +97,38 @@ export function decryptWebhookSecret(stored: string): string {
       try {
         return decryptWithKey(blob, previous);
       } catch {
-        /* fall through to legacy behaviour */
+        /* undecryptable even with the previous key */
       }
     }
-    return stored;
+    flagUndecryptable('envelope undecryptable with current and previous keys');
+    return null; // never hand the ciphertext back as the secret
   }
+}
+
+function flagUndecryptable(reason: string): void {
+  void recordSecurityEvent({
+    organizationId: null,
+    severity: 'high',
+    eventType: 'secret.undecryptable',
+    summary: `Webhook signing secret envelope undecryptable (${reason}); refusing to return ciphertext as the secret.`,
+  }).catch(() => undefined);
 }
 
 export function webhookEncryptionConfigured(): boolean {
   return Boolean((process.env[KEY_ENV] || '').trim());
 }
 
-/** True when an envelope would be decrypted with the previous key rather than the current one. */
+/**
+ * True when a stored webhook secret must be re-encrypted: an envelope still
+ * decryptable only with the previous key, or a legacy raw row while encryption
+ * is configured.
+ */
 export function webhookSecretNeedsReencrypt(stored: string): boolean {
-  if (!stored.startsWith('enc:v1:')) return false;
+  if (!stored.startsWith('enc:v1:')) {
+    // Legacy raw row: with encryption configured it must be re-encrypted into an
+    // envelope; without a key raw storage is the configured mode and nothing to do.
+    return Boolean((process.env[KEY_ENV] || '').trim());
+  }
   const key = deriveKey();
   const previous = derivePreviousKey();
   if (!key || !previous) return false;

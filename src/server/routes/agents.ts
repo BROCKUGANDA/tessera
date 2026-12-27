@@ -815,7 +815,8 @@ export function createAgentsRouter(): Router {
   router.get('/privacy/export', async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
-      const [profile, intents, offers, consents, blocks, memories, notes, tasks, meetings, savedViews, relationships] = await Promise.all([
+      const actorEmail = String(actor.email || '').toLowerCase();
+      const [profile, intents, offers, consents, blocks, memories, notes, tasks, meetings, savedViews, relationships, introParticipants, supportCases, notificationPrefs, consentRevocations, agentTasks] = await Promise.all([
         db.select().from(s.userProfiles).where(eq(s.userProfiles.userId, actor.userId)),
         db.select().from(s.intents).where(eq(s.intents.userId, actor.userId)),
         db.select().from(s.offers).where(eq(s.offers.userId, actor.userId)),
@@ -827,6 +828,14 @@ export function createAgentsRouter(): Router {
         db.select().from(s.meetings).where(eq(s.meetings.ownerUserId, actor.userId)),
         db.select().from(s.savedViews).where(eq(s.savedViews.userId, actor.userId)),
         db.select().from(s.relationships).where(eq(s.relationships.ownerUserId, actor.userId)),
+        db
+          .select()
+          .from(s.introductionParticipants)
+          .where(actorEmail ? or(eq(s.introductionParticipants.userId, actor.userId), eq(sql`lower(${s.introductionParticipants.email})`, actorEmail)) : eq(s.introductionParticipants.userId, actor.userId)),
+        db.select().from(s.supportCases).where(eq(s.supportCases.createdByUserId, actor.userId)),
+        db.select().from(s.notificationPreferences).where(eq(s.notificationPreferences.userId, actor.userId)),
+        db.select().from(s.consentRevocations).where(eq(s.consentRevocations.revokedByUserId, actor.userId)),
+        db.select().from(s.agentTasks).where(eq(s.agentTasks.userId, actor.userId)),
       ]);
       await appendAuditEvent({
         organizationId: actor.organizationId,
@@ -855,6 +864,11 @@ export function createAgentsRouter(): Router {
         followUpTasks: tasks,
         meetings,
         savedViews,
+        introductionParticipants: introParticipants,
+        supportCases,
+        notificationPreferences: notificationPrefs,
+        consentRevocations,
+        agentTasks,
       });
     } catch {
       res.status(500).json({ error: 'Unable to export data.' });

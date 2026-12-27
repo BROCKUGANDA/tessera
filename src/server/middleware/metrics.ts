@@ -17,6 +17,11 @@ const counters = new Map<string, RequestCounter>();
 const METRICS_PATH = '/api/v1/platform/metrics';
 const UNMATCHED_ROUTE = 'unmatched';
 
+// HTTP 5xx bookkeeping for SLO samples: cumulative count since process start plus a
+// delta taken per sample interval (baseline resets on each take).
+let http5xxTotal = 0;
+let http5xxBaseline = 0;
+
 function keyOf(route: string, method: string): string {
   return `${route}|${method.toUpperCase()}`;
 }
@@ -47,6 +52,8 @@ export function requestMetrics() {
       } else {
         counters.set(k, { route, method: method.toUpperCase(), count: 1 });
       }
+      const status = typeof res.statusCode === 'number' ? res.statusCode : 0;
+      if (status >= 500) http5xxTotal += 1;
     };
     res.once('finish', record);
     res.once('close', record);
@@ -59,4 +66,16 @@ export function requestCounters(): RequestCounter[] {
   return Array.from(counters.values()).sort((a, b) =>
     a.route === b.route ? a.method.localeCompare(b.method) : a.route.localeCompare(b.route),
   );
+}
+
+/** HTTP 5xx responses counted since process start (cumulative). */
+export function http5xxTotalCount(): number {
+  return http5xxTotal;
+}
+
+/** HTTP 5xx responses since the previous sample tick; resets the baseline each call. */
+export function http5xxSinceLastSample(): number {
+  const delta = http5xxTotal - http5xxBaseline;
+  http5xxBaseline = http5xxTotal;
+  return delta;
 }

@@ -58,6 +58,7 @@ export const users = pgTable(
       onDelete: 'set null',
     }),
     isDemo: boolean('is_demo').notNull().default(false),
+    passwordResetTokenVersion: integer('password_reset_token_version').notNull().default(0),
     createdAt: timestamp('created_at').notNull().defaultNow(),
     updatedAt: timestamp('updated_at').notNull().defaultNow(),
   },

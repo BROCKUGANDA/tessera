@@ -21,8 +21,36 @@ export function cleanHeader(value: unknown): string {
 function resendApiKey(): string {
   return (process.env['RESEND_API_KEY'] || '').trim();
 }
+// Resend domains verified on this account: sends from any other domain are
+// rejected 403 before delivery, so an unverified RESEND_FROM falls back to the
+// verified branded sender instead of silently failing every transactional email.
+const VERIFIED_SEND_DOMAINS: string[] = (() => {
+  const fromEnv = (process.env['RESEND_VERIFIED_DOMAINS'] || '')
+    .split(',')
+    .map((d) => d.trim().toLowerCase())
+    .filter(Boolean);
+  return fromEnv.length > 0 ? fromEnv : ['aiazimara.com'];
+})();
+const FALLBACK_SENDER = 'Tessera by AI Azimara <contact@aiazimara.com>';
+
+function senderDomain(raw: string): string | null {
+  const angle = /<([^<>]+)>/.exec(raw);
+  const bare = angle ? null : /\S+@\S+/.exec(raw);
+  const local = angle ? angle[1] : bare ? bare[0] : null;
+  if (!local) return null;
+  const at = local.lastIndexOf('@');
+  if (at < 0) return null;
+  return local.slice(at + 1).replace(/[<>]/g, '').trim().toLowerCase();
+}
+
 function resendFrom(): string {
-  return process.env['RESEND_FROM'] || 'Tessera by AI Azimara <contact@aiazimara.com>';
+  const raw = (process.env['RESEND_FROM'] || '').trim() || FALLBACK_SENDER;
+  const domain = senderDomain(raw);
+  if (domain && VERIFIED_SEND_DOMAINS.includes(domain)) return raw;
+  console.warn(
+    `RESEND_FROM domain ${domain ? `"${domain}"` : 'missing'} is not verified on Resend; falling back to ${FALLBACK_SENDER} so transactional mail can deliver.`,
+  );
+  return FALLBACK_SENDER;
 }
 function resendReplyTo(): string {
   return process.env['RESEND_REPLY_TO'] || FOUNDER_EMAIL;
@@ -43,12 +71,23 @@ export function isEmailConfigured(): boolean {
 /**
  * Fire-and-forget email dispatch: callers never await delivery and a provider
  * failure can never fail the underlying API request. Only a label + message is
- * logged (never recipient addresses, subjects or message bodies).
+ * logged (never recipient addresses, subjects or message bodies); a failed flow
+ * is dead-lettered to the founder/ops inbox without any recipient or content.
  */
+let activeEmailLabel: string | null = null;
+
 export function fireAndForget(label: string, task: () => Promise<unknown>): void {
+  const previous = activeEmailLabel;
+  activeEmailLabel = label;
   void Promise.resolve()
     .then(task)
-    .catch((err) => console.error(`Email flow failed [${label}]:`, err instanceof Error ? err.message : err));
+    .catch((err) => {
+      console.error(`Email flow failed [${label}]:`, err instanceof Error ? err.message : err);
+      void reportDeadLetter(label, err instanceof Error ? err.message : String(err));
+    })
+    .finally(() => {
+      activeEmailLabel = previous;
+    });
 }
 
 export interface EmailShellOptions {
@@ -181,35 +220,85 @@ function greeting(name: string): string {
   return paragraph(`Hello ${escHtml(name)},`);
 }
 
-async function send(to: string, subject: string, html: string, text?: string): Promise<boolean> {
+const SEND_MAX_ATTEMPTS = 3;
+const SEND_BACKOFF_MS = [400, 1600];
+const DEAD_LETTER_COOLDOWN_MS = 60_000;
+
+/** Resend 5xx / rate-limit / network failures are retried; other statuses fail fast. */
+function resendFailureIsTransient(status: number): boolean {
+  return status === 429 || status >= 500;
+}
+
+let deadLetterAt: Record<string, number> = {};
+let deadLetterInFlight = false;
+
+/**
+ * Dead-letter a failed email flow to the founder/ops inbox. Label + event only:
+ * never recipient addresses, subjects or bodies. Throttled per label so a stuck
+ * flow cannot spam the ops inbox, and guarded so a failing ops notice cannot
+ * re-enter the dead-letter path.
+ */
+async function reportDeadLetter(label: string, detail: string): Promise<void> {
+  if (deadLetterInFlight) return;
+  const now = Date.now();
+  if (deadLetterAt[label] && now - deadLetterAt[label] < DEAD_LETTER_COOLDOWN_MS) return;
+  deadLetterAt[label] = now;
+  deadLetterInFlight = true;
+  const previousLabel = activeEmailLabel;
+  activeEmailLabel = 'email-dead-letter';
+  try {
+    await sendOpsNotificationEmail(
+      supportOpsEmail(),
+      `Email delivery failed: ${label}`,
+      `dl_${now.toString(36)}`,
+      [['Event', 'email.delivery_failed'], ['Label', label]],
+      `A Tessera email flow failed and was dead-lettered (${detail || 'unknown error'}). No recipient, subject or body is included.`,
+    );
+  } catch {
+    // The dead-letter notice itself must never loop or throw into the caller.
+  } finally {
+    activeEmailLabel = previousLabel;
+    deadLetterInFlight = false;
+  }
+}
+
+async function send(to: string, subject: string, html: string, text?: string, label: string = activeEmailLabel ?? 'email'): Promise<boolean> {
   const key = resendApiKey();
   if (!key) return false;
   const recipient = cleanHeader(to);
   if (!recipient) return false;
-  try {
-    const res = await fetch('https://api.resend.com/emails', {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        from: resendFrom(),
-        to: [recipient],
-        reply_to: resendReplyTo(),
-        subject: cleanHeader(subject),
-        html,
-        ...(text ? { text } : {}),
-      }),
-      signal: AbortSignal.timeout(10000),
-    });
-    if (!res.ok) {
-      // Log status only (never recipient/content) so delivery failures are visible.
-      console.error(`Email send failed (Resend HTTP ${res.status}).`);
-      return false;
+  let lastStatus = 0;
+  let lastError = '';
+  for (let attempt = 0; attempt < SEND_MAX_ATTEMPTS; attempt += 1) {
+    if (attempt > 0) {
+      await new Promise((resolve) => setTimeout(resolve, SEND_BACKOFF_MS[attempt - 1] ?? SEND_BACKOFF_MS[SEND_BACKOFF_MS.length - 1]));
     }
-    return true;
-  } catch (err) {
-    console.error('Email send failed:', err instanceof Error ? err.message : err);
-    return false;
+    try {
+      const res = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          from: resendFrom(),
+          to: [recipient],
+          reply_to: resendReplyTo(),
+          subject: cleanHeader(subject),
+          html,
+          ...(text ? { text } : {}),
+        }),
+        signal: AbortSignal.timeout(10000),
+      });
+      if (res.ok) return true;
+      lastStatus = res.status;
+      // Log status + label only (never recipient/content) so delivery failures are visible.
+      console.error(`Email send failed (Resend HTTP ${res.status}) [${label}].`);
+      if (!resendFailureIsTransient(res.status)) break;
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : String(err);
+      console.error(`Email send attempt ${attempt + 1} failed [${label}]:`, lastError);
+    }
   }
+  void reportDeadLetter(label, lastStatus ? `Resend HTTP ${lastStatus}` : lastError || 'network error');
+  return false;
 }
 
 function plainText(title: string, lines: string[]): string {
@@ -257,6 +346,19 @@ export async function sendPasswordResetEmail(to: string, link: string): Promise<
       `${paragraph('We received a request to reset your Tessera password. This secure link expires in 1 hour.')}${paragraph('<span style="color:#8E623B;">If you did not request this, ignore this email — your password stays unchanged.</span>')}`,
       'Account Security',
       { label: 'Reset password', url: link },
+    ),
+  );
+}
+
+export async function sendPasswordChangedEmail(to: string, name: string): Promise<boolean> {
+  return send(
+    to,
+    'Your password was changed — Tessera',
+    shell(
+      'Password changed',
+      `${greeting(name)}${paragraph('Your Tessera password was just changed. If this was you, no action is needed. If you did not make this change, contact the founder immediately and reset your account security.')}`,
+      'Account Security',
+      { label: 'Sign in to Tessera', url: `${appUrl()}/auth` },
     ),
   );
 }
@@ -326,15 +428,15 @@ export async function sendContactConfirmationEmail(to: string, name: string, req
     `We received your ${label} — Tessera`,
     shell(
       'Inquiry received',
-      `${greeting(name)}${paragraph(`Thank you for reaching out to the AI Azimara team. We have received your ${escHtml(label)} and the founder has been notified. We will respond from <strong>${FOUNDER_EMAIL}</strong>.`)}${detailTable([
+      `${greeting(name)}${paragraph(`Thank you for reaching out to the AI Azimara team. We have received your ${escHtml(label)} and the founder has been notified. We will respond from <strong>${supportOpsEmail()}</strong>.`)}${detailTable([
         ['Reference', referenceId],
-        ['Response inbox', FOUNDER_EMAIL],
+        ['Response inbox', supportOpsEmail()],
         ['Next step', 'A member of the team will reply personally, usually within two business days.'],
       ])}`,
       'Inquiry Received',
       { label: 'Explore Tessera', url: `${appUrl()}/product` },
     ),
-    plainText(`We received your ${label}`, [`Hello ${name},`, `Reference: ${referenceId || 'n/a'}`, `Reply inbox: ${FOUNDER_EMAIL}`]),
+    plainText(`We received your ${label}`, [`Hello ${name},`, `Reference: ${referenceId || 'n/a'}`, `Reply inbox: ${supportOpsEmail()}`]),
   );
 }
 

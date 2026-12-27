@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import type { Request, Response, NextFunction } from 'express';
 import { eq, and } from 'drizzle-orm';
-import { db } from '../../db/index.ts';
+import { db, withSystemDb } from '../../db/index.ts';
 import { scopeRequestTenant, bypassScope } from '../../db/index.ts';
 import * as s from '../../db/schema.ts';
 import {
@@ -85,8 +85,11 @@ export function verifySandboxToken(token: string): { persona: RoleKey } | null {
     if (!parsed.sbx || parsed.sub !== DEMO_USER_ID || parsed.org !== DEMO_ORG_ID) return null;
     if (!parsed.exp || parsed.exp <= Date.now()) return null;
     const allowedPersonas: RoleKey[] = ['member', 'relationship_manager', 'org_admin', 'platform_admin'];
-    const persona = parsed.persona && allowedPersonas.includes(parsed.persona) ? parsed.persona : 'org_admin';
-    return { persona };
+    // A persona outside the sandbox allow-list must never silently map to
+    // org_admin: that would hand an external_participant-style request admin
+    // privileges. Fail the token closed instead.
+    if (!parsed.persona || !allowedPersonas.includes(parsed.persona)) return null;
+    return { persona: parsed.persona };
   } catch {
     return null;
   }
@@ -117,6 +120,18 @@ export async function requireAuth(
       }
       if (req.method !== 'GET' && req.method !== 'HEAD') {
         res.status(403).json({ error: 'Workspace API keys are restricted to read-only GET requests.' });
+        return;
+      }
+      // Enforce the key's stored scopes on every API-key request: default-deny.
+      // The required scope is read:<resource> for the request's first path segment
+      // under /api/v1; a key without that scope (or with unrelated scopes such as
+      // admin/write:all) is refused before any tenant data is touched.
+      const granted = Array.isArray(keyRow.scopes) ? (keyRow.scopes as string[]) : [];
+      const segments = (req.originalUrl || req.path || '').split('?')[0].split('/').filter(Boolean);
+      const resource = segments.length > 2 ? segments[2] : '';
+      const requiredScope = resource ? `read:${resource}` : '';
+      if (!requiredScope || !granted.includes(requiredScope)) {
+        res.status(403).json({ error: 'API key scope not granted for this resource.' });
         return;
       }
       await scopeRequestTenant(keyRow.organizationId);
@@ -185,7 +200,9 @@ export async function requireAuth(
       return;
     }
     try {
-      await seedDemoWorkspace(false);
+      // Demo bootstrap seeds both demo tenants (cross-tenant synthetic rows), so it
+      // runs on a dedicated system client instead of the request's tenant-scoped client.
+      await withSystemDb(() => seedDemoWorkspace(false));
       req.actor = {
         userId: DEMO_USER_ID,
         uid: 'demo_elena_vance',
@@ -193,7 +210,9 @@ export async function requireAuth(
         displayName: 'Elena Vance',
         organizationId: DEMO_ORG_ID,
         role: verified.persona,
-        platformRole: verified.persona === 'platform_admin' ? 'platform_admin' : 'user',
+        // Sandbox personas never carry the real platform_admin PG role: persona
+        // sessions run tenant-scoped with RLS enforced (see tenantScope/applyTenant).
+        platformRole: 'user',
         isSandbox: true,
         sandboxPersona: verified.persona,
         accountStatus: 'active',
@@ -283,7 +302,28 @@ export function requireRole(...allowed: RoleKey[]) {
       res.status(401).json({ error: 'Authentication required.' });
       return;
     }
-    if (allowed.includes(actor.role) || (allowed.includes('platform_admin') && actor.platformRole === 'platform_admin')) {
+    // A sandbox persona must never satisfy a platform_admin requirement outside
+    // the sandbox preview platform routes (/api/v1/platform/*), which are
+    // aggregates pinned to the persona's own demo tenant. Persona roles stay
+    // demo-only everywhere else.
+    if (
+      actor.isSandbox &&
+      allowed.includes('platform_admin') &&
+      actor.role === 'platform_admin' &&
+      !((req.originalUrl || req.path || '').split('?')[0].includes('/platform/'))
+    ) {
+      res.status(403).json({
+        error: `Access denied. Required role: ${allowed.join(' or ')}.`,
+      });
+      return;
+    }
+    const platformAdminOk =
+      allowed.includes('platform_admin') && actor.platformRole === 'platform_admin' && !actor.isSandbox;
+    if (allowed.includes(actor.role)) {
+      next();
+      return;
+    }
+    if (platformAdminOk) {
       next();
       return;
     }

@@ -38,7 +38,8 @@ test('usage limits fall back to Professional for unknown plans and format cleanl
 });
 
 test('usage gates treat a zero allowance as not included and finite caps as inclusive limits', () => {
-  assert.equal(usageOverLimit(0, 0), true);
+  assert.equal(usageOverLimit(0, 0), false);
+  assert.equal(usageOverLimit(1, 0), true);
   assert.equal(usageOverLimit(49, 50), false);
   assert.equal(usageOverLimit(50, 50), true);
   assert.equal(usageOverLimit(50000, Infinity), false);

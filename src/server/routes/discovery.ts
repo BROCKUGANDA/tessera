@@ -100,6 +100,12 @@ export function createDiscoveryRouter(): Router {
           };
         });
 
+      if (items.length > 0) {
+        if (!(await usageGate(res, actor.organizationId, 'discovery_runs'))) return;
+        await incrementUsage(actor.organizationId, 'discovery_runs', 1).catch((e) =>
+          console.error('Discovery usage increment failed:', e instanceof Error ? e.message : e),
+        );
+      }
       res.json({ mode, results: items, recentRuns: runs });
     } catch (err) {
       console.error('GET /discover failed:', err instanceof Error ? err.message : err);

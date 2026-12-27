@@ -1,13 +1,17 @@
 import crypto from 'node:crypto';
 import { Router } from 'express';
-import { and, desc, eq, inArray } from 'drizzle-orm';
+import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
+import { firstFieldMessage } from '../zodFriendly.ts';
+import { localDevOrigin } from '../devOrigin.ts';
 import { db } from '../../db/index.ts';
 import * as s from '../../db/schema.ts';
 import type { AuthedRequest } from '../middleware/auth.ts';
 import { validateIntentDraft } from '../../domain/intentValidator.ts';
 import { clampAutonomyLevel } from '../../domain/policyEngine.ts';
 import { appendAuditEvent } from '../services/audit.ts';
+import { fireAndForget, sendVerificationEmail } from '../services/email.ts';
+import { mintEmailVerificationToken } from '../services/localAuth.ts';
 import { incrementUsage, requireIntentRoom, usageGate } from '../services/entitlements.ts';
 import {
   extractIntentWithAi,
@@ -65,6 +69,30 @@ const createOpportunitySchema = z.object({
 
 export function createCoreRouter(): Router {
   const router = Router();
+
+  // POST /api/v1/me/verify-email/resend — authenticated resend of the sign-up verification link
+  router.post('/me/verify-email/resend', async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      const [userRow] = await db.select().from(s.users).where(eq(s.users.id, actor.userId));
+      if (!userRow || userRow.emailVerified) {
+        res.json({ ok: true, alreadyVerified: Boolean(userRow?.emailVerified) });
+        return;
+      }
+      const token = mintEmailVerificationToken(userRow.id, userRow.email);
+      if (!token) {
+        res.status(503).json({ configured: false, error: 'Email verification signing is unavailable.' });
+        return;
+      }
+      const base = localDevOrigin(req) ?? (process.env['APP_URL'] || 'https://tessera.aiazimara.com').replace(/\/$/, '');
+      const link = `${base}/auth/verify?token=${encodeURIComponent(token)}`;
+      fireAndForget('verify-email', () => sendVerificationEmail(userRow.email, link));
+      res.json({ ok: true });
+    } catch (err) {
+      console.error('Verify-email resend failed:', err instanceof Error ? err.message : err);
+      res.status(500).json({ error: 'Unable to send the verification email right now.' });
+    }
+  });
 
   // GET /api/v1/me
   router.get('/me', async (req: AuthedRequest, res) => {
@@ -132,7 +160,7 @@ export function createCoreRouter(): Router {
       });
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) {
-        res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid profile data.' });
+        res.status(400).json({ error: firstFieldMessage(parsed.error, 'Invalid profile data.') });
         return;
       }
 
@@ -369,11 +397,17 @@ export function createCoreRouter(): Router {
   router.get('/intents', async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
+      const rawLimit = req.query['limit'] === undefined || req.query['limit'] === '' ? 500 : Number(req.query['limit']);
+      const rawOffset = req.query['offset'] === undefined || req.query['offset'] === '' ? 0 : Number(req.query['offset']);
+      const limit = Number.isFinite(rawLimit) ? Math.min(1000, Math.max(1, Math.floor(rawLimit))) : 500;
+      const offset = Number.isFinite(rawOffset) ? Math.max(0, Math.floor(rawOffset)) : 0;
       const rows = await db
         .select()
         .from(s.intents)
         .where(eq(s.intents.organizationId, actor.organizationId))
-        .orderBy(desc(s.intents.createdAt));
+        .orderBy(desc(s.intents.createdAt))
+        .limit(limit)
+        .offset(offset);
       const intentIds = rows.map((r) => r.id);
       const allEx =
         intentIds.length > 0
@@ -385,7 +419,17 @@ export function createCoreRouter(): Router {
         list.push(e);
         exByIntent.set(e.intentId, list);
       }
-      res.json({ intents: rows.map((r) => ({ ...r, exclusions: exByIntent.get(r.id) ?? [] })) });
+      const [{ total }] = await db
+        .select({ total: sql<number>`count(*)` })
+        .from(s.intents)
+        .where(eq(s.intents.organizationId, actor.organizationId));
+      res.json({
+        intents: rows.map((r) => ({ ...r, exclusions: exByIntent.get(r.id) ?? [] })),
+        limit,
+        offset,
+        total: Number(total ?? 0),
+        truncated: offset + rows.length < Number(total ?? 0),
+      });
     } catch {
       res.status(500).json({ error: 'Unable to load intentions.' });
     }
@@ -442,7 +486,7 @@ export function createCoreRouter(): Router {
       const actor = req.actor!;
       const parsed = createIntentSchema.safeParse(req.body);
       if (!parsed.success) {
-        res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid intent payload.' });
+        res.status(400).json({ error: firstFieldMessage(parsed.error, 'Invalid intent payload.') });
         return;
       }
       const d = parsed.data;
@@ -628,7 +672,7 @@ export function createCoreRouter(): Router {
       const actor = req.actor!;
       const parsed = createOfferSchema.safeParse(req.body);
       if (!parsed.success) {
-        res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid offer.' });
+        res.status(400).json({ error: firstFieldMessage(parsed.error, 'Invalid offer.') });
         return;
       }
       const [created] = await db
@@ -679,7 +723,7 @@ export function createCoreRouter(): Router {
       const actor = req.actor!;
       const parsed = createOpportunitySchema.safeParse(req.body);
       if (!parsed.success) {
-        res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid opportunity.' });
+        res.status(400).json({ error: firstFieldMessage(parsed.error, 'Invalid opportunity.') });
         return;
       }
       const { followUpDate, ...rest } = parsed.data;

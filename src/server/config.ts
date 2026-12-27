@@ -60,12 +60,22 @@ function isWithinRpId(hostname: string, rpId: string): boolean {
   return host === domain || host.endsWith(`.${domain}`);
 }
 
+/** True when both founder env vars are set to different addresses: ops/founder routing would silently prefer FOUNDER_EMAIL and ignore SUPPORT_OPS_EMAIL. */
+export function founderOpsRoutingAmbiguous(env: Environment): boolean {
+  const founder = (env['FOUNDER_EMAIL'] || '').trim().toLowerCase();
+  const ops = (env['SUPPORT_OPS_EMAIL'] || '').trim().toLowerCase();
+  return founder.length > 0 && ops.length > 0 && founder !== ops;
+}
+
 export function validateProductionConfig(env: Environment): string[] {
   if (env['NODE_ENV'] !== 'production') return [];
 
   const problems: string[] = [];
   const missing = REQUIRED_PRODUCTION_SETTINGS.filter((key) => !(env[key] || '').trim());
   if (missing.length > 0) problems.push(`Missing required production configuration: ${missing.join(', ')}`);
+  if (founderOpsRoutingAmbiguous(env)) {
+    problems.push('FOUNDER_EMAIL and SUPPORT_OPS_EMAIL are both set to different addresses: founder/ops routing is ambiguous (SUPPORT_OPS_EMAIL is ignored while FOUNDER_EMAIL is set).');
+  }
 
   if ((env['SESSION_SECRET'] || '').trim().length < 32) {
     problems.push('SESSION_SECRET must be at least 32 characters in production.');

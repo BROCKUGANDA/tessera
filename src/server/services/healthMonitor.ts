@@ -3,6 +3,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { pool } from '../../db/index.ts';
 import { nextHealthAlertState, INITIAL_HEALTH_ALERT_STATE, type HealthAlertState } from '../../domain/healthAlert.ts';
 import { sendOpsNotificationEmail, supportOpsEmail } from './email.ts';
+import { http5xxSinceLastSample } from '../middleware/metrics.ts';
 
 let monitorStarted = false;
 const HEALTH_PROBE_TIMED_OUT = Symbol('health-probe-timeout');
@@ -48,7 +49,7 @@ export function startHealthMonitor(): void {
           `shs_${crypto.randomBytes(6).toString('hex')}`,
           ok,
           probe.latencyMs,
-          ok ? 'db_probe_ok' : 'db_probe_failed',
+          `${ok ? 'db_probe_ok' : 'db_probe_failed'} http5xx=${http5xxSinceLastSample()}`,
         ])
         .catch((err) => console.error('SLO health sample insert failed:', err instanceof Error ? err.message : err));
     }
@@ -60,17 +61,23 @@ export function startHealthMonitor(): void {
     if (transition.action === 'alert') {
       const ref = `health-${new Date().toISOString()}`;
       console.error(`Health monitor alert: ${state.consecutiveFailures} consecutive DB probe failures.`);
-      void sendOpsNotificationEmail(
-        supportOpsEmail(),
-        `Service health degraded: PostgreSQL probe failed (${state.consecutiveFailures} consecutive)`,
-        ref,
-      ).catch((err) => console.error('Health alert email failed:', err instanceof Error ? err.message : err));
+      try {
+        await sendOpsNotificationEmail(
+          supportOpsEmail(),
+          `Service health degraded: PostgreSQL probe failed (${state.consecutiveFailures} consecutive)`,
+          ref,
+        );
+      } catch (err) {
+        console.error('Health alert email failed:', err);
+      }
     } else if (transition.action === 'recovered') {
       const ref = `health-recovered-${new Date().toISOString()}`;
       console.log('Health monitor recovered: PostgreSQL probe is healthy.');
-      void sendOpsNotificationEmail(supportOpsEmail(), 'Service health recovered: PostgreSQL probe is healthy', ref).catch(
-        (err) => console.error('Health recovery email failed:', err instanceof Error ? err.message : err),
-      );
+      try {
+        await sendOpsNotificationEmail(supportOpsEmail(), 'Service health recovered: PostgreSQL probe is healthy', ref);
+      } catch (err) {
+        console.error('Health recovery email failed:', err);
+      }
     }
   };
 

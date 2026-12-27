@@ -50,10 +50,11 @@ interface Counters {
   alreadyCurrent: number;
   reencrypted: number;
   undecryptable: number;
+  rawLegacy: number;
 }
 
 function emptyCounters(): Counters {
-  return { scanned: 0, alreadyCurrent: 0, reencrypted: 0, undecryptable: 0 };
+  return { scanned: 0, alreadyCurrent: 0, reencrypted: 0, undecryptable: 0, rawLegacy: 0 };
 }
 
 async function rotateMfaColumn(table: 'users', column: 'mfa_secret' | 'mfa_pending_secret'): Promise<Counters> {
@@ -64,7 +65,12 @@ async function rotateMfaColumn(table: 'users', column: 'mfa_secret' | 'mfa_pendi
     counters.scanned += 1;
     const stored = String(row.value);
     if (!stored.startsWith('mfav1:')) {
-      counters.undecryptable += 1;
+      // Legacy raw seed at rest: encrypt-or-flag loudly instead of skipping silently.
+      counters.rawLegacy += 1;
+      if (apply) {
+        await client.query(`UPDATE public.${table} SET ${column} = $1 WHERE id = $2`, [encryptMfaSecret(stored), row.id]);
+        counters.reencrypted += 1;
+      }
       continue;
     }
     let plaintext: string;
@@ -97,13 +103,21 @@ async function rotateWebhookColumns(): Promise<{ webhookEndpoints: Counters; rem
   for (const row of epRows) {
     webhookEndpoints.scanned += 1;
     const stored = String(row.value ?? '');
-    if (!stored.startsWith('enc:v1:')) continue;
+    if (!stored.startsWith('enc:v1:')) {
+      // Legacy raw secret at rest: encrypt-or-flag loudly instead of skipping silently.
+      webhookEndpoints.rawLegacy += 1;
+      if (apply) {
+        await client.query('UPDATE public.webhook_endpoints SET signing_secret = $1 WHERE id = $2', [encryptWebhookSecret(stored), row.id]);
+        webhookEndpoints.reencrypted += 1;
+      }
+      continue;
+    }
     if (!webhookSecretNeedsReencrypt(stored)) {
       webhookEndpoints.alreadyCurrent += 1;
       continue;
     }
     const plaintext = decryptWebhookSecret(stored);
-    if (plaintext === stored) {
+    if (plaintext === null) {
       webhookEndpoints.undecryptable += 1;
       continue;
     }
@@ -117,13 +131,21 @@ async function rotateWebhookColumns(): Promise<{ webhookEndpoints: Counters; rem
   for (const row of raRows) {
     remoteAgents.scanned += 1;
     const stored = String(row.value ?? '');
-    if (!stored.startsWith('enc:v1:')) continue;
+    if (!stored.startsWith('enc:v1:')) {
+      // Legacy raw secret at rest: encrypt-or-flag loudly instead of skipping silently.
+      remoteAgents.rawLegacy += 1;
+      if (apply) {
+        await client.query('UPDATE public.remote_agents SET oauth_client_secret = $1 WHERE id = $2', [encryptWebhookSecret(stored), row.id]);
+        remoteAgents.reencrypted += 1;
+      }
+      continue;
+    }
     if (!webhookSecretNeedsReencrypt(stored)) {
       remoteAgents.alreadyCurrent += 1;
       continue;
     }
     const plaintext = decryptWebhookSecret(stored);
-    if (plaintext === stored) {
+    if (plaintext === null) {
       remoteAgents.undecryptable += 1;
       continue;
     }
@@ -154,6 +176,12 @@ async function main(): Promise<void> {
       2,
     ),
   );
+  const rawLegacy =
+    usersMfa.rawLegacy + usersMfaPending.rawLegacy + webhookEndpoints.rawLegacy + remoteAgents.rawLegacy;
+  if (rawLegacy > 0) {
+    console.error(`[reencrypt] legacy raw secret rows detected (rawLegacy=${rawLegacy}); encrypt-or-flag applied, exiting non-zero so rotation cannot silently leave secrets raw at rest.`);
+    process.exitCode = 1;
+  }
 }
 
 main()

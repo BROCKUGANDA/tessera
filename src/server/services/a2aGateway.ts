@@ -7,6 +7,7 @@ import * as s from '../../db/schema.ts';
 import {
   validateExternalUrl,
   assertSafeOutboundUrl,
+  safeOutboundFetch,
   signPayload,
   verifySignedPayload,
 } from '../../domain/securityGuards.ts';
@@ -57,7 +58,9 @@ export function createRemoteTestAgentRouter(): Router {
     const timestamp = String(req.headers['x-a2a-timestamp'] ?? '');
     const nonce = String(req.headers['x-a2a-nonce'] ?? '');
     const signature = String(req.headers['x-a2a-signature'] ?? '');
-    const rawBody = JSON.stringify(req.body ?? {});
+    // Verify over the exact raw body bytes (the router is mounted with express.raw),
+    // never a re-serialization of the parsed JSON.
+    const rawBody = Buffer.isBuffer(req.body) ? req.body.toString('utf8') : JSON.stringify(req.body ?? {});
 
     const verified = verifySignedPayload(A2A_INTERNAL_SECRET, timestamp, nonce, rawBody, signature);
     if (!verified.ok) {
@@ -83,12 +86,30 @@ export function createRemoteTestAgentRouter(): Router {
         .where(sql`${s.a2aNonces.seenAt} < now() - interval '5 minutes'`)
         .catch((e) => console.error('A2A nonce prune failed:', e instanceof Error ? e.message : e));
     } catch (err) {
+      // A concurrent duplicate nonce races the SELECT and loses the insert's unique
+      // PK: that is a replay detection, not a server error.
+      const pgCode = (err as { code?: unknown }).code;
+      if (pgCode === '23505') {
+        res.status(409).json({
+          status: 'rejected',
+          code: 'REPLAY_DETECTED',
+          error: 'Nonce has already been used. Replayed A2A request rejected.',
+        });
+        return;
+      }
       console.error('A2A nonce check failed:', err instanceof Error ? err.message : err);
       res.status(500).json({ error: 'Nonce verification failed.' });
       return;
     }
 
-    const parsed = a2aTaskSchema.safeParse(req.body);
+    let inbound: unknown;
+    try {
+      inbound = JSON.parse(rawBody);
+    } catch {
+      res.status(400).json({ status: 'rejected', error: 'Invalid A2A task JSON.' });
+      return;
+    }
+    const parsed = a2aTaskSchema.safeParse(inbound);
     if (!parsed.success) {
       res.status(400).json({ status: 'rejected', error: 'Invalid A2A task schema.' });
       return;
@@ -227,8 +248,16 @@ export async function dispatchA2ADiscovery(params: {
     tokenEndpoint: remote.oauthTokenEndpoint,
     scopes: remote.oauthScopes ?? [],
   };
+  // Resource indicator for the client-credentials exchange: the remote agent's
+  // registered endpoint origin (null when the URL cannot be parsed).
+  let remoteResource: string | null = null;
+  try {
+    remoteResource = new URL(remote.endpointUrl).origin;
+  } catch {
+    remoteResource = null;
+  }
 
-  const taskId = `a2a_${crypto.randomBytes(6).toString('hex')}`;
+  let taskId = `a2a_${crypto.randomBytes(6).toString('hex')}`;
   let timestamp = String(Date.now());
   // Single-use nonce always generated server-side; callers cannot pin or replay one.
   let nonce = `n_${crypto.randomBytes(10).toString('hex')}`;
@@ -239,7 +268,7 @@ export async function dispatchA2ADiscovery(params: {
     region: sanitizeUntrustedText(params.region, 100),
     requestedScope: params.requestedScope ?? ['sector_only', 'region_only', 'availability_band'],
   };
-  const body = JSON.stringify(payload);
+  let body = JSON.stringify(payload);
 
   const started = Date.now();
   const controller = new AbortController();
@@ -267,6 +296,8 @@ export async function dispatchA2ADiscovery(params: {
           isInternalTestAgent: remote.isInternalTestAgent,
           config: oauthConfig,
           scope: (remote.oauthScopes ?? []).filter(Boolean).join(' ') || null,
+          resource: remoteResource,
+          agentCardUrl: remote.agentCardUrl,
           correlationId: params.correlationId,
           isDemo: params.isDemo,
           forceRefresh: attempt > 0,
@@ -279,12 +310,12 @@ export async function dispatchA2ADiscovery(params: {
       } else {
         headers['X-A2A-Signature'] = signPayload(A2A_INTERNAL_SECRET, timestamp, nonce, body);
       }
-      const res = await fetch(remote.endpointUrl, {
+      const res = await safeOutboundFetch(remote.endpointUrl, {
         method: 'POST',
-        redirect: 'manual',
         headers,
         body,
         signal: controller.signal,
+        allowInternalTestPath: remote.isInternalTestAgent,
       });
       if (res.status >= 300 && res.status < 400) {
         throw new Error('A2A endpoint redirect is not permitted.');
@@ -294,9 +325,13 @@ export async function dispatchA2ADiscovery(params: {
         // Stale or rejected bearer: drop the cached token, re-exchange once, retry.
         oauthCacheInvalidate(params.organizationId, remote.id);
         attempt += 1;
-        // Fresh single-use nonce/timestamp for the retry so the peer cannot see a replay.
+        // Fresh single-use nonce/timestamp AND a fresh taskId/payload for the retry
+        // so the peer never sees a replay of the same taskId it may have accepted.
         timestamp = String(Date.now());
         nonce = `n_${crypto.randomBytes(10).toString('hex')}`;
+        taskId = `a2a_${crypto.randomBytes(6).toString('hex')}`;
+        payload.taskId = taskId;
+        body = JSON.stringify(payload);
         continue;
       }
       outcome = { ok: res.ok, status: res.status, data };
@@ -324,7 +359,7 @@ export async function dispatchA2ADiscovery(params: {
       };
     }
     if (!outcome) {
-      return { ok: false, status: 504, error: 'A2A request failed.', nonce, latencyMs: Date.now() - started };
+      return { ok: false, status: 504, error: `A2A request to remote agent "${remote.name}" (${params.remoteAgentId}) failed.`, nonce, latencyMs: Date.now() - started };
     }
     const res = outcome;
     const data = res.data;
@@ -365,7 +400,7 @@ export async function dispatchA2ADiscovery(params: {
     return {
       ok: false,
       status: 504,
-      error: remoteUnavailable ? 'A2A remote agent timed out.' : 'A2A request failed.',
+      error: remoteUnavailable ? `A2A remote agent "${remote.name}" timed out.` : `A2A request to "${remote.name}" failed.`,
     };
   } finally {
     clearTimeout(timer);

@@ -1,8 +1,14 @@
-import { and, eq, inArray, lt, ne, or, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, lt, ne, or, sql } from 'drizzle-orm';
 import { withSystemDb } from '../../db/index.ts';
 import * as s from '../../db/schema.ts';
 import { appendAuditEvent } from './audit.ts';
-import { disablePaystackSubscription } from './paystack.ts';
+import { emitWebhookEvent } from './webhookDispatcher.ts';
+import { fireAndForget, sendOpsNotificationEmail, supportOpsEmail } from './email.ts';
+import { disablePaystackSubscription, isPaystackConfigured } from './paystack.ts';
+import { syncSeatsUsed } from './entitlements.ts';
+import { planRetentionCapDays } from '../../domain/entitlements.ts';
+import type { PlanKey } from '../../domain/billingAndTools.ts';
+import { computeAuditEventHash } from '../../domain/securityGuards.ts';
 
 function positiveDays(raw: string | undefined, fallback: number): number {
   const value = Number(raw || fallback);
@@ -13,13 +19,107 @@ export function dunningGraceDays(): number { return positiveDays(process.env['BI
 export function scheduledDeletionAt(from: Date = new Date(), graceDays: number = deletionGraceDays()): Date { return new Date(from.getTime() + graceDays * 86_400_000); }
 function splitCode(raw: string | null | undefined) { if (!raw) return null; const [code, token] = raw.split('|'); return code?.startsWith('SUB_') ? { code, token: token || null } : null; }
 
-export interface LifecycleResult { purgedAccounts: number; skippedAccounts: number; purgedOrganizations: number; retentionRowsDeleted: number; billingTransitions: number; expiredProposals?: number; expiredConsents?: number; errors: string[]; }
+export interface LifecycleResult { purgedAccounts: number; skippedAccounts: number; purgedOrganizations: number; retentionRowsDeleted: number; billingTransitions: number; expiredProposals?: number; expiredConsents?: number; expiredInvitations?: number; seatsSynced?: number; errors: string[]; }
 type SystemDb = Parameters<Parameters<typeof withSystemDb>[0]>[0];
+
+const USER_OWNERSHIP_FK_EXCLUDE_COLUMNS = new Set(['actor_user_id']);
+const USER_OWNERSHIP_FK_EXCLUDE_TABLES = new Set(['paystack_transactions']);
+
+async function purgeUserScopedRows(userId: string, sys: SystemDb): Promise<void> {
+  try {
+    const refResult = await sys.execute(sql`
+      SELECT conrelid::regclass::text AS table, a.attname AS column
+      FROM pg_constraint c
+      JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY(c.conkey)
+      WHERE c.confrelid = 'users'::regclass AND c.confdeltype = 'n'
+    `);
+    const refs = (refResult.rows ?? []) as Array<{ table: string; column: string }>;
+    for (const ref of refs) {
+      if (USER_OWNERSHIP_FK_EXCLUDE_COLUMNS.has(ref.column) || USER_OWNERSHIP_FK_EXCLUDE_TABLES.has(ref.table)) continue;
+      try {
+        await sys.execute(sql`DELETE FROM ${sql.identifier(ref.table)} WHERE ${sql.identifier(ref.column)} = ${userId}`);
+      } catch (err) {
+        console.error(`User purge failed on ${ref.table}.${ref.column}:`, err instanceof Error ? err.message : err);
+      }
+    }
+  } catch (err) {
+    console.error('User purge FK enumeration failed:', err instanceof Error ? err.message : err);
+  }
+}
+
+async function purgeOrgScopedRows(organizationId: string, sys: SystemDb): Promise<void> {
+  try {
+    const refResult = await sys.execute(sql`
+      SELECT conrelid::regclass::text AS table, a.attname AS column
+      FROM pg_constraint c
+      JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY(c.conkey)
+      WHERE c.confrelid = 'organizations'::regclass AND c.confdeltype = 'n' AND conrelid NOT IN ('users','sessions')
+    `);
+    const refs = (refResult.rows ?? []) as Array<{ table: string; column: string }>;
+    for (const ref of refs) {
+      try {
+        await sys.execute(sql`DELETE FROM ${sql.identifier(ref.table)} WHERE ${sql.identifier(ref.column)} = ${organizationId}`);
+      } catch (err) {
+        console.error(`Organization purge failed on ${ref.table}.${ref.column}:`, err instanceof Error ? err.message : err);
+      }
+    }
+  } catch (err) {
+    console.error('Organization purge FK enumeration failed:', err instanceof Error ? err.message : err);
+  }
+}
 
 async function notifyAdmins(sys: SystemDb, organizationId: string, title: string, body: string, actionUrl: string) {
   const admins = await sys.select({ userId: s.organizationMembers.userId }).from(s.organizationMembers).where(and(eq(s.organizationMembers.organizationId, organizationId), eq(s.organizationMembers.status, 'active'), eq(s.organizationMembers.roleKey, 'org_admin')));
   for (const admin of admins) {
     await sys.insert(s.notifications).values({ id: `not_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`, organizationId, userId: admin.userId, kind: 'governance', title, body, actionUrl, read: false, isDemo: false }).catch((e) => console.error('Admin notification insert failed:', e instanceof Error ? e.message : e));
+  }
+  void emitWebhookEvent(organizationId, 'notification.created', { kind: 'governance', title, body }).catch(() => undefined);
+}
+
+async function auditCutoffFor(orgId: string, orgCutoff: Date, now: Date, sys: SystemDb): Promise<Date> {
+  try {
+    const [sub] = await sys.select({ planKey: s.subscriptions.planKey, addons: s.subscriptions.addons }).from(s.subscriptions).where(eq(s.subscriptions.organizationId, orgId)).limit(1);
+    let days = Math.max(30, Math.round((now.getTime() - orgCutoff.getTime()) / 86_400_000));
+    if (sub?.planKey) {
+      const capDays = planRetentionCapDays(sub.planKey as PlanKey, now);
+      days = Math.min(days, capDays);
+    }
+    const addons: string[] = Array.isArray(sub?.addons) ? (sub.addons as string[]) : [];
+    if (addons.includes('audit_archive_7y')) {
+      const sevenYears = new Date(now.getTime());
+      sevenYears.setFullYear(sevenYears.getFullYear() - 7);
+      const addonDays = Math.max(30, Math.round((now.getTime() - sevenYears.getTime()) / 86_400_000));
+      days = Math.max(days, addonDays);
+    }
+    return new Date(now.getTime() - days * 86_400_000);
+  } catch {
+    return orgCutoff;
+  }
+}
+
+async function rechainAuditLedger(organizationId: string, sys: SystemDb): Promise<void> {
+  try {
+    const rows = await sys.select().from(s.auditEvents).where(eq(s.auditEvents.organizationId, organizationId)).orderBy(asc(s.auditEvents.createdAt), asc(s.auditEvents.id));
+    let expectedPrev = 'GENESIS';
+    for (const ev of rows) {
+      const payload = { id: ev.id, organizationId: ev.organizationId, action: ev.action, resourceType: ev.resourceType, resourceId: ev.resourceId, outcome: ev.outcome, summary: ev.summary, correlationId: ev.correlationId, actorUserId: ev.actorUserId ?? null, actorLabel: ev.actorLabel ?? '', createdAt: ev.createdAt, isDemo: ev.isDemo ?? false };
+      const selfConsistent = computeAuditEventHash(ev.prevHash, payload);
+      if (selfConsistent !== ev.eventHash) {
+        // Tampered (or un-migrated) event: never silently rewrite hashes.
+        console.error(`Audit ledger tamper detected at ${ev.id} for org ${organizationId}; rechain stopped.`);
+        await sys.insert(s.securityEvents).values({ id: `sec_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`, organizationId, severity: 'high', eventType: 'audit.chain_tamper_detected', summary: `Audit chain verification failed at event ${ev.id} during retention rechain; hashes left untouched.`, isDemo: false }).catch(() => undefined);
+        return;
+      }
+      if (ev.prevHash !== expectedPrev) {
+        const repaired = computeAuditEventHash(expectedPrev, payload);
+        await sys.update(s.auditEvents).set({ prevHash: expectedPrev, eventHash: repaired }).where(eq(s.auditEvents.id, ev.id));
+        expectedPrev = repaired;
+        continue;
+      }
+      expectedPrev = ev.eventHash;
+    }
+  } catch (err) {
+    console.error('Audit ledger rechain failed:', err instanceof Error ? err.message : err);
   }
 }
 
@@ -85,12 +185,12 @@ export async function sweepExpiredConsents(now: Date, sys: SystemDb): Promise<nu
   return swept;
 }
 
-export async function runLifecycleJobs(now: Date = new Date()): Promise<LifecycleResult> {
+export async function runLifecycleJobs(now: Date = new Date(), purgesEnabled: boolean = true): Promise<LifecycleResult> {
   return withSystemDb(async (sys) => {
-    const result: LifecycleResult = { purgedAccounts: 0, skippedAccounts: 0, purgedOrganizations: 0, retentionRowsDeleted: 0, billingTransitions: 0, errors: [] };
+    const result: LifecycleResult = { purgedAccounts: 0, skippedAccounts: 0, purgedOrganizations: 0, retentionRowsDeleted: 0, billingTransitions: 0, expiredInvitations: 0, seatsSynced: 0, errors: [] };
     const cutoff = new Date(now.getTime() - deletionGraceDays() * 86_400_000);
 
-    const candidates = await sys.select({ id: s.users.id }).from(s.users).where(and(eq(s.users.status, 'pending_deletion'), lt(s.users.updatedAt, cutoff)));
+    const candidates = purgesEnabled ? await sys.select({ id: s.users.id }).from(s.users).where(and(eq(s.users.status, 'pending_deletion'), lt(s.users.updatedAt, cutoff))) : [];
     for (const candidate of candidates) {
       try {
         const memberships = await sys.select({ organizationId: s.organizationMembers.organizationId, roleKey: s.organizationMembers.roleKey }).from(s.organizationMembers).where(eq(s.organizationMembers.userId, candidate.id));
@@ -108,14 +208,19 @@ export async function runLifecycleJobs(now: Date = new Date()): Promise<Lifecycl
           continue;
         }
         for (const orgId of soleOrgs) await sys.delete(s.organizations).where(eq(s.organizations.id, orgId));
+        await purgeUserScopedRows(candidate.id, sys);
         await sys.delete(s.users).where(eq(s.users.id, candidate.id));
         result.purgedAccounts += 1;
       } catch (err) { result.errors.push(`account ${candidate.id}: ${err instanceof Error ? err.message : String(err)}`); }
     }
 
-    const expOrgs = await sys.select({ id: s.organizations.id }).from(s.organizations).where(and(eq(s.organizations.status, 'pending_deletion'), eq(s.organizations.isDemo, false), lt(s.organizations.updatedAt, cutoff)));
+    const expOrgs = purgesEnabled ? await sys.select({ id: s.organizations.id }).from(s.organizations).where(and(eq(s.organizations.status, 'pending_deletion'), eq(s.organizations.isDemo, false), lt(s.organizations.updatedAt, cutoff))) : [];
     for (const org of expOrgs) {
-      try { await sys.delete(s.organizations).where(eq(s.organizations.id, org.id)); result.purgedOrganizations += 1; }
+      try {
+        await purgeOrgScopedRows(org.id, sys);
+        await sys.delete(s.organizations).where(eq(s.organizations.id, org.id));
+        result.purgedOrganizations += 1;
+      }
       catch (err) { result.errors.push(`organization ${org.id}: ${err instanceof Error ? err.message : String(err)}`); }
     }
 
@@ -127,6 +232,13 @@ export async function runLifecycleJobs(now: Date = new Date()): Promise<Lifecycl
         const b = await sys.delete(s.webhookEvents).where(and(eq(s.webhookEvents.organizationId, org.id), lt(s.webhookEvents.createdAt, orgCutoff))).returning({ id: s.webhookEvents.id });
         const c = await sys.delete(s.agentTasks).where(and(eq(s.agentTasks.organizationId, org.id), inArray(s.agentTasks.status, ['completed','failed','cancelled','denied']), lt(s.agentTasks.createdAt, orgCutoff))).returning({ id: s.agentTasks.id });
         result.retentionRowsDeleted += a.length + b.length + c.length;
+        const auditCutoff = await auditCutoffFor(org.id, orgCutoff, now, sys);
+        const auditDeleted = await sys.delete(s.auditEvents).where(and(eq(s.auditEvents.organizationId, org.id), lt(s.auditEvents.createdAt, auditCutoff))).returning({ id: s.auditEvents.id });
+        result.retentionRowsDeleted += auditDeleted.length;
+        if (auditDeleted.length > 0) await rechainAuditLedger(org.id, sys);
+        const expiredInvites = await sys.update(s.workspaceInvitations).set({ status: 'expired' }).where(and(eq(s.workspaceInvitations.organizationId, org.id), eq(s.workspaceInvitations.status, 'pending'), lt(s.workspaceInvitations.expiresAt, now))).returning({ id: s.workspaceInvitations.id });
+        result.expiredInvitations = (result.expiredInvitations ?? 0) + expiredInvites.length;
+        await syncSeatsUsed(org.id).then((n) => { result.seatsSynced = (result.seatsSynced ?? 0) + 1; }).catch((e) => console.error(`Seats sync failed for ${org.id}:`, e instanceof Error ? e.message : e));
       } catch (err) { result.errors.push(`retention ${org.id}: ${err instanceof Error ? err.message : String(err)}`); }
     }
     try {
@@ -141,9 +253,19 @@ export async function runLifecycleJobs(now: Date = new Date()): Promise<Lifecycl
         const renewsAt = sub.renewsAt instanceof Date ? sub.renewsAt : new Date(sub.renewsAt);
         if (sub.cancelAtPeriodEnd && renewsAt.getTime() <= now.getTime()) {
           const parsed = splitCode(sub.paystackSubscriptionCode);
+          let remoteDisabled = true;
           if (parsed) {
             const disabled: { disabled: boolean; message?: string } = await disablePaystackSubscription({ code: parsed.code, emailToken: parsed.token }).catch(() => ({ disabled: false, message: 'Paystack disable request failed' }));
-            if (!disabled.disabled) result.errors.push(`billing disable ${sub.organizationId}: ${disabled.message || 'failed'}`);
+            remoteDisabled = disabled.disabled;
+            if (!remoteDisabled) {
+              const msg = disabled.message || 'failed';
+              result.errors.push(`billing disable ${sub.organizationId}: ${msg}`);
+              if (isPaystackConfigured()) {
+                await sys.insert(s.securityEvents).values({ id: `sec_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`, organizationId: sub.organizationId, severity: 'high', eventType: 'billing.cancellation_disable_failed', summary: `Paystack subscription disable failed (${msg}); local cancellation refused until the remote subscription is disabled.`, isDemo: sub.isDemo ?? false }).catch(() => undefined);
+                fireAndForget('cancellation-disable-failed', () => sendOpsNotificationEmail(supportOpsEmail(), `Paystack subscription disable failed for ${sub.organizationId}`, sub.id, [['Organization', sub.organizationId], ['Error', msg]], `Local cancellation refused until Paystack disable succeeds.`));
+                continue;
+              }
+            }
           }
           await sys.update(s.subscriptions).set({ status: 'cancelled', cancelledReason: 'Cancellation reached period end', updatedAt: now }).where(eq(s.subscriptions.id, sub.id));
           await appendAuditEvent({ organizationId: sub.organizationId, actorLabel: 'Lifecycle worker', action: 'billing.cancellation_completed', resourceType: 'subscription', resourceId: sub.id, summary: 'Cancellation-at-period-end completed; data preserved.' }, sys);
@@ -174,12 +296,14 @@ export async function runLifecycleJobs(now: Date = new Date()): Promise<Lifecycl
 }
 
 export function startLifecycleScheduler(): void {
-  // In-process worker stays off until production DB least-privilege/RLS role is
-  // verified and the operator explicitly enables both flags. Operators can run
-  // `npm run lifecycle:run` from an external scheduler after that check.
-  if (process.env['ENABLE_LIFECYCLE_JOBS'] !== 'true' || process.env['LIFECYCLE_SCHEDULER_CONFIRMED'] !== 'true') return;
+  // Billing lifecycle transitions (cancel-at-period-end, dunning, trial expiry)
+  // run by default so cancelled/past_due/expired-trial workspaces lose paid
+  // capabilities on schedule. Destructive account/organization purges stay
+  // behind ENABLE_LIFECYCLE_JOBS=true; operators can also run
+  // `npm run lifecycle:run` from an external scheduler.
+  const purgesEnabled = process.env['ENABLE_LIFECYCLE_JOBS'] === 'true';
   const minutes = positiveDays(process.env['LIFECYCLE_INTERVAL_MINUTES'], 60);
-  const tick = () => { void runLifecycleJobs().then((r) => { if (r.purgedAccounts || r.purgedOrganizations || r.billingTransitions || r.errors.length) console.log('Lifecycle job:', JSON.stringify(r)); }).catch((err) => console.error('Lifecycle job failed:', err instanceof Error ? err.message : err)); };
+  const tick = () => { void runLifecycleJobs(new Date(), purgesEnabled).then((r) => { if (r.purgedAccounts || r.purgedOrganizations || r.billingTransitions || r.errors.length) console.log('Lifecycle job:', JSON.stringify(r)); }).catch((err) => console.error('Lifecycle job failed:', err instanceof Error ? err.message : err)); };
   setInterval(tick, Math.max(5, minutes) * 60_000).unref();
   setTimeout(tick, 60_000).unref();
 }

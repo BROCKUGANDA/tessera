@@ -1,8 +1,9 @@
 import crypto from 'node:crypto';
 import { Router, type Request, type Response } from 'express';
-import { and, desc, eq, like, ne, or } from 'drizzle-orm';
+import { and, desc, eq, like, ne, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
-import { db, bypassScope } from '../../db/index.ts';
+import { firstFieldMessage } from '../zodFriendly.ts';
+import { db, bypassScope, scopeRequestTenant, tenantAls } from '../../db/index.ts';
 import * as s from '../../db/schema.ts';
 import { ensurePromoCodes } from '../../db/seedExpansion.ts';
 import {
@@ -10,15 +11,16 @@ import {
   BILLING_PLANS,
   CURRENCIES,
   calculateBillingQuote,
+  type BillingCycle,
   type CurrencyCode,
   type PlanKey,
 } from '../../domain/billingAndTools.ts';
 import { verifyPaystackWebhookRequest } from '../../domain/securityGuards.ts';
 import { requireRole, type AuthedRequest } from '../middleware/auth.ts';
 import { appendAuditEvent, recordSecurityEvent } from '../services/audit.ts';
-import { fireAndForget, sendFounderBillingEventEmail, sendPaymentFailedEmail, sendSubscriptionChangedEmail } from '../services/email.ts';
-import { listUsage, loadEntitlement } from '../services/entitlements.ts';
-import { activateSubscriptionFromTransaction, ensurePaystackPlan, expectedRenewalCharge, getPaystackMode, getPaystackSecret, getPaystackWebhookSecret, initializePaystackTransaction, isPaystackConfigured, parsePaystackPlanName, paystackPlanName, verifyPaystackTransaction } from '../services/paystack.ts';
+import { fireAndForget, sendFounderBillingEventEmail, sendOpsNotificationEmail, sendPaymentFailedEmail, sendSubscriptionChangedEmail, supportOpsEmail } from '../services/email.ts';
+import { listUsage, loadEntitlement, syncSeatsUsed } from '../services/entitlements.ts';
+import { activateSubscriptionFromTransaction, chargedUsdFromMinor, disablePaystackSubscription, ensurePaystackPlan, expectedRenewalCharge, getPaystackMode, getPaystackSecret, getPaystackWebhookSecret, initializePaystackTransaction, isPaystackConfigured, livePaystackInitializationAllowed, parsePaystackPlanName, paystackPlanName, splitPaystackSubscriptionCode, verifyPaystackTransaction } from '../services/paystack.ts';
 
 const quoteSchema = z.object({
   planKey: z.enum(['professional', 'team', 'network', 'enterprise']),
@@ -34,6 +36,14 @@ const quoteSchema = z.object({
       code: 'custom',
       path: ['extraSeats'],
       message: `Your ${plan.name} plan allows at most ${plan.maxExtraSeats} extra seats.`,
+    });
+  }
+  const unknownAddons = (val.addonKeys ?? []).filter((key) => !BILLING_ADDONS.some((a) => a.key === key));
+  if (unknownAddons.length > 0) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['addonKeys'],
+      message: `Unknown add-on key(s): ${unknownAddons.join(', ')}. Choose from ${BILLING_ADDONS.map((a) => a.key).join(', ')}.`,
     });
   }
 });
@@ -60,6 +70,17 @@ async function resolvePromo(code: string | null | undefined): Promise<{
 }
 
 function getAppOrigin(req: Request): string {
+  const hostHeader = String(req.headers.host || '').trim();
+  const hostname = hostHeader.split(':')[0].toLowerCase();
+  const isLocalDev =
+    hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]' || hostname.endsWith('.localhost');
+  // Local dev follows the host the browser is actually on so spare-port
+  // journeys (checkout callback, OAuth redirect_uri, invitation links) stay on
+  // the booted origin; APP_URL still wins for production hostnames.
+  if (isLocalDev && hostHeader) {
+    const proto = (req.headers['x-forwarded-proto'] as string) || req.protocol || 'http';
+    return `${proto}://${hostHeader}`;
+  }
   const configured = (process.env['APP_URL'] || '').trim().replace(/\/$/, '');
   if (configured && configured.startsWith('http')) return configured;
   const proto = (req.headers['x-forwarded-proto'] as string) || req.protocol || 'http';
@@ -81,6 +102,68 @@ async function orgDisplayName(organizationId: string): Promise<string | undefine
  * Mounted BEFORE express.json() using express.raw({ type: 'application/json' }).
  */
 function webhookString(v: unknown): string { return typeof v === 'string' ? v : ''; }
+
+/**
+ * Narrow webhook code-candidate window: subscription lookups by Paystack code resolve
+ * the owning tenant before any tenant GUC exists, so they run under the narrow
+ * app_bypass role with RLS gated open only for this window (app.webhook_resolve).
+ */
+async function withWebhookResolve<T>(fn: () => Promise<T>): Promise<T> {
+  const ctx = tenantAls.getStore();
+  if (!ctx) return fn();
+  try {
+    await ctx.client.query("SELECT set_config('app.webhook_resolve', 'on', false)");
+  } catch { /* client already gone */ }
+  try {
+    return await fn();
+  } finally {
+    try { await ctx.client.query('RESET app.webhook_resolve'); } catch { /* client already gone */ }
+  }
+}
+
+const recentInvalidSignatures = new Map<string, number>();
+function recentInvalidSignatureSeen(clientIp: string): boolean {
+  const now = Date.now();
+  const last = recentInvalidSignatures.get(clientIp);
+  if (last !== undefined && now - last < 60_000) return true;
+  if (recentInvalidSignatures.size >= 50_000) recentInvalidSignatures.clear();
+  recentInvalidSignatures.set(clientIp, now);
+  return false;
+}
+interface SeatPurchaseWebhookInput { reference: string; paid: number; currency: string; eventId: string; data: Record<string, unknown>; customer: Record<string, unknown>; auth: Record<string, unknown>; }
+
+async function applySeatPurchaseWebhook(input: SeatPurchaseWebhookInput): Promise<{ organizationId: string | null; applied: boolean; response: { status: number; body: unknown } }> {
+  const reject = (status: number, error: string) => ({ organizationId: null, applied: false, response: { status, body: { received: true, rejected: true, error } } });
+  try {
+    const [tx] = await db.select().from(s.paystackTransactions).where(eq(s.paystackTransactions.reference, input.reference)).limit(1);
+    if (!tx) return reject(502, 'Seat purchase transaction not found; retryable.');
+    if (input.currency !== tx.currency.toUpperCase() || input.paid !== tx.amountMinor) {
+      await db.update(s.webhookEvents).set({ status: 'rejected', organizationId: tx.organizationId, payloadSummary: `Rejected seat purchase amount/currency ${input.currency}/${input.paid} vs ${tx.currency}/${tx.amountMinor}.` }).where(eq(s.webhookEvents.id, input.eventId));
+      await recordSecurityEvent({ organizationId: tx.organizationId, severity: 'medium', eventType: 'billing.seat_purchase_amount_mismatch', summary: `Rejected seat purchase ${input.reference}: paid does not match initialized amount; retryable.` });
+      return { organizationId: tx.organizationId, applied: false, response: { status: 502, body: { received: true, rejected: true, error: 'Seat purchase amount does not match initialized transaction; retryable webhook error recorded.' } } };
+    }
+    const seats = typeof tx.extraSeats === 'number' ? tx.extraSeats : 0;
+    if (seats <= 0) return reject(502, 'Seat purchase transaction carries no seats; retryable.');
+    const paidAt = new Date();
+    await db.transaction(async (txDb) => {
+      const [updatedTx] = await txDb.update(s.paystackTransactions).set({ status: 'success', channel: webhookString(input.data['channel']) || tx.channel, gatewayResponse: webhookString(input.data['gateway_response']) || 'Webhook charge.success', paidAt }).where(and(eq(s.paystackTransactions.id, tx.id), eq(s.paystackTransactions.status, 'initialized'))).returning();
+      if (!updatedTx) throw new Error('Seat purchase settlement raced with another request.');
+      const [sub] = await txDb.select().from(s.subscriptions).where(eq(s.subscriptions.organizationId, tx.organizationId)).for('update').limit(1);
+      if (!sub || sub.status === 'cancelled') throw new Error('Subscription not active for seat purchase grant.');
+      await txDb.update(s.subscriptions).set({ seatLimit: sql`${s.subscriptions.seatLimit} + ${seats}`, updatedAt: paidAt }).where(eq(s.subscriptions.organizationId, tx.organizationId));
+      const invoiceNumber = `INV-TSR-${paidAt.getUTCFullYear()}${String(paidAt.getUTCMonth() + 1).padStart(2, '0')}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+      await txDb.insert(s.invoices).values({ id: `inv_${crypto.randomBytes(6).toString('hex')}`, organizationId: tx.organizationId, invoiceNumber, amountUsd: chargedUsdFromMinor(input.paid, input.currency), currency: tx.currency, amountMinor: tx.amountMinor, planName: sub?.planName || 'Extra seats', billingCycle: sub?.billingCycle || 'monthly', paystackReference: tx.reference, status: 'paid', periodLabel: `${paidAt.toLocaleString('en-US', { month: 'short', year: 'numeric', timeZone: 'UTC' })} · Extra seats`, issuedAt: paidAt, isDemo: false }).returning();
+    });
+    await db.update(s.webhookEvents).set({ organizationId: tx.organizationId, status: 'processed', payloadSummary: `charge.success · seat purchase ref ${tx.reference}` }).where(eq(s.webhookEvents.id, input.eventId));
+    await appendAuditEvent({ organizationId: tx.organizationId, actorUserId: null, actorLabel: 'Paystack Webhook', action: 'billing.seats_purchased', resourceType: 'subscription', resourceId: tx.organizationId, summary: `Extra seats purchased (${seats}) for ${tx.currency} ${(tx.amountMinor / 100).toFixed(2)} via ${tx.reference}.`, isDemo: false });
+    return { organizationId: tx.organizationId, applied: true, response: { status: 200, body: { received: true } } };
+  } catch (err) {
+    console.error('Seat purchase webhook processing error:', err instanceof Error ? err.message : err);
+    await db.update(s.webhookEvents).set({ status: 'rejected', payloadSummary: 'Seat purchase failed processing' }).where(eq(s.webhookEvents.id, input.eventId)).catch(() => undefined);
+    return reject(502, 'Seat purchase processing error; retryable.');
+  }
+}
+
 export function createPaystackWebhookHandler() {
   return async (req: Request, res: Response): Promise<void> => {
     const rawBody = Buffer.isBuffer(req.body) ? req.body : Buffer.from(typeof req.body === 'string' ? req.body : JSON.stringify(req.body || ''), 'utf8');
@@ -99,7 +182,11 @@ export function createPaystackWebhookHandler() {
       if (verification.reason?.includes('not configured')) {
         res.status(503).json({ error: 'Paystack webhook secret is not configured.' }); return;
       }
-      await bypassScope(() => db.insert(s.webhookEvents).values({ id: `wev_${crypto.randomBytes(6).toString('hex')}`, organizationId: null, providerKey: 'paystack', eventType: 'invalid_signature', signatureVerified: false, status: 'rejected', payloadSummary: 'Rejected invalid Paystack signature.' }).catch((e) => console.error('Webhook event insert failed:', e instanceof Error ? e.message : e)));
+      const clientIp = String(req.ip || req.socket.remoteAddress || 'unknown').slice(0, 64);
+      if (!recentInvalidSignatureSeen(clientIp)) {
+        await bypassScope(() => db.insert(s.webhookEvents).values({ id: `wev_${crypto.randomBytes(6).toString('hex')}`, organizationId: null, providerKey: 'paystack', eventType: 'invalid_signature', signatureVerified: false, status: 'rejected', payloadSummary: 'Rejected invalid Paystack signature.' }).catch((e) => console.error('Webhook event insert failed:', e instanceof Error ? e.message : e)));
+        await recordSecurityEvent({ organizationId: null, severity: 'low', eventType: 'webhook.invalid_signature', summary: `Rejected webhook request with invalid Paystack signature from ${clientIp}.` }).catch((e) => console.error('Invalid signature security event failed:', e instanceof Error ? e.message : e));
+      }
       res.status(401).json({ error: 'Invalid webhook signature.' }); return;
     }
     let parsed: { event?: string; data?: Record<string, unknown> } = {};
@@ -114,45 +201,93 @@ export function createPaystackWebhookHandler() {
     const auth = (data['authorization'] && typeof data['authorization'] === 'object' ? data['authorization'] : {}) as Record<string, unknown>;
     const fingerprint = `${eventType}:${webhookString(data['id']) || webhookString(data['invoice_code']) || reference || webhookString(data['subscription_code']) || webhookString(customer['customer_code'])}`;
     const eventId = `wev_${crypto.createHash('sha256').update(fingerprint || rawBody.toString('utf8')).digest('hex').slice(0, 24)}`;
-    const claim = await bypassScope(async () => {
-      const ins = await db.insert(s.webhookEvents).values({ id: eventId, organizationId: null, providerKey: 'paystack', eventType, signatureVerified: true, status: 'processing', payloadSummary: reference ? `${eventType} · ref ${reference}` : eventType }).onConflictDoNothing().returning({ id: s.webhookEvents.id });
-      if (ins.length) return { duplicate: false };
-      const [existing] = await db.select().from(s.webhookEvents).where(eq(s.webhookEvents.id, eventId));
-      if (existing?.status === 'processed') return { duplicate: true };
-      const reclaimed = await db.update(s.webhookEvents).set({ status: 'processing' }).where(and(eq(s.webhookEvents.id, eventId), ne(s.webhookEvents.status, 'processing'))).returning({ id: s.webhookEvents.id });
-      return { duplicate: reclaimed.length === 0 };
-    });
+    const claim = await withWebhookResolve(() => bypassScope(async () => {
+      return db.transaction(async (txDb) => {
+        await txDb.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${eventId}))`);
+        const ins = await txDb.insert(s.webhookEvents).values({ id: eventId, organizationId: null, providerKey: 'paystack', eventType, signatureVerified: true, status: 'processing', payloadSummary: reference ? `${eventType} · ref ${reference}` : eventType }).onConflictDoNothing().returning({ id: s.webhookEvents.id });
+        if (ins.length) return { duplicate: false };
+        const [existing] = await txDb.select().from(s.webhookEvents).where(eq(s.webhookEvents.id, eventId));
+        if (existing?.status === 'processed') return { duplicate: true };
+        const reclaimed = await txDb.update(s.webhookEvents).set({ status: 'processing' }).where(and(eq(s.webhookEvents.id, eventId), ne(s.webhookEvents.status, 'processing'))).returning({ id: s.webhookEvents.id });
+        return { duplicate: reclaimed.length === 0 };
+      });
+    }));
     if (claim.duplicate) { res.status(200).json({ received: true, duplicate: true }); return; }
-    const result = await bypassScope(async () => {
+    const result = await (async () => {
       let orgId: string | null = null;
+      let unhandledEvent: string | null = null;
       try {
         const parsedPlan = parsePaystackPlanName(webhookString(planObj['name']));
+        const scopeCandidate = async (orgId: string | null): Promise<void> => { await scopeRequestTenant(orgId); };
         const resolveOrg = async () => {
+          // Org resolution runs tenant-scoped with RLS on: every candidate scopes the
+          // request client's app.tenant_id to the candidate org before reading, so a bug
+          // or crafted metadata can never read another tenant's rows role-bypassed.
           const metaOrg = webhookString(metadata['organization_id']);
-          if (metaOrg) { const [sub] = await db.select().from(s.subscriptions).where(eq(s.subscriptions.organizationId, metaOrg)); if (sub) return { organizationId: metaOrg, subscription: sub }; }
-          if (parsedPlan?.organizationId) { const [sub] = await db.select().from(s.subscriptions).where(eq(s.subscriptions.organizationId, parsedPlan.organizationId)); if (sub) return { organizationId: parsedPlan.organizationId, subscription: sub }; }
-          if (reference) { const [tx] = await db.select().from(s.paystackTransactions).where(eq(s.paystackTransactions.reference, reference)); if (tx) { const [sub] = await db.select().from(s.subscriptions).where(eq(s.subscriptions.organizationId, tx.organizationId)); return { organizationId: tx.organizationId, subscription: sub ?? null }; } }
+          if (metaOrg) {
+            await scopeCandidate(metaOrg);
+            const [sub] = await db.select().from(s.subscriptions).where(eq(s.subscriptions.organizationId, metaOrg));
+            if (sub) return { organizationId: metaOrg, subscription: sub };
+            await scopeCandidate(null);
+          }
+          if (parsedPlan?.organizationId) {
+            await scopeCandidate(parsedPlan.organizationId);
+            const [sub] = await db.select().from(s.subscriptions).where(eq(s.subscriptions.organizationId, parsedPlan.organizationId));
+            if (sub) return { organizationId: parsedPlan.organizationId, subscription: sub };
+            await scopeCandidate(null);
+          }
+          if (reference) {
+            const [tx] = await bypassScope(() => db.select().from(s.paystackTransactions).where(eq(s.paystackTransactions.reference, reference)));
+            if (tx) {
+              await scopeCandidate(tx.organizationId);
+              const [sub] = await db.select().from(s.subscriptions).where(eq(s.subscriptions.organizationId, tx.organizationId));
+              return { organizationId: tx.organizationId, subscription: sub ?? null };
+            }
+          }
           const subCode = webhookString(data['subscription_code']);
-          if (subCode) { const [sub] = await db.select().from(s.subscriptions).where(or(eq(s.subscriptions.paystackSubscriptionCode, subCode), like(s.subscriptions.paystackSubscriptionCode, `${subCode}|%`))); if (sub) return { organizationId: sub.organizationId, subscription: sub }; }
+          if (subCode) {
+            const [sub] = await withWebhookResolve(() => bypassScope(() => db.select().from(s.subscriptions).where(or(eq(s.subscriptions.paystackSubscriptionCode, subCode), like(s.subscriptions.paystackSubscriptionCode, `${subCode}|%`)))));
+            if (sub) { await scopeCandidate(sub.organizationId); return { organizationId: sub.organizationId, subscription: sub }; }
+          }
           const custCode = webhookString(customer['customer_code']);
-          if (custCode) { const [sub] = await db.select().from(s.subscriptions).where(eq(s.subscriptions.paystackCustomerCode, custCode)); if (sub) return { organizationId: sub.organizationId, subscription: sub }; }
+          if (custCode) {
+            const [sub] = await withWebhookResolve(() => bypassScope(() => db.select().from(s.subscriptions).where(eq(s.subscriptions.paystackCustomerCode, custCode))));
+            if (sub) { await scopeCandidate(sub.organizationId); return { organizationId: sub.organizationId, subscription: sub }; }
+          }
           return { organizationId: null, subscription: null };
         };
         const resolved = await resolveOrg(); orgId = resolved.organizationId;
         if (eventType === 'charge.success') {
           const paid = Number(data['amount'] || 0); const currency = String(data['currency'] || '').toUpperCase();
+          if (reference && reference.startsWith('TSR-SEAT')) {
+            const seatOutcome = await applySeatPurchaseWebhook({ reference, paid, currency, eventId, data, customer, auth });
+            orgId = seatOutcome.organizationId;
+            return seatOutcome.response;
+          }
           let tx: typeof s.paystackTransactions.$inferSelect | null = null;
           if (reference) { const [row] = await db.select().from(s.paystackTransactions).where(eq(s.paystackTransactions.reference, reference)); tx = row ?? null; }
           if (!tx && resolved.organizationId && resolved.subscription && reference) {
+            if (resolved.subscription.status === 'cancelled' || resolved.subscription.cancelAtPeriodEnd === true) {
+              await db.update(s.webhookEvents).set({ status: 'rejected', organizationId: resolved.organizationId, payloadSummary: `Rejected renewal for cancelled subscription ${reference}.` }).where(eq(s.webhookEvents.id, eventId));
+              await recordSecurityEvent({ organizationId: resolved.organizationId, severity: 'medium', eventType: 'billing.renewal_cancelled_subscription', summary: `Refused Paystack renewal ${reference}: subscription is cancelled or scheduled to cancel; renewal not applied.` });
+              fireAndForget('renewal-cancelled-founder', () => sendOpsNotificationEmail(supportOpsEmail(), `Refused Paystack renewal for cancelled subscription`, reference || eventId, [['Subscription', resolved.subscription.id], ['Reference', reference || '']], `Renewal charge ${reference} refused: subscription is cancelled or scheduled to cancel.`));
+              return { status: 200, body: { received: true, rejected: true } };
+            }
             const exp = expectedRenewalCharge(resolved.subscription);
-            if (currency !== exp.currency || paid < exp.amountMinor) { await db.update(s.webhookEvents).set({ status: 'rejected', organizationId: resolved.organizationId, payloadSummary: `Rejected renewal ${currency}/${paid}.` }).where(eq(s.webhookEvents.id, eventId)); await recordSecurityEvent({ organizationId: resolved.organizationId, severity: 'medium', eventType: 'billing.renewal_amount_mismatch', summary: `Rejected Paystack renewal ${reference} with unexpected amount/currency.` }); return { status: 200, body: { received: true, rejected: true } }; }
-            const [inserted] = await db.insert(s.paystackTransactions).values({ id: `ptx_${crypto.randomBytes(6).toString('hex')}`, organizationId: resolved.organizationId, userId: null, reference, planKey: resolved.subscription.planKey, billingCycle: resolved.subscription.billingCycle, currency: exp.currency, amountMinor: paid, amountUsd: exp.amountUsd, extraSeats: resolved.subscription.extraSeats, addons: Array.isArray(resolved.subscription.addons) ? resolved.subscription.addons : [], channel: String(data['channel'] || 'card'), status: 'initialized', mode: 'live', gatewayResponse: 'Renewal charge.success received', isDemo: false }).onConflictDoNothing().returning();
+            if (currency !== exp.currency || paid < exp.amountMinor) { await bypassScope(() => db.update(s.webhookEvents).set({ status: 'rejected', organizationId: resolved.organizationId, payloadSummary: `Rejected renewal ${currency}/${paid}.` }).where(eq(s.webhookEvents.id, eventId))); await recordSecurityEvent({ organizationId: resolved.organizationId, severity: 'medium', eventType: 'billing.renewal_amount_mismatch', summary: `Rejected Paystack renewal ${reference} with unexpected amount/currency; retryable.` }); return { status: 502, body: { received: true, rejected: true, error: 'Renewal amount does not match expected catalog charge; retryable webhook error recorded.' } }; }
+            const renewalUsd = chargedUsdFromMinor(paid, currency);
+            const [inserted] = await db.insert(s.paystackTransactions).values({ id: `ptx_${crypto.randomBytes(6).toString('hex')}`, organizationId: resolved.organizationId, userId: null, reference, planKey: resolved.subscription.planKey, billingCycle: resolved.subscription.billingCycle, currency: exp.currency, amountMinor: paid, amountUsd: renewalUsd, extraSeats: resolved.subscription.extraSeats, addons: Array.isArray(resolved.subscription.addons) ? resolved.subscription.addons : [], channel: String(data['channel'] || 'card'), status: 'initialized', mode: 'live', gatewayResponse: 'Renewal charge.success received', isDemo: false }).onConflictDoNothing().returning();
             tx = inserted ?? (await db.select().from(s.paystackTransactions).where(eq(s.paystackTransactions.reference, reference)))[0] ?? null;
           }
           if (tx) {
             orgId = tx.organizationId;
-            if (currency !== tx.currency.toUpperCase()) await recordSecurityEvent({ organizationId: tx.organizationId, severity: 'medium', eventType: 'billing.webhook_currency_mismatch', summary: `Rejected charge.success currency mismatch (${currency} vs ${tx.currency}).` });
-            else if (paid >= tx.amountMinor) await activateSubscriptionFromTransaction(tx.id, { actorLabel: 'Paystack Webhook', channel: String(data['channel'] || tx.channel), gatewayResponse: String(data['gateway_response'] || 'Webhook charge.success'), cardBrand: webhookString(auth['brand']) || webhookString(auth['card_type']) || null, cardLast4: webhookString(auth['last4']) || null, cardBank: webhookString(auth['bank']) || null, customerCode: webhookString(customer['customer_code']) || null });
+            if (currency !== tx.currency.toUpperCase() || paid !== tx.amountMinor) {
+              await bypassScope(() => db.update(s.webhookEvents).set({ status: 'rejected', organizationId: tx.organizationId, payloadSummary: `Rejected charge.success amount/currency ${currency}/${paid} vs expected ${tx.currency}/${tx.amountMinor}.` }).where(eq(s.webhookEvents.id, eventId)));
+              await recordSecurityEvent({ organizationId: tx.organizationId, severity: 'medium', eventType: 'billing.charge_amount_mismatch', summary: `Rejected charge.success ${reference}: paid ${currency} ${paid} does not equal expected ${tx.currency} ${tx.amountMinor}; transaction left retryable.` });
+              fireAndForget('charge-mismatch-founder', () => sendOpsNotificationEmail(supportOpsEmail(), `Rejected Paystack charge.success amount mismatch`, reference || eventId, [['Reference', reference || ''], ['Paid', `${currency} ${paid}`], ['Expected', `${tx.currency} ${tx.amountMinor}`]], `Under/overpayment rejected; Paystack retries.`));
+              return { status: 502, body: { received: true, rejected: true, error: 'Charge amount does not match the initialized transaction; retryable webhook error recorded.' } };
+            }
+            await activateSubscriptionFromTransaction(tx.id, { actorLabel: 'Paystack Webhook', channel: String(data['channel'] || tx.channel), gatewayResponse: String(data['gateway_response'] || 'Webhook charge.success'), cardBrand: webhookString(auth['brand']) || webhookString(auth['card_type']) || null, cardLast4: webhookString(auth['last4']) || null, cardBank: webhookString(auth['bank']) || null, customerCode: webhookString(customer['customer_code']) || null });
           }
         } else if (eventType === 'subscription.create' && resolved.organizationId) {
           const subCode = webhookString(data['subscription_code']); const token = webhookString(data['email_token']); const next = webhookString(data['next_payment_date']); const nextDate = next && !Number.isNaN(new Date(next).getTime()) ? new Date(next) : null;
@@ -219,8 +354,12 @@ export function createPaystackWebhookHandler() {
               if (eventType === 'refund.processed') {
                 await db.update(s.paystackTransactions).set({ status: 'refunded', gatewayResponse: 'Paystack refund processed' }).where(eq(s.paystackTransactions.id, tx.id));
                 await db.update(s.invoices).set({ status: 'void' }).where(eq(s.invoices.paystackReference, reference));
+                if (!tx.isDemo && amountMinor > 0) {
+                  await revokeSubscriptionAfterRefund(tx.organizationId, `Refund processed for ${reference}`, reference);
+                }
               }
               await appendAuditEvent({ organizationId: tx.organizationId, actorUserId: null, actorLabel: 'Paystack Webhook', action: `billing.${eventType}`, resourceType: 'paystack_transaction', resourceId: reference, summary: `${eventType} recorded for ${currency} ${(amountMinor / 100).toFixed(2)} (${status}).`, isDemo: tx.isDemo });
+              fireAndForget('refund-founder', () => sendFounderBillingEventEmail(`Refund ${status}`, { organizationName: '', plan: '', amount: `${currency} ${(amountMinor / 100).toFixed(2)}`, reference: reference || undefined, status, email: undefined }));
             }
           }
         } else if (eventType === 'charge.dispute.create' || eventType === 'charge.dispute.remind' || eventType === 'charge.dispute.resolve') {
@@ -253,20 +392,62 @@ export function createPaystackWebhookHandler() {
               if (eventType === 'charge.dispute.create') {
                 await recordSecurityEvent({ organizationId: tx.organizationId, severity: 'high', eventType: 'billing.dispute_created', summary: `Paystack dispute created on transaction ${reference}.` });
               }
-              if (eventType === 'charge.dispute.resolve' && /accept|lost|refund|chargeback/i.test(resolution)) {
+              if (eventType === 'charge.dispute.resolve' && disputeResolutionLost(resolution)) {
                 await db.update(s.paystackTransactions).set({ status: 'refunded', gatewayResponse: `Dispute resolved: ${resolution}` }).where(eq(s.paystackTransactions.id, tx.id));
                 await db.update(s.invoices).set({ status: 'void' }).where(eq(s.invoices.paystackReference, reference));
+                if (!tx.isDemo && amountMinor > 0) {
+                  await revokeSubscriptionAfterRefund(tx.organizationId, `Merchant-lost dispute resolved ${resolution} for ${reference}`, reference);
+                }
               }
               await appendAuditEvent({ organizationId: tx.organizationId, actorUserId: null, actorLabel: 'Paystack Webhook', action: `billing.${eventType}`, resourceType: 'paystack_transaction', resourceId: reference, summary: `${eventType} recorded${resolution ? ` (${resolution})` : ''} for ${currency} ${(amountMinor / 100).toFixed(2)}.`, isDemo: tx.isDemo });
+              fireAndForget('dispute-founder', () => sendFounderBillingEventEmail(`Dispute ${eventType}${resolution ? ` (${resolution})` : ''}`, { organizationName: '', plan: '', amount: `${currency} ${(amountMinor / 100).toFixed(2)}`, reference: reference || undefined, status, email: undefined }));
             }
           }
         } else if (eventType === 'charge.failed' && reference) await db.update(s.paystackTransactions).set({ status: 'failed', gatewayResponse: String(data['gateway_response'] || 'Charge failed') }).where(and(eq(s.paystackTransactions.reference, reference), eq(s.paystackTransactions.status, 'initialized')));
-        await db.update(s.webhookEvents).set({ organizationId: orgId, status: 'processed', payloadSummary: reference ? `${eventType} · ref ${reference}` : eventType }).where(eq(s.webhookEvents.id, eventId));
+        else if (eventType.startsWith('transfer.')) {
+          const transferCode = webhookString(data['transfer_code']) || webhookString(data['id']) || reference || eventType;
+          await recordSecurityEvent({ organizationId: orgId, severity: 'low', eventType: 'billing.payout_event', summary: `Paystack payout/transfer event ${eventType} received for ${transferCode}; recorded for payout reconciliation.` });
+          fireAndForget('paystack-transfer', () => sendOpsNotificationEmail(supportOpsEmail(), `Paystack payout event ${eventType}`, transferCode, [['Event', eventType], ['Transfer code', transferCode]], `Payout event ${eventType} received for ${transferCode}; reconcile payouts.`));
+        }
+        else { unhandledEvent = eventType; }
+        if (unhandledEvent) {
+          await bypassScope(() => db.update(s.webhookEvents).set({ organizationId: orgId, status: 'rejected', payloadSummary: `Unhandled Paystack event ${unhandledEvent}` }).where(eq(s.webhookEvents.id, eventId)));
+          await recordSecurityEvent({ organizationId: orgId, severity: 'low', eventType: 'billing.webhook_unhandled', summary: `Paystack event ${unhandledEvent} has no handler; explicitly rejected with alert.` });
+          fireAndForget('paystack-unhandled', () => sendOpsNotificationEmail(supportOpsEmail(), `Unhandled Paystack webhook ${unhandledEvent}`, reference || eventId, [['Event', unhandledEvent], ['Reference', reference || '']], `Paystack event ${unhandledEvent} was not handled and was explicitly rejected.`));
+          return { status: 200, body: { received: true, rejected: true, unhandled: unhandledEvent } };
+        }
+        await bypassScope(() => db.update(s.webhookEvents).set({ organizationId: orgId, status: 'processed', payloadSummary: reference ? `${eventType} · ref ${reference}` : eventType }).where(eq(s.webhookEvents.id, eventId)));
         return { status: 200, body: { received: true } };
-      } catch (err) { console.error('Paystack webhook processing error:', err instanceof Error ? err.message : err); await db.update(s.webhookEvents).set({ organizationId: orgId, status: 'failed', payloadSummary: `${eventType} failed processing` }).where(eq(s.webhookEvents.id, eventId)).catch((e) => console.error('Webhook failure event insert failed:', e instanceof Error ? e.message : e)); return { status: 500, body: { error: 'Webhook processing error.' } }; }
-    });
+      } catch (err) { console.error('Paystack webhook processing error:', err instanceof Error ? err.message : err); await bypassScope(() => db.update(s.webhookEvents).set({ organizationId: orgId, status: 'failed', payloadSummary: `${eventType} failed processing` }).where(eq(s.webhookEvents.id, eventId)).catch((e) => console.error('Webhook failure event insert failed:', e instanceof Error ? e.message : e))); return { status: 500, body: { error: 'Webhook processing error.' } }; }
+    })();
     res.status(result.status).json(result.body);
   };
+}
+
+function disputeResolutionLost(resolution: string): boolean {
+  const normalized = (resolution || '').trim().toLowerCase();
+  if (!normalized) return false;
+  const lostOutcomes = new Set(['refunded', 'lost', 'chargeback', 'accepted', 'accept', 'refund', 'merchant_lost', 'dispute_lost']);
+  // Exact outcome match only: substring matches such as "chargeback_won" or
+  // "refund_declined" (merchant won) must keep revenue.
+  return lostOutcomes.has(normalized);
+}
+
+async function revokeSubscriptionAfterRefund(organizationId: string, reason: string, reference?: string): Promise<void> {
+  try {
+    const [sub] = await db.select({ paystackSubscriptionCode: s.subscriptions.paystackSubscriptionCode }).from(s.subscriptions).where(eq(s.subscriptions.organizationId, organizationId)).limit(1);
+    if (sub?.paystackSubscriptionCode) {
+      const parsed = splitPaystackSubscriptionCode(sub.paystackSubscriptionCode);
+      if (parsed) {
+        await disablePaystackSubscription({ code: parsed.code, emailToken: parsed.token }).catch(() => undefined);
+      }
+    }
+    await db.update(s.subscriptions).set({ status: 'cancelled', cancelAtPeriodEnd: true, cancelledReason: reason.slice(0, 400), seatLimit: 0, extraSeats: 0, addons: [], seatsUsed: 0, updatedAt: new Date() }).where(eq(s.subscriptions.organizationId, organizationId));
+    await syncSeatsUsed(organizationId).catch((e) => console.error('Seat re-sync after refund revocation failed:', e instanceof Error ? e.message : e));
+    await appendAuditEvent({ organizationId, actorUserId: null, actorLabel: 'Paystack Webhook', action: 'billing.subscription_revoked_refund', resourceType: 'subscription', resourceId: organizationId, summary: `Access revoked after refund${reference ? ` (${reference})` : ''}: ${reason}; seats and entitlements re-synced to cancelled state.`, isDemo: false });
+  } catch (err) {
+    console.error('Refund revocation failed:', err instanceof Error ? err.message : err);
+  }
 }
 
 export function createBillingRouter(): Router {
@@ -322,7 +503,7 @@ export function createBillingRouter(): Router {
       const actor = req.actor!;
       const parsed = quoteSchema.safeParse(req.body);
       if (!parsed.success) {
-        res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid quote parameters.' });
+        res.status(400).json({ error: firstFieldMessage(parsed.error, 'Invalid quote parameters.') });
         return;
       }
       const d = parsed.data;
@@ -341,6 +522,8 @@ export function createBillingRouter(): Router {
         promoDiscountPercent: promo.discountPercent,
         promoCode: promo.code,
         currentMonthlyUsd: sub && sub.status === 'active' ? sub.monthlyPriceUsd : 0,
+        currentRenewsAt: sub && sub.status === 'active' ? sub.renewsAt : null,
+        currentBillingCycle: sub && sub.status === 'active' ? (sub.billingCycle as BillingCycle) : null,
       });
 
       const curDef = CURRENCIES[quote.currency];
@@ -373,7 +556,7 @@ export function createBillingRouter(): Router {
       });
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) {
-        res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid billing profile.' });
+        res.status(400).json({ error: firstFieldMessage(parsed.error, 'Invalid billing profile.') });
         return;
       }
       const [existing] = await db
@@ -428,7 +611,7 @@ export function createBillingRouter(): Router {
       });
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) {
-        res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid checkout payload.' });
+        res.status(400).json({ error: firstFieldMessage(parsed.error, 'Invalid checkout payload.') });
         return;
       }
       const d = parsed.data;
@@ -456,6 +639,8 @@ export function createBillingRouter(): Router {
         promoDiscountPercent: promo.discountPercent,
         promoCode: promo.code,
         currentMonthlyUsd: sub && sub.status === 'active' ? sub.monthlyPriceUsd : 0,
+        currentRenewsAt: sub && sub.status === 'active' ? sub.renewsAt : null,
+        currentBillingCycle: sub && sub.status === 'active' ? (sub.billingCycle as BillingCycle) : null,
       });
 
       const curDef = CURRENCIES[quote.currency];
@@ -512,9 +697,32 @@ export function createBillingRouter(): Router {
         });
         return;
       }
+      // Local dev must never mint a live payment page from `.env` defaults: a
+      // real charge needs PAYSTACK_FORCE_LIVE=true (production NODE_ENV aside).
+      if (getPaystackSecret().startsWith('sk_live_') && !livePaystackInitializationAllowed()) {
+        res.status(503).json({
+          error: 'Live Paystack initialization is refused outside production without PAYSTACK_FORCE_LIVE=true. Point PAYSTACK_SECRET_KEY at a test secret (PAYSTACK_MODE=test) for local checkout; no payment was initialized.',
+          code: 'PAYSTACK_LIVE_REFUSED',
+        });
+        return;
+      }
 
       const callbackUrl = `${getAppOrigin(req)}/org/checkout?reference=${encodeURIComponent(reference)}`;
-      const planCode = await ensurePaystackPlan({ name: paystackPlanName({ organizationId: actor.organizationId, planKey: quote.planKey as PlanKey, billingCycle: quote.billingCycle, totalSeats: quote.totalSeats, addonKeys: quote.addonKeys, currency: settlementCurrency }), interval: quote.billingCycle === 'annual' ? 'annually' : 'monthly', amountMinor: settlementAmountMinor, currency: settlementCurrency });
+      // Recurring plan price is the catalog price for this config (seats/addons/
+      // cycle/currency) without promo or proration; promo/proration are one-off
+      // line items on the first charge only, so the subscription renews at the
+      // charged plan price instead of a discounted amount baked into recurrence.
+      const recurringQuote = calculateBillingQuote({
+        planKey: quote.planKey,
+        billingCycle: quote.billingCycle,
+        currency: quote.currency as CurrencyCode,
+        extraSeats: quote.extraSeats,
+        addonKeys: quote.addonKeys,
+      });
+      const recurringCurDef = CURRENCIES[recurringQuote.currency];
+      const recurringSettlementCurrency = recurringCurDef.paystackSupported ? recurringQuote.currency : 'USD';
+      const recurringSettlementAmountMinor = recurringCurDef.paystackSupported ? recurringQuote.totalMinor : recurringQuote.totalUsd * 100;
+      const planCode = await ensurePaystackPlan({ name: paystackPlanName({ organizationId: actor.organizationId, planKey: quote.planKey as PlanKey, billingCycle: quote.billingCycle, totalSeats: quote.totalSeats, addonKeys: quote.addonKeys, currency: settlementCurrency, amountMinor: recurringSettlementAmountMinor }), interval: quote.billingCycle === 'annual' ? 'annually' : 'monthly', amountMinor: recurringSettlementAmountMinor, currency: settlementCurrency });
       const init = await initializePaystackTransaction({
         email: customerEmail,
         amountMinor: settlementAmountMinor,
@@ -522,7 +730,7 @@ export function createBillingRouter(): Router {
         reference,
         callbackUrl,
         planCode,
-        channels: [d.channel, 'card', 'bank_transfer'].filter((v, i, arr) => arr.indexOf(v) === i),
+        channels: [d.channel].filter((v, i, arr) => arr.indexOf(v) === i),
         metadata: {
           organization_id: actor.organizationId,
           plan_key: quote.planKey,
@@ -678,7 +886,13 @@ export function createBillingRouter(): Router {
       }
 
       const verified = await verifyPaystackTransaction(reference);
-      if (verified.status === 'success' && verified.currency.toUpperCase() === tx.currency.toUpperCase() && verified.amount >= tx.amountMinor) {
+      if (verified.status === 'success' && verified.currency.toUpperCase() === tx.currency.toUpperCase() && verified.amount !== tx.amountMinor) {
+        await recordSecurityEvent({ organizationId: actor.organizationId, severity: 'medium', eventType: 'billing.charge_amount_mismatch', summary: `Checkout verify rejected ${reference}: paid ${verified.currency} ${verified.amount} does not equal expected ${tx.currency} ${tx.amountMinor}; no grant issued.` });
+        await db.update(s.paystackTransactions).set({ status: 'failed', gatewayResponse: 'Amount mismatch at verify' }).where(eq(s.paystackTransactions.id, tx.id));
+        res.json({ verified: false, status: 'amount_mismatch', error: 'Paid amount does not match the initialized transaction.' });
+        return;
+      }
+      if (verified.status === 'success' && verified.currency.toUpperCase() === tx.currency.toUpperCase() && verified.amount === tx.amountMinor) {
         const result = await activateSubscriptionFromTransaction(tx.id, {
           actorUserId: actor.userId,
           actorLabel: actor.displayName,
@@ -705,6 +919,99 @@ export function createBillingRouter(): Router {
     }
   });
 
+  router.post('/billing/seats/purchase', requireRole('org_admin', 'platform_admin'), async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      if (actor.isSandbox) {
+        res.status(403).json({ error: 'Sandbox workspaces purchase extra seats through the checkout flow.', code: 'USE_BILLING_CHECKOUT' });
+        return;
+      }
+      const schema = z.object({ seats: z.number().int().min(1).max(100) });
+      const parsed = schema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Provide a valid seat count to purchase.' });
+        return;
+      }
+      const [sub] = await db.select().from(s.subscriptions).where(eq(s.subscriptions.organizationId, actor.organizationId)).limit(1);
+      if (!sub) {
+        res.status(404).json({ error: 'Subscription not found.' });
+        return;
+      }
+      if (sub.status !== 'active' && sub.status !== 'trial') {
+        res.status(402).json({ error: `Subscription is ${sub.status}; extra seats require an active subscription. Renew or upgrade to continue.` });
+        return;
+      }
+      const planDef = BILLING_PLANS[(sub.planKey as PlanKey)] ?? BILLING_PLANS.professional;
+      const currentCapacity = typeof sub.seatLimit === 'number' ? sub.seatLimit : planDef.includedSeats;
+      const seats = parsed.data.seats;
+      if (currentCapacity + seats > planDef.includedSeats + planDef.maxExtraSeats) {
+        res.status(400).json({ error: `Your ${planDef.name} plan allows at most ${planDef.maxExtraSeats} extra seats in total.` });
+        return;
+      }
+      // Pro-rated extra-seat cost for the remainder of the current period.
+      const renewsRaw = sub.renewsAt instanceof Date ? sub.renewsAt : new Date(sub.renewsAt);
+      const cycle = sub.billingCycle === 'annual' ? 'annual' : 'monthly';
+      const periodDays = cycle === 'annual' ? 365 : 30;
+      const monthsOfCycle = cycle === 'annual' ? 12 : 1;
+      const remainingMs = Math.max(0, renewsRaw.getTime() - Date.now());
+      const fraction = Math.min(1, remainingMs / (periodDays * 86_400_000));
+      const monthsRemaining = fraction * monthsOfCycle;
+      const seatMonthly = cycle === 'annual' ? Math.round(planDef.extraSeatMonthlyUsd * 0.8) : planDef.extraSeatMonthlyUsd;
+      const proratedUsd = Math.max(1, Math.round(seats * seatMonthly * monthsRemaining));
+      const cur = CURRENCIES[(sub.currency || 'USD') as CurrencyCode] ?? CURRENCIES.USD;
+      const settlementCurrency = cur.paystackSupported ? cur.code : 'USD';
+      const settlementCur = CURRENCIES[settlementCurrency];
+      const amountMinor = settlementCurrency === cur.code ? Math.round(proratedUsd * cur.rateFromUsd * cur.minorFactor) : Math.round(proratedUsd * 100);
+      if (!isPaystackConfigured()) {
+        res.status(503).json({ error: 'Live Paystack billing requires PAYSTACK_SECRET_KEY.', code: 'PAYSTACK_NOT_CONFIGURED' });
+        return;
+      }
+      if (getPaystackSecret().startsWith('sk_live_') && !livePaystackInitializationAllowed()) {
+        res.status(503).json({ error: 'Live Paystack initialization is refused outside production without PAYSTACK_FORCE_LIVE=true; no charge was initialized.', code: 'PAYSTACK_LIVE_REFUSED' });
+        return;
+      }
+      const ym = new Date().toISOString().slice(0, 7).replace('-', '');
+      const reference = `TSR-SEAT-${ym}-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+      const [profile] = await db.select({ billingEmail: s.billingProfiles.billingEmail }).from(s.billingProfiles).where(eq(s.billingProfiles.organizationId, actor.organizationId)).limit(1);
+      const customerEmail = profile?.billingEmail || actor.email;
+      const init = await initializePaystackTransaction({
+        email: customerEmail,
+        amountMinor,
+        currency: settlementCurrency,
+        reference,
+        callbackUrl: `${getAppOrigin(req)}/org/checkout?reference=${encodeURIComponent(reference)}`,
+        channels: ['card', 'bank_transfer', 'bank', 'ussd', 'mobile_money'],
+        metadata: { organization_id: actor.organizationId, seat_purchase: seats, plan_key: sub.planKey },
+      });
+      await db.insert(s.paystackTransactions).values({
+        id: `ptx_${crypto.randomBytes(6).toString('hex')}`,
+        organizationId: actor.organizationId,
+        userId: actor.userId,
+        reference: init.reference,
+        planKey: sub.planKey as string,
+        billingCycle: sub.billingCycle,
+        currency: settlementCurrency,
+        amountMinor,
+        amountUsd: proratedUsd,
+        extraSeats: seats,
+        addons: [],
+        promoCode: null,
+        discountMinor: 0,
+        channel: 'card',
+        status: 'initialized',
+        mode: 'live',
+        authorizationUrl: init.authorizationUrl,
+        accessCode: init.accessCode,
+        gatewayResponse: 'Initialized extra-seat purchase with Paystack',
+        isDemo: false,
+      }).returning();
+      res.status(201).json({ reference: init.reference, authorizationUrl: init.authorizationUrl, seats, proratedUsd, settlementCurrency, amountMinor, monthsRemaining });
+    } catch (err) {
+      console.error('Seat purchase initialize failed:', err instanceof Error ? err.message : err);
+      res.status(502).json({ error: 'Unable to initialize extra-seat purchase.' });
+    }
+  });
+
   router.post('/billing/subscription/cancel', requireRole('org_admin', 'platform_admin'), async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
@@ -717,6 +1024,18 @@ export function createBillingRouter(): Router {
       if (!updated) {
         res.status(404).json({ error: 'Subscription not found.' });
         return;
+      }
+      // Merchant cancel must stop Paystack subscription renewals at period end;
+      // without disabling the remote subscription the next renewal charge would
+      // silently undo the scheduled cancellation.
+      if (!actor.isSandbox && updated.paystackSubscriptionCode) {
+        const parsed = splitPaystackSubscriptionCode(updated.paystackSubscriptionCode);
+        if (parsed) {
+          const disabled = await disablePaystackSubscription({ code: parsed.code, emailToken: parsed.token }).catch(() => ({ disabled: false, message: 'Paystack disable request failed' }));
+          if (!disabled.disabled) {
+            console.error('Paystack subscription disable failed for cancel:', disabled.message);
+          }
+        }
       }
       await appendAuditEvent({
         organizationId: actor.organizationId,

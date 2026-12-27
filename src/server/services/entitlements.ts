@@ -24,6 +24,7 @@ export interface Entitlement {
   seatLimit: number;
   extraSeats: number;
   subscriptionStatus: string;
+  addons: string[];
 }
 
 export type JsonRes = { status: (code: number) => { json: (body: unknown) => void } };
@@ -46,6 +47,7 @@ export async function loadEntitlement(organizationId: string): Promise<Entitleme
       seatLimit: typeof sub.seatLimit === 'number' ? sub.seatLimit : 0,
       extraSeats: typeof sub.extraSeats === 'number' ? sub.extraSeats : 0,
       subscriptionStatus: sub.status,
+      addons: Array.isArray(sub.addons) ? (sub.addons as string[]) : [],
     };
   }
   const [org] = await db
@@ -60,6 +62,7 @@ export async function loadEntitlement(organizationId: string): Promise<Entitleme
     seatLimit: planDef.includedSeats,
     extraSeats: 0,
     subscriptionStatus: 'none',
+    addons: [],
   };
   });
 }
@@ -206,7 +209,7 @@ export async function listUsage(organizationId: string, periodLabel: string = cu
     for (const row of rows) if (!byMetric.has(row.metricKey)) byMetric.set(row.metricKey, row);
     return USAGE_METRIC_KEYS.map((metricKey) => {
       const row = byMetric.get(metricKey);
-      const limitValue = usageLimitForPlan(planKey, metricKey);
+      const limitValue = usageLimitForPlan(planKey, metricKey, ent?.addons ?? []);
       const quantity = typeof row?.quantity === 'number' ? row.quantity : 0;
       const meta = usageMetricLabel(metricKey);
       return {
@@ -231,6 +234,15 @@ export async function currentUsage(organizationId: string, metricKey: string): P
 
 /** Rejects with 402 when the org is at/over its plan allowance for the metric. */
 export async function usageGate(res: JsonRes, organizationId: string, metricKey: string): Promise<boolean> {
+  const ent = await loadEntitlement(organizationId);
+  if (ent && ent.subscriptionStatus !== 'none' && ent.subscriptionStatus !== 'active' && ent.subscriptionStatus !== 'trial') {
+    res.status(402).json({
+      error: `Subscription is ${ent.subscriptionStatus}; paid usage meters require an active subscription. Renew or upgrade to continue.`,
+      code: 'SUBSCRIPTION_INACTIVE',
+      metricKey,
+    });
+    return false;
+  }
   const row = await currentUsage(organizationId, metricKey);
   if (!row) return true;
   if (!Number.isFinite(row.limitValue)) return true;
@@ -263,7 +275,7 @@ export async function incrementUsage(
 ): Promise<number> {
   return bypassScope(async () => {
     const ent = await loadEntitlement(organizationId);
-    const limitValue = usageLimitForPlan(ent?.planKey ?? 'professional', metricKey);
+    const limitValue = usageLimitForPlan(ent?.planKey ?? 'professional', metricKey, ent?.addons ?? []);
     if (!Number.isFinite(limitValue)) return 0;
     const [existing] = await db
       .select()
@@ -346,10 +358,12 @@ export async function syncUsageLimits(
   organizationId: string,
   planKeyOverride?: PlanKey,
   periodLabel: string = currentPeriodLabel(),
+  addons: readonly string[] = [],
 ): Promise<UsageRow[]> {
   await bypassScope(async () => {
     const ent = planKeyOverride ? null : await loadEntitlement(organizationId);
     const planKey = planKeyOverride ?? ent?.planKey ?? 'professional';
+    const effectiveAddons = addons.length > 0 ? addons : (ent?.addons ?? []);
     const existingRows = await db
       .select()
       .from(s.usageRecords)
@@ -357,7 +371,7 @@ export async function syncUsageLimits(
     const byMetric = new Map(existingRows.map((row) => [row.metricKey, row]));
     const activeCount = await activeAgentCount(organizationId);
     for (const metricKey of USAGE_METRIC_KEYS) {
-      const limitValue = usageLimitForPlan(planKey, metricKey);
+      const limitValue = usageLimitForPlan(planKey, metricKey, effectiveAddons);
       const existing = byMetric.get(metricKey);
       const quantity = metricKey === 'active_agents' ? activeCount : existing?.quantity ?? 0;
       if (existing) {
@@ -379,6 +393,19 @@ export async function syncUsageLimits(
     }
   });
   return listUsage(organizationId, periodLabel);
+}
+
+/** Maintains subscriptions.seatsUsed as the count of active seat-consuming members. */
+export async function syncSeatsUsed(organizationId: string): Promise<number> {
+  return bypassScope(async () => {
+    const memberRows = await db
+      .select({ roleKey: s.organizationMembers.roleKey, status: s.organizationMembers.status })
+      .from(s.organizationMembers)
+      .where(eq(s.organizationMembers.organizationId, organizationId));
+    const activeSeats = memberRows.filter((m) => m.status === 'active' && roleConsumesSeat(m.roleKey)).length;
+    await db.update(s.subscriptions).set({ seatsUsed: activeSeats, updatedAt: new Date() }).where(eq(s.subscriptions.organizationId, organizationId));
+    return activeSeats;
+  });
 }
 
 export async function countActiveStandingIntents(organizationId: string, excludeIntentId?: string): Promise<number> {

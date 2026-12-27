@@ -17,7 +17,10 @@ interface AuthContextValue {
   me: MeResponse | null;
   error: string | null;
   refreshMe: () => Promise<MeResponse | null>;
-  signInEmail: (email: string, password: string, refCode?: string) => Promise<MeResponse | null>;
+  signInEmail: (email: string, password: string, refCode?: string, code?: string) => Promise<MeResponse | null>;
+  mfaPending: { email: string; password: string; refCode: string } | null;
+  submitMfaCode: (code: string) => Promise<MeResponse | null>;
+  clearMfaPending: () => void;
   signUpEmail: (
     displayName: string,
     email: string,
@@ -41,6 +44,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [authenticating, setAuthenticating] = useState(false);
   const [me, setMe] = useState<MeResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [mfaPending, setMfaPending] = useState<{ email: string; password: string; refCode: string } | null>(null);
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -102,20 +106,26 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [refreshMe]);
 
   const signInEmail = useCallback(
-    async (email: string, password: string, refCode?: string): Promise<MeResponse | null> => {
+    async (email: string, password: string, refCode?: string, code?: string): Promise<MeResponse | null> => {
       setAuthenticating(true);
       setError(null);
       try {
         setSandboxToken(null);
         setSsoSessionToken(null);
-        const data = await apiJson<{ token?: string }>('/api/public/auth/sign-in', {
+        const data = await apiJson<{ token?: string; mfaRequired?: boolean }>('/api/public/auth/sign-in', {
           method: 'POST',
-          body: JSON.stringify({ email, password, ref: refCode || '' }),
+          body: JSON.stringify({ email, password, ref: refCode || '', ...(code ? { code } : {}) }),
         });
         if (!data.token) throw new Error('Sign-in did not return a session token.');
         setSsoSessionToken(data.token);
         return await refreshMe();
       } catch (err) {
+        const details = (err as { details?: { mfaRequired?: boolean } })?.details;
+        if (details?.mfaRequired) {
+          if (mountedRef.current) setMfaPending({ email, password, refCode: refCode || '' });
+          setAuthenticating(false);
+          return null;
+        }
         if (mountedRef.current) setError(err instanceof Error ? err.message : 'Unable to sign in.');
         return null;
       } finally {
@@ -124,6 +134,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     },
     [refreshMe],
   );
+
+  const submitMfaCode = useCallback(
+    async (code: string): Promise<MeResponse | null> => {
+      const pending = mfaPending;
+      if (!pending) return null;
+      const result = await signInEmail(pending.email, pending.password, pending.refCode, code);
+      if (result) setMfaPending(null);
+      return result;
+    },
+    [signInEmail, mfaPending],
+  );
+
+  const clearMfaPending = useCallback(() => {
+    setMfaPending(null);
+  }, []);
 
   const signUpEmail = useCallback(
     async (
@@ -274,6 +299,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         resetSandbox,
         signOutAll,
         clearError,
+        mfaPending,
+        submitMfaCode,
+        clearMfaPending,
       }}
     >
       {children}

@@ -10,6 +10,7 @@ import { appendAuditEvent } from '../services/audit.ts';
 import { generateTotpSecret, otpauthUri, verifyTotp } from '../../domain/mfaTotp.ts';
 import { encryptMfaSecret, decryptMfaSecret, mfaEncryptionConfigured } from '../services/mfaSecrets.ts';
 import { consumeTotpStep } from '../services/mfaChallenge.ts';
+import { isLocked, recordFailure, resetFailures } from '../services/lockout.ts';
 
 const ISSUER = (process.env['APP_NAME'] || 'Tessera').trim() || 'Tessera';
 const MFA_WINDOW_STEPS = 1;
@@ -48,6 +49,10 @@ export function createMfaRouter(): Router {
       const [userRow] = await db.select().from(s.users).where(eq(s.users.id, req.actor!.userId));
       if (userRow?.mfaEnabled) {
         res.status(409).json({ error: 'MFA is already enabled. Disable it first to re-enroll.' });
+        return;
+      }
+      if (userRow?.mfaPendingSecret) {
+        res.status(409).json({ error: 'Complete or cancel the pending enrollment before starting a new one.' });
         return;
       }
       const secret = generateTotpSecret(20);
@@ -96,8 +101,14 @@ export function createMfaRouter(): Router {
           res.status(503).json({ configured: false, error: 'Unable to decrypt the pending enrollment secret.' });
           return;
         }
+        const lockKey = `mfa:${actor.userId}`;
+        if (isLocked(lockKey)) {
+          res.status(429).json({ error: 'Too many invalid authenticator codes. Try again later.' });
+          return;
+        }
         const result = verifyTotp(pendingSecret, code, MFA_WINDOW_STEPS);
         if (!result.valid) {
+          recordFailure(lockKey);
           await appendAuditEvent({
             organizationId: actor.organizationId,
             actorUserId: actor.userId,
@@ -113,6 +124,11 @@ export function createMfaRouter(): Router {
           res.status(400).json({ error: 'Invalid authenticator code. Check your device clock and try again.' });
           return;
         }
+        if (typeof result.matchedStep === 'number' && !consumeTotpStep(actor.userId, result.matchedStep)) {
+          res.status(400).json({ error: 'This authenticator code was already used. Wait for the next code.' });
+          return;
+        }
+        resetFailures(lockKey);
         await db
           .update(s.users)
           .set({
@@ -144,8 +160,14 @@ export function createMfaRouter(): Router {
           res.status(503).json({ configured: false, error: 'Unable to decrypt the MFA secret.' });
           return;
         }
+        const lockKey = `mfa:${actor.userId}`;
+        if (isLocked(lockKey)) {
+          res.status(429).json({ error: 'Too many invalid authenticator codes. Try again later.' });
+          return;
+        }
         const result = verifyTotp(storedSecret, code, MFA_WINDOW_STEPS);
         if (!result.valid) {
+          recordFailure(lockKey);
           await appendAuditEvent({
             organizationId: actor.organizationId,
             actorUserId: actor.userId,
@@ -161,6 +183,7 @@ export function createMfaRouter(): Router {
           res.status(400).json({ error: 'Invalid authenticator code.' });
           return;
         }
+        resetFailures(lockKey);
         if (typeof result.matchedStep === 'number' && !consumeTotpStep(actor.userId, result.matchedStep)) {
           res.status(400).json({ error: 'This authenticator code was already used. Wait for the next code.' });
           return;
@@ -200,8 +223,14 @@ export function createMfaRouter(): Router {
         res.status(503).json({ configured: false, error: 'Unable to decrypt the MFA secret.' });
         return;
       }
+      const lockKey = `mfa:${actor.userId}`;
+      if (isLocked(lockKey)) {
+        res.status(429).json({ error: 'Too many invalid authenticator codes. Try again later.' });
+        return;
+      }
       const result = verifyTotp(storedSecret, parsed.data.code, MFA_WINDOW_STEPS);
       if (!result.valid) {
+        recordFailure(lockKey);
         await appendAuditEvent({
           organizationId: actor.organizationId,
           actorUserId: actor.userId,
@@ -217,6 +246,7 @@ export function createMfaRouter(): Router {
         res.status(400).json({ error: 'Invalid authenticator code.' });
         return;
       }
+      resetFailures(lockKey);
       await db
         .update(s.users)
         .set({ mfaEnabled: false, mfaSecret: null, mfaPendingSecret: null, updatedAt: new Date() })

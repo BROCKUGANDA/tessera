@@ -117,7 +117,7 @@ export const PUBLIC_ROUTES: Record<string, RouteSeoEntry> = {
   '/pricing': {
     title: 'Pricing & Editions — Professional, Team, Network, Enterprise | Tessera',
     description:
-      'Transparent Tessera pricing: Professional $95/mo, Team $490/mo, Network $1,400/mo and Enterprise $4,200/mo. Compare seats, active intentions, retention, SSO/SCIM and usage allowances. Never paid introduction priority.',
+      'Transparent Tessera pricing: Professional $95/mo, Team $490/mo, Network $1,400/mo and Enterprise $4,200/mo. Compare seats, active standing intentions, retention, SSO/SCIM and usage allowances. Never paid introduction priority.',
     keywords:
       'Tessera pricing, relationship intelligence pricing, private network software pricing, consent platform plans, enterprise SSO plans',
     priority: 0.9,
@@ -363,6 +363,7 @@ export function getSeoDocument(pathname: string): SeoDocument {
   const isAuthArea = path.startsWith('/auth');
   let title = 'Page Not Found — Tessera';
   if (authTitle) title = authTitle;
+  else if (path === '/dashboard') title = AUTH_TITLES['/auth/sign-in'] ?? 'Sign In — Tessera';
   else if (isPrivateArea) title = 'Workspace — Tessera';
   else if (isAuthArea) title = 'Account Access — Tessera';
 

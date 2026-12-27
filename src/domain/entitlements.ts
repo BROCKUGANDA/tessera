@@ -15,8 +15,7 @@ export type PlanFeature =
   | 'complianceWorkbench' // pricing row "Compliance readiness workbench" (Network+)
   | 'oidcSso' // pricing row SSO/OIDC/SCIM "OIDC ready" (Network+)
   | 'samlScim' // pricing row SSO/OIDC/SCIM "SAML + SCIM 2.0" (Enterprise)
-  | 'curatedSalonsReferrals' // BILLING_PLANS.network highlight "Curated salons & referral links"
-  | 'dedicatedA2aTrustReview'; // BILLING_PLANS.enterprise highlight "Dedicated A2A trust review"
+  | 'curatedSalonsReferrals'; // BILLING_PLANS.network highlight "Curated salons & referral links"
 
 export const PLAN_FEATURE_MIN_PLAN: Record<PlanFeature, PlanKey> = {
   csvVcardImport: 'team',
@@ -26,7 +25,6 @@ export const PLAN_FEATURE_MIN_PLAN: Record<PlanFeature, PlanKey> = {
   oidcSso: 'network',
   samlScim: 'enterprise',
   curatedSalonsReferrals: 'network',
-  dedicatedA2aTrustReview: 'enterprise',
 };
 
 const PLAN_RANK: Record<PlanKey, number> = { professional: 0, team: 1, network: 2, enterprise: 3 };
@@ -50,17 +48,24 @@ export const PLAN_RETENTION_DAY_CAPS: Record<PlanKey, number> = {
   professional: 90,
   team: 365,
   network: 730,
-  enterprise: 3650,
+  // Enterprise: 10 calendar years. A fixed 3650 days falls up to three days
+  // short across leap years, so the cap is derived calendar-aware below.
+  enterprise: 3653,
 };
 
-export function planRetentionCapDays(planKey: PlanKey | string | null | undefined): number {
+export function planRetentionCapDays(planKey: PlanKey | string | null | undefined, from: Date = new Date()): number {
   const plan = planKey as PlanKey;
-  if (plan in PLAN_RETENTION_DAY_CAPS) return PLAN_RETENTION_DAY_CAPS[plan];
+  if (plan in PLAN_RETENTION_DAY_CAPS) {
+    if (plan !== 'enterprise') return PLAN_RETENTION_DAY_CAPS[plan];
+    const end = new Date(from.getTime());
+    end.setFullYear(end.getFullYear() + 10);
+    return Math.max(3650, Math.round((end.getTime() - from.getTime()) / 86_400_000));
+  }
   return 365;
 }
 
-export function clampRetentionDays(planKey: PlanKey | string | null | undefined, days: number): number {
-  const cap = planRetentionCapDays(planKey);
+export function clampRetentionDays(planKey: PlanKey | string | null | undefined, days: number, from: Date = new Date()): number {
+  const cap = planRetentionCapDays(planKey, from);
   return Math.max(30, Math.min(cap, Math.floor(days)));
 }
 
@@ -153,12 +158,18 @@ export const PLAN_USAGE_LIMITS: Record<PlanKey, Record<UsageMetricKey, number>> 
   },
 };
 
-export function usageLimitForPlan(planKey: PlanKey | string | null | undefined, metricKey: string): number {
+export function usageLimitForPlan(planKey: PlanKey | string | null | undefined, metricKey: string, addons: readonly string[] = []): number {
   const plan = (planKey && planKey in PLAN_USAGE_LIMITS ? planKey : 'professional') as PlanKey;
   const limits = PLAN_USAGE_LIMITS[plan];
-  if (metricKey in limits) return limits[metricKey as UsageMetricKey];
-  return 0;
+  let base = metricKey in limits ? limits[metricKey as UsageMetricKey] : 0;
+  if (addons.includes('a2a_relay') && metricKey === 'a2a_requests' && Number.isFinite(base) && base > 0) {
+    base = base * ADDON_USAGE_BOOST.a2a_relay;
+  }
+  return base;
 }
+
+/** Paid add-ons lift metered allowances; a2a_relay raises federated overlap query quotas. */
+export const ADDON_USAGE_BOOST: Record<string, number> = { a2a_relay: 3 };
 
 export function formatUsageLimit(limit: number): string {
   if (!Number.isFinite(limit)) return 'Unlimited';
@@ -177,5 +188,7 @@ export function usageBarPercent(quantity: number, limitValue: number): number {
 
 export function usageOverLimit(quantity: number, limitValue: number): boolean {
   if (!Number.isFinite(limitValue)) return false;
-  return limitValue <= 0 ? quantity > 0 || limitValue === 0 : quantity >= limitValue;
+  // Zero allowance: over limit only once something is actually used; zero usage
+  // on a not-included meter must not render over-limit (display-only flag).
+  return limitValue <= 0 ? quantity > 0 : quantity >= limitValue;
 }

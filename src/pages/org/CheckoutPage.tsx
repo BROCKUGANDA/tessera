@@ -549,7 +549,9 @@ export function CheckoutPage() {
                           <p className="text-[11px] text-ink-muted">{addon.description}</p>
                         </div>
                       </div>
-                      <span className="font-mono text-xs tabular-nums text-ink shrink-0">+${addon.monthlyUsd}/mo</span>
+                      <span className="font-mono text-xs tabular-nums text-ink shrink-0">
+                        {`+${billingCycle === 'annual' ? Math.round(addon.monthlyUsd * 0.8) : addon.monthlyUsd}/mo`}
+                      </span>
                     </label>
                   );
                 })}

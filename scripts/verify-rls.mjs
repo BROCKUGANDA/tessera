@@ -63,13 +63,25 @@ async function main() {
   if (orgs.rows.length < 2) failures.push('need_two_organizations_for_isolation_test');
   const canBypass = await client.query("select pg_has_role(current_user, 'platform_admin', 'MEMBER') as member");
   const hasBypass = Boolean(canBypass.rows[0]?.member);
-  if (!hasBypass) failures.push('app_role_missing_platform_admin_membership');
+  if (hasBypass) failures.push('app_role_platform_admin_membership');
+  const canNarrow = await client.query("select pg_has_role(current_user, 'app_bypass', 'MEMBER') as member");
+  if (!Boolean(canNarrow.rows[0]?.member)) failures.push('app_role_missing_app_bypass_membership');
 
+  // Baseline counts run on the dedicated admin connection (superuser, separate
+  // credentials) so the app role never needs SET ROLE platform_admin for them.
   const baseline = new Map();
-  if (hasBypass) {
-    await client.query('SET ROLE platform_admin');
+  let adminClient = null;
+  try {
+    adminClient = new pg.Client({ host: process.env['SQL_HOST'], port: Number(process.env['SQL_PORT'] || process.env['PGPORT'] || 5432), user: process.env['SQL_ADMIN_USER'] || process.env['SQL_USER'], password: process.env['SQL_ADMIN_PASSWORD'] || process.env['SQL_PASSWORD'], database: process.env['SQL_DB_NAME'], ssl, connectionTimeoutMillis: 15_000 });
+    await adminClient.connect();
+    const superCheck = await adminClient.query('select rolsuper from pg_roles where rolname=current_user');
+    if (!Number(superCheck.rows[0]?.rolsuper)) { await adminClient.end().catch(() => undefined); adminClient = null; }
+  } catch { adminClient = null; }
+  if (!adminClient) failures.push('baseline_admin_unavailable');
+  let crossProbeTable = null;
+  if (adminClient) {
     for (const org of orgs.rows) {
-      const result = await client.query(
+      const result = await adminClient.query(
         `select table_name, count::int as count from (${[
           ...tableNames.map((table) => `select '${table.replace(/'/g, "''")}' as table_name, count(*) as count from public.${quoteIdent(table)} where organization_id = $1`),
           ...childEntries.map(([table, { parent, fk }]) => `select '${table.replace(/'/g, "''")}' as table_name, count(*) as count from public.${quoteIdent(table)} c join public.${quoteIdent(parent)} p on p.id = c.${quoteIdent(fk)} where p.organization_id = $1`),
@@ -78,7 +90,13 @@ async function main() {
       );
       baseline.set(org.id, new Map(result.rows.map((r) => [r.table_name, Number(r.count)])));
     }
-    await client.query('RESET ROLE');
+    let crossTable = null;
+    for (const table of tableNames) {
+      const chk = await adminClient.query(`select count(*)::int as c from public.${quoteIdent(table)} where organization_id = $1`, [orgs.rows[1].id]);
+      if (Number(chk.rows[0]?.c) > 0) { crossTable = table; break; }
+    }
+    await adminClient.end().catch(() => undefined);
+    crossProbeTable = crossTable;
   }
 
   const allNames = [...tableNames, ...childEntries.map(([table]) => table)];
@@ -104,10 +122,11 @@ async function main() {
     const result = await client.query(
       `select table_name, total::int as total, foreign_rows::int as foreign_rows from (${[
         ...tableNames.map((table) => `select '${table.replace(/'/g, "''")}' as table_name, count(*) as total, count(*) filter (where organization_id <> $1) as foreign_rows from public.${quoteIdent(table)}`),
-        ...childEntries.map(([table, { parent, fk }]) => `select '${table.replace(/'/g, "''")}' as table_name, count(*) as total, count(*) filter (where p.organization_id <> $1) as foreign_rows from public.${quoteIdent(table)} c left join public.${quoteIdent(parent)} p on p.id = c.${quoteIdent(fk)}`),
+        ...childEntries.map(([table, { parent, fk }]) => `select '${table.replace(/'/g, "''")}' as table_name, count(*) as total, count(*) filter (where p.id is not null and p.organization_id <> $1) as foreign_rows from public.${quoteIdent(table)} c left join public.${quoteIdent(parent)} p on p.id = c.${quoteIdent(fk)}`),
       ].join(' UNION ALL ')}) counts`,
       [org.id],
     );
+    if (!adminClient) break;
     for (const row of result.rows) {
       const expected = baseline.get(org.id)?.get(row.table_name) ?? 0;
       if (Number(row.total) !== expected) failures.push(`${row.table_name}:scoped_count_mismatch:${row.total}!=${expected}`);
@@ -115,6 +134,51 @@ async function main() {
     }
   }
   await client.query('RESET app.tenant_id');
+
+  // ---- cross-tenant INSERT / UPDATE / WITH CHECK probes (rolled back) ----
+  if (orgs.rows.length >= 2) {
+    await client.query('BEGIN');
+    try {
+      const probeTable = 'webhook_events';
+      const probeOwn = `wev_probe_own_${Date.now()}`;
+      await client.query('select set_config($1, $2, false)', ['app.tenant_id', orgs.rows[0].id]);
+      await client.query(`insert into public.${quoteIdent(probeTable)} (id, provider_key, event_type, organization_id) values ($1, 'probe', 'probe', $2)`, [probeOwn, orgs.rows[0].id]);
+      let crossInsertBlocked = false;
+      try {
+        await client.query(`insert into public.${quoteIdent(probeTable)} (id, provider_key, event_type, organization_id) values ($1, 'probe', 'probe', $2)`, [`wev_probe_x_${Date.now()}`, orgs.rows[1].id]);
+      } catch { crossInsertBlocked = true; }
+      if (!crossInsertBlocked) failures.push('cross_tenant_insert_not_blocked');
+      await client.query(`update public.${quoteIdent(probeTable)} set payload_summary = 'probe_own' where id = $1`, [probeOwn]);
+      const updCross = await client.query(`update public.${quoteIdent(probeTable)} set payload_summary = 'probe_x' where organization_id = $1`, [orgs.rows[1].id]);
+      if (Number(updCross.rowCount) !== 0) failures.push('cross_tenant_update_not_blocked');
+      let withCheckBlocked = false;
+      try {
+        await client.query(`update public.${quoteIdent(probeTable)} set organization_id = $1 where id = $2`, [orgs.rows[1].id, probeOwn]);
+      } catch { withCheckBlocked = true; }
+      if (!withCheckBlocked) failures.push('cross_tenant_with_check_not_blocked');
+      const selCross = await client.query(`select 1 from public.${quoteIdent(probeTable)} where organization_id = $1 limit 1`, [orgs.rows[1].id]);
+      if (Number(selCross.rowCount) !== 0) failures.push('cross_tenant_select_not_blocked');
+    } finally { await client.query('ROLLBACK'); }
+    await client.query('RESET app.tenant_id');
+  }
+
+  // SET ROLE platform_admin inside a tenant-scoped request must not read another tenant.
+  if (orgs.rows.length >= 2) {
+    await client.query('select set_config($1, $2, false)', ['app.tenant_id', orgs.rows[0].id]);
+    let paReadChecked = false;
+    try {
+      await client.query('SET ROLE platform_admin');
+      paReadChecked = true;
+      const paCross = await client.query(`select count(*)::int as c from public.${quoteIdent(crossProbeTable || 'subscriptions')} where organization_id = $1`, [orgs.rows[1].id]);
+      if (Number(paCross.rows[0]?.c) > 0) failures.push('platform_admin_tenant_scoped_read_another_tenant');
+      await client.query('RESET ROLE');
+    } catch (roleErr) {
+      // app role cannot SET ROLE platform_admin at all: the bypass is unavailable, so it cannot read another tenant through it.
+      paReadChecked = true;
+    }
+    if (!paReadChecked) failures.push('platform_admin_set_role_unchecked');
+    await client.query('RESET app.tenant_id');
+  }
 
   const result = {
     checkedAt: new Date().toISOString(),

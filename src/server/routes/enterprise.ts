@@ -1,7 +1,9 @@
 import crypto from 'node:crypto';
 import { Router, type Request, type Response } from 'express';
-import { and, desc, eq, inArray } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
+import { firstFieldMessage } from '../zodFriendly.ts';
+import { localDevOrigin } from '../devOrigin.ts';
 import { db, scopeRequestTenant, bypassScope } from '../../db/index.ts';
 import * as s from '../../db/schema.ts';
 import { seedComplianceControlsForOrg } from '../../db/seedExpansion.ts';
@@ -17,16 +19,31 @@ import {
   hashSecretToken,
   validateExternalUrl,
   assertSafeOutboundUrl,
+  safeOutboundFetch,
 } from '../../domain/securityGuards.ts';
-import { encryptWebhookSecret, decryptWebhookSecret } from '../services/webhookSecrets.ts';
+import { encryptWebhookSecret } from '../services/webhookSecrets.ts';
+import { secretRotationGraceMs, signingSecretFor } from '../services/webhookDispatcher.ts';
+import type { WebhookEndpointLike } from '../services/webhookDispatcher.ts';
 import { contactImportRequestSchema } from '../services/contactImport.ts';
+import { mintEmailVerificationToken } from '../services/localAuth.ts';
 import { requireRole, type AuthedRequest } from '../middleware/auth.ts';
 import { appendAuditEvent } from '../services/audit.ts';
-import { fireAndForget, sendComplianceRequestConfirmationEmail, sendInvitationAcceptedEmail, sendInvitationEmail, sendOpsNotificationEmail, supportOpsEmail } from '../services/email.ts';
-import { featureGate, seatRoom } from '../services/entitlements.ts';
+import { fireAndForget, sendComplianceRequestConfirmationEmail, sendInvitationAcceptedEmail, sendInvitationEmail, sendOpsNotificationEmail, sendVerificationEmail, supportOpsEmail } from '../services/email.ts';
+import { featureGate, seatRoom, syncSeatsUsed } from '../services/entitlements.ts';
 import { roleConsumesSeat } from '../../domain/entitlements.ts';
 
 function getAppOrigin(req: Request): string {
+  const hostHeader = String(req.headers.host || '').trim();
+  const hostname = hostHeader.split(':')[0].toLowerCase();
+  const isLocalDev =
+    hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]' || hostname.endsWith('.localhost');
+  // Local dev follows the host the browser is actually on so spare-port
+  // journeys (checkout callback, OAuth redirect_uri, invitation links) stay on
+  // the booted origin; APP_URL still wins for production hostnames.
+  if (isLocalDev && hostHeader) {
+    const proto = (req.headers['x-forwarded-proto'] as string) || req.protocol || 'http';
+    return `${proto}://${hostHeader}`;
+  }
   const configured = (process.env['APP_URL'] || '').trim().replace(/\/$/, '');
   if (configured && configured.startsWith('http')) return configured;
   const proto = (req.headers['x-forwarded-proto'] as string) || req.protocol || 'http';
@@ -88,11 +105,15 @@ export function createScimRouter(): Router {
   // Verifies signed JWT bearer tokens (FortiOS-style gen-token):
   //   - HS256/384/512 with SCIM_JWT_SECRET (pre-shared key)
   //   - RS256/384/512 with SCIM_JWT_PUBLIC_KEY (certificate public key)
-  function verifyScimJwt(raw: string): { ok: boolean; reason?: string } {
+  // The token is only honored when its iss/aud/sub/tenant_id claims all match
+  // the configured SCIM tenant (SCIM_JWT_TENANT_ID), so a token minted by
+  // another service sharing the secret or certificate cannot provision a
+  // different tenant scope. iat/nbf are enforced: future-dated tokens reject.
+  function verifyScimJwt(raw: string, tenantId: string): { ok: boolean; reason?: string; tenantId?: string } {
     const parts = raw.split('.');
     if (parts.length !== 3) return { ok: false, reason: 'Malformed JWT.' };
     let header: { alg?: string };
-    let payload: { exp?: number; iat?: number };
+    let payload: Record<string, unknown>;
     try {
       header = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf8'));
       payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
@@ -101,6 +122,18 @@ export function createScimRouter(): Router {
     }
     if (typeof payload.exp !== 'number' || payload.exp <= 0) return { ok: false, reason: 'Token missing expiry.' };
     if (payload.exp * 1000 < Date.now()) return { ok: false, reason: 'Token expired.' };
+    const nowSec = Date.now() / 1000;
+    const skewSec = 30;
+    if (typeof payload.iat === 'number' && payload.iat > nowSec + skewSec) return { ok: false, reason: 'Token issued in the future.' };
+    if (typeof payload.nbf === 'number' && payload.nbf > nowSec + skewSec) return { ok: false, reason: 'Token not yet valid.' };
+    // Claim pinning: iss/aud/sub/tenant_id must be the configured SCIM tenant.
+    const tenantMatches = (value: unknown): boolean =>
+      value === tenantId || (Array.isArray(value) && value.includes(tenantId));
+    for (const name of ['iss', 'aud', 'sub', 'tenant_id'] as const) {
+      if (!tenantMatches(payload[name])) {
+        return { ok: false, reason: `Token ${name} claim does not match the configured SCIM tenant.` };
+      }
+    }
     const signingInput = Buffer.from(`${parts[0]}.${parts[1]}`);
     const signature = Buffer.from(parts[2], 'base64url');
     const alg = header.alg || '';
@@ -109,18 +142,32 @@ export function createScimRouter(): Router {
         const secret = (process.env['SCIM_JWT_SECRET'] || '').trim();
         if (!secret) return { ok: false, reason: 'SCIM_JWT_SECRET not configured.' };
         const expected = crypto.createHmac(alg === 'HS384' ? 'sha384' : alg === 'HS512' ? 'sha512' : 'sha256', secret).update(signingInput).digest();
-        return crypto.timingSafeEqual(expected, signature) ? { ok: true } : { ok: false, reason: 'Invalid signature.' };
+        if (expected.length !== signature.length || !crypto.timingSafeEqual(expected, signature)) {
+          return { ok: false, reason: 'Invalid signature.' };
+        }
+        return { ok: true, tenantId: String(payload.tenant_id) };
       }
       if (alg.startsWith('RS')) {
-        const publicKey = (process.env['SCIM_JWT_PUBLIC_KEY'] || '').replace(/\\n/g, '\n').trim();
+        const publicKey = scimPublicKeyPem();
         if (!publicKey) return { ok: false, reason: 'SCIM_JWT_PUBLIC_KEY not configured.' };
         const hash = alg === 'RS384' ? 'sha384' : alg === 'RS512' ? 'sha512' : 'sha256';
-        return crypto.verify(hash, signingInput, publicKey, signature) ? { ok: true } : { ok: false, reason: 'Invalid signature.' };
+        if (!crypto.verify(hash, signingInput, publicKey, signature)) return { ok: false, reason: 'Invalid signature.' };
+        return { ok: true, tenantId: String(payload.tenant_id) };
       }
       return { ok: false, reason: `Unsupported alg ${alg}.` };
     } catch {
       return { ok: false, reason: 'Signature verification failed.' };
     }
+  }
+
+  // SCIM_JWT_PUBLIC_KEY PEM: env files escape newlines as literal \n sequences
+  // while other deployments set real newlines; accept both forms instead of
+  // assuming one escaping (the old replace-everything hack broke real-newline PEMs).
+  function scimPublicKeyPem(): string {
+    const raw = (process.env['SCIM_JWT_PUBLIC_KEY'] || '').trim();
+    if (!raw) return '';
+    if (!raw.includes('\n') && raw.includes('\\n')) return raw.replace(/\\n/g, '\n').trim();
+    return raw;
   }
 
   async function authScim(req: Request, res: Response): Promise<typeof s.scimTokens.$inferSelect | null> {
@@ -133,18 +180,20 @@ export function createScimRouter(): Router {
 
     // Signed JWT bearer token path (FortiOS / enterprise IdP generated).
     if (raw.split('.').length === 3 && (process.env['SCIM_JWT_SECRET'] || process.env['SCIM_JWT_PUBLIC_KEY'])) {
-      const jwt = verifyScimJwt(raw);
-      if (!jwt.ok) {
-        res.status(401).json({ schemas: ['urn:ietf:params:scim:api:messages:2.0:Error'], detail: jwt.reason || 'Invalid bearer token.', status: '401' });
-        return null;
-      }
-      // JWT bearer is trusted for the configured SCIM tenant only.
+      // JWT bearer is trusted for the configured SCIM tenant only: every claim is
+      // pinned to SCIM_JWT_TENANT_ID before the token scopes anything.
       const tenantId = (process.env['SCIM_JWT_TENANT_ID'] || '').trim();
       if (!tenantId) {
         res.status(500).json({ schemas: ['urn:ietf:params:scim:api:messages:2.0:Error'], detail: 'SCIM_JWT_TENANT_ID not configured.', status: '500' });
         return null;
       }
-      await scopeRequestTenant(tenantId);
+      const jwt = verifyScimJwt(raw, tenantId);
+      if (!jwt.ok) {
+        res.status(401).json({ schemas: ['urn:ietf:params:scim:api:messages:2.0:Error'], detail: jwt.reason || 'Invalid bearer token.', status: '401' });
+        return null;
+      }
+      // Tenant-scoped: the request runs under the tenant the token itself claims.
+      await scopeRequestTenant(jwt.tenantId ?? tenantId);
       const [tok] = await db.select().from(s.scimTokens).where(and(eq(s.scimTokens.organizationId, tenantId), eq(s.scimTokens.revoked, false))).limit(1);
       if (!tok) {
         res.status(401).json({ schemas: ['urn:ietf:params:scim:api:messages:2.0:Error'], detail: 'No active SCIM provisioning token for the configured tenant.', status: '401' });
@@ -178,6 +227,31 @@ export function createScimRouter(): Router {
     if (!tok) return;
     if (!(await featureGate(res, tok.organizationId, 'samlScim'))) return;
     try {
+      // SCIM 2.0 pagination: startIndex is 1-based, count is page size (absent = all).
+      const rawStart = Number(req.query['startIndex'] ?? 1);
+      const startIndex = Number.isFinite(rawStart) && rawStart >= 1 ? Math.floor(rawStart) : 1;
+      const hasCount = req.query['count'] !== undefined && req.query['count'] !== '';
+      const rawCount = hasCount ? Number(req.query['count']) : NaN;
+      let count: number | null = null;
+      if (hasCount) {
+        if (!Number.isFinite(rawCount) || rawCount < 0) {
+          res.status(400).json({ schemas: ['urn:ietf:params:scim:api:messages:2.0:Error'], detail: 'count must be a non-negative integer.', status: '400' });
+          return;
+        }
+        count = Math.floor(rawCount);
+      }
+      // filter=userName eq "<value>" (case-insensitive email match); anything else is rejected.
+      const filter = typeof req.query['filter'] === 'string' ? req.query['filter'].trim() : '';
+      let userNameEq: string | null = null;
+      if (filter) {
+        const quoted = /^userName\s+eq\s+"([^"]*)"$/i.exec(filter);
+        const bare = /^userName\s+eq\s+(\S+)$/i.exec(filter);
+        if (!quoted && !bare) {
+          res.status(400).json({ schemas: ['urn:ietf:params:scim:api:messages:2.0:Error'], detail: 'Unsupported SCIM filter; only userName eq is supported.', status: '400' });
+          return;
+        }
+        userNameEq = (quoted ? quoted[1] : bare![1]).trim();
+      }
       const members = await db
         .select()
         .from(s.organizationMembers)
@@ -203,22 +277,30 @@ export function createScimRouter(): Router {
           meta: { resourceType: 'User' },
         };
       });
+      let page = resources;
+      if (userNameEq !== null) {
+        const needle = userNameEq.toLowerCase();
+        page = resources.filter((r) => String(r.userName ?? '').toLowerCase() === needle);
+      }
+      const totalResults = page.length;
+      const from = Math.max(0, startIndex - 1);
+      const sliced = count === null ? page.slice(from) : page.slice(from, from + count);
       await db.insert(s.scimSyncLogs).values({
         id: `scim_log_${crypto.randomBytes(6).toString('hex')}`,
         organizationId: tok.organizationId,
         method: 'GET',
         resourcePath: '/api/scim/v2/Users',
         statusCode: 200,
-        summary: `Listed ${resources.length} directory user(s).`,
+        summary: `Listed ${sliced.length} directory user(s).`,
         isDemo: tok.isDemo,
       });
       res.setHeader('Content-Type', 'application/scim+json');
       res.json({
         schemas: ['urn:ietf:params:scim:api:messages:2.0:ListResponse'],
-        totalResults: resources.length,
-        itemsPerPage: resources.length,
-        startIndex: 1,
-        Resources: resources,
+        totalResults,
+        itemsPerPage: sliced.length,
+        startIndex,
+        Resources: sliced,
       });
     } catch {
       res.status(500).json({ schemas: ['urn:ietf:params:scim:api:messages:2.0:Error'], detail: 'Unable to list users.', status: '500' });
@@ -231,39 +313,89 @@ export function createScimRouter(): Router {
     if (!(await featureGate(res, tok.organizationId, 'samlScim'))) return;
     try {
       const body = req.body as { userName?: string; displayName?: string; active?: boolean };
-      if (body.active !== false) {
-        if (!(await seatRoom(res, tok.organizationId, 1))) return;
-      }
       const email = String(body.userName || '').trim().toLowerCase();
       const displayName = String(body.displayName || email.split('@')[0] || 'Provisioned User').trim().slice(0, 120);
       if (!email || !email.includes('@')) {
         res.status(400).json({ schemas: ['urn:ietf:params:scim:api:messages:2.0:Error'], detail: 'Valid userName (email) required.', status: '400' });
         return;
       }
-      const userId = `usr_scim_${crypto.randomBytes(8).toString('hex')}`;
-      const [created] = await db
-        .insert(s.users)
-        .values({
-          id: userId,
-          uid: `scim_${crypto.randomBytes(8).toString('hex')}`,
-          email,
-          displayName,
-          emailVerified: false,
-          platformRole: 'user',
-          status: body.active === false ? 'deactivated' : 'active',
-          onboardingCompleted: false,
-          activeOrganizationId: tok.organizationId,
-          isDemo: tok.isDemo,
-        })
-        .returning();
-      await db.insert(s.organizationMembers).values({
-        id: `om_${crypto.randomBytes(6).toString('hex')}`,
-        organizationId: tok.organizationId,
-        userId: created.id,
-        roleKey: 'member',
-        department: 'Directory Synced',
-        status: body.active === false ? 'suspended' : 'active',
-      });
+      // Re-provisioning guard: users.email is unique, so an existing row for this
+      // userName is reused instead of creating a duplicate shadow account. A
+      // provisioned user never becomes the tenant org's activeOrganizationId owner
+      // without verification: ownership stays null until the account verifies.
+      const [existing] = await db
+        .select()
+        .from(s.users)
+        .where(sql`lower(${s.users.email}) = ${email}`)
+        .orderBy(asc(s.users.createdAt))
+        .limit(1);
+      const [existingMember] = existing
+        ? await db
+            .select({ status: s.organizationMembers.status, roleKey: s.organizationMembers.roleKey })
+            .from(s.organizationMembers)
+            .where(and(eq(s.organizationMembers.organizationId, tok.organizationId), eq(s.organizationMembers.userId, existing.id)))
+            .limit(1)
+        : [];
+      const alreadySeated = Boolean(existingMember && existingMember.status === 'active' && roleConsumesSeat(existingMember.roleKey));
+      if (body.active !== false && !alreadySeated) {
+        if (!(await seatRoom(res, tok.organizationId, 1))) return;
+      }
+      let created: { id: string; email: string; displayName: string };
+      if (existing) {
+        created = { id: existing.id, email: existing.email ?? email, displayName: existing.displayName ?? displayName };
+        await db
+          .update(s.users)
+          .set({ displayName, updatedAt: new Date() })
+          .where(eq(s.users.id, existing.id));
+        if (existingMember) {
+          await db
+            .update(s.organizationMembers)
+            .set({ status: body.active === false ? 'suspended' : 'active' })
+            .where(and(eq(s.organizationMembers.organizationId, tok.organizationId), eq(s.organizationMembers.userId, existing.id)));
+        } else {
+          await db.insert(s.organizationMembers).values({
+            id: `om_${crypto.randomBytes(6).toString('hex')}`,
+            organizationId: tok.organizationId,
+            userId: existing.id,
+            roleKey: 'member',
+            department: 'Directory Synced',
+            status: body.active === false ? 'suspended' : 'active',
+          });
+        }
+      } else {
+        const userId = `usr_scim_${crypto.randomBytes(8).toString('hex')}`;
+        const [row] = await db
+          .insert(s.users)
+          .values({
+            id: userId,
+            uid: `scim_${crypto.randomBytes(8).toString('hex')}`,
+            email,
+            displayName,
+            emailVerified: false,
+            platformRole: 'user',
+            status: body.active === false ? 'deactivated' : 'active',
+            onboardingCompleted: false,
+            isDemo: tok.isDemo,
+          })
+          .returning();
+        created = { id: row.id, email: row.email ?? email, displayName: row.displayName ?? displayName };
+        await db.insert(s.organizationMembers).values({
+          id: `om_${crypto.randomBytes(6).toString('hex')}`,
+          organizationId: tok.organizationId,
+          userId: row.id,
+          roleKey: 'member',
+          department: 'Directory Synced',
+          status: body.active === false ? 'suspended' : 'active',
+        });
+        if (!tok.isDemo) {
+          const token = mintEmailVerificationToken(row.id, email);
+          if (token) {
+            const base = localDevOrigin(req) ?? (process.env['APP_URL'] || 'https://tessera.aiazimara.com').replace(/\/$/, '');
+            const link = `${base}/auth/verify?token=${encodeURIComponent(token)}`;
+            fireAndForget('scim-verify', () => sendVerificationEmail(email, link));
+          }
+        }
+      }
       await db.insert(s.scimSyncLogs).values({
         id: `scim_log_${crypto.randomBytes(6).toString('hex')}`,
         organizationId: tok.organizationId,
@@ -282,6 +414,132 @@ export function createScimRouter(): Router {
       });
     } catch {
       res.status(500).json({ schemas: ['urn:ietf:params:scim:api:messages:2.0:Error'], detail: 'Unable to provision user.', status: '500' });
+    }
+  });
+
+  // RFC 7644 required endpoints: fetch, replace, and delete a directory user.
+  async function scimUserResource(organizationId: string, userId: string) {
+    const [member] = await db
+      .select({ status: s.organizationMembers.status, roleKey: s.organizationMembers.roleKey })
+      .from(s.organizationMembers)
+      .where(and(eq(s.organizationMembers.organizationId, organizationId), eq(s.organizationMembers.userId, userId)))
+      .limit(1);
+    if (!member) return null;
+    const [u] = await db.select().from(s.users).where(eq(s.users.id, userId)).limit(1);
+    return {
+      schemas: ['urn:ietf:params:scim:schemas:core:2.0:User'],
+      id: userId,
+      userName: u?.email || userId,
+      displayName: u?.displayName || 'Member',
+      active: member.status === 'active',
+      emails: u?.email ? [{ value: u.email, primary: true }] : [],
+      meta: { resourceType: 'User' },
+    };
+  }
+
+  router.get('/Users/:id', async (req, res) => {
+    const tok = await authScim(req, res);
+    if (!tok) return;
+    if (!(await featureGate(res, tok.organizationId, 'samlScim'))) return;
+    try {
+      const resource = await scimUserResource(tok.organizationId, String(req.params.id));
+      if (!resource) {
+        res.status(404).json({ schemas: ['urn:ietf:params:scim:api:messages:2.0:Error'], detail: 'User not found in tenant.', status: '404' });
+        return;
+      }
+      await db.insert(s.scimSyncLogs).values({
+        id: `scim_log_${crypto.randomBytes(6).toString('hex')}`,
+        organizationId: tok.organizationId,
+        method: 'GET',
+        resourcePath: `/api/scim/v2/Users/${String(req.params.id)}`,
+        statusCode: 200,
+        summary: `Fetched directory user ${String(req.params.id)}.`,
+        isDemo: tok.isDemo,
+      });
+      res.setHeader('Content-Type', 'application/scim+json').json(resource);
+    } catch {
+      res.status(500).json({ schemas: ['urn:ietf:params:scim:api:messages:2.0:Error'], detail: 'Unable to fetch user.', status: '500' });
+    }
+  });
+
+  router.put('/Users/:id', async (req, res) => {
+    const tok = await authScim(req, res);
+    if (!tok) return;
+    if (!(await featureGate(res, tok.organizationId, 'samlScim'))) return;
+    try {
+      const targetUserId = String(req.params.id);
+      const body = req.body as { userName?: string; displayName?: string; active?: boolean };
+      const [before] = await db
+        .select({ status: s.organizationMembers.status, roleKey: s.organizationMembers.roleKey })
+        .from(s.organizationMembers)
+        .where(and(eq(s.organizationMembers.organizationId, tok.organizationId), eq(s.organizationMembers.userId, targetUserId)))
+        .limit(1);
+      if (!before) {
+        res.status(404).json({ schemas: ['urn:ietf:params:scim:api:messages:2.0:Error'], detail: 'User not found in tenant.', status: '404' });
+        return;
+      }
+      const activating = body.active !== false && before.status !== 'active' && roleConsumesSeat(before.roleKey);
+      if (activating && !(await seatRoom(res, tok.organizationId, 1))) return;
+      const displayName = String(body.displayName || '').trim().slice(0, 120) || undefined;
+      if (displayName) {
+        await db.update(s.users).set({ displayName, updatedAt: new Date() }).where(eq(s.users.id, targetUserId));
+      }
+      await db
+        .update(s.organizationMembers)
+        .set({ status: body.active === false ? 'suspended' : 'active' })
+        .where(and(eq(s.organizationMembers.organizationId, tok.organizationId), eq(s.organizationMembers.userId, targetUserId)));
+      await db.update(s.users).set({ status: body.active === false ? 'deactivated' : 'active', updatedAt: new Date() }).where(eq(s.users.id, targetUserId));
+      if (body.active === false) {
+        await syncSeatsUsed(tok.organizationId).catch((e) => console.error('Seat sync after SCIM deactivate failed:', e instanceof Error ? e.message : e));
+      }
+      await db.insert(s.scimSyncLogs).values({
+        id: `scim_log_${crypto.randomBytes(6).toString('hex')}`,
+        organizationId: tok.organizationId,
+        method: 'PUT',
+        resourcePath: `/api/scim/v2/Users/${targetUserId}`,
+        statusCode: 200,
+        summary: `Replaced directory user ${targetUserId}.`,
+        isDemo: tok.isDemo,
+      });
+      const resource = await scimUserResource(tok.organizationId, targetUserId);
+      res.setHeader('Content-Type', 'application/scim+json').json(resource ?? { schemas: ['urn:ietf:params:scim:schemas:core:2.0:User'], id: targetUserId, active: body.active !== false });
+    } catch {
+      res.status(500).json({ schemas: ['urn:ietf:params:scim:api:messages:2.0:Error'], detail: 'Unable to replace user.', status: '500' });
+    }
+  });
+
+  router.delete('/Users/:id', async (req, res) => {
+    const tok = await authScim(req, res);
+    if (!tok) return;
+    if (!(await featureGate(res, tok.organizationId, 'samlScim'))) return;
+    try {
+      const targetUserId = String(req.params.id);
+      const [before] = await db
+        .select({ status: s.organizationMembers.status })
+        .from(s.organizationMembers)
+        .where(and(eq(s.organizationMembers.organizationId, tok.organizationId), eq(s.organizationMembers.userId, targetUserId)))
+        .limit(1);
+      if (!before) {
+        res.status(404).json({ schemas: ['urn:ietf:params:scim:api:messages:2.0:Error'], detail: 'User not found in tenant.', status: '404' });
+        return;
+      }
+      await db
+        .delete(s.organizationMembers)
+        .where(and(eq(s.organizationMembers.organizationId, tok.organizationId), eq(s.organizationMembers.userId, targetUserId)));
+      // Deprovision frees the seat symmetrically with activation.
+      await syncSeatsUsed(tok.organizationId).catch((e) => console.error('Seat sync after SCIM delete failed:', e instanceof Error ? e.message : e));
+      await db.insert(s.scimSyncLogs).values({
+        id: `scim_log_${crypto.randomBytes(6).toString('hex')}`,
+        organizationId: tok.organizationId,
+        method: 'DELETE',
+        resourcePath: `/api/scim/v2/Users/${targetUserId}`,
+        statusCode: 204,
+        summary: `Deprovisioned directory user ${targetUserId}.`,
+        isDemo: tok.isDemo,
+      });
+      res.status(204).end();
+    } catch {
+      res.status(500).json({ schemas: ['urn:ietf:params:scim:api:messages:2.0:Error'], detail: 'Unable to delete user.', status: '500' });
     }
   });
 
@@ -326,6 +584,11 @@ export function createScimRouter(): Router {
       if (!updated) {
         res.status(404).json({ schemas: ['urn:ietf:params:scim:api:messages:2.0:Error'], detail: 'User not found in tenant.', status: '404' });
         return;
+      }
+      // Deactivate frees the seat symmetrically: activation checked seatRoom, so
+      // suspension/deprovision re-syncs seatsUsed instead of leaking the seat.
+      if (active === false) {
+        await syncSeatsUsed(tok.organizationId).catch((e) => console.error('Seat sync after SCIM deactivate failed:', e instanceof Error ? e.message : e));
       }
       await db.insert(s.scimSyncLogs).values({
         id: `scim_log_${crypto.randomBytes(6).toString('hex')}`,
@@ -379,7 +642,7 @@ export function createEnterpriseRouter(): Router {
       });
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) {
-        res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid invitation details.' });
+        res.status(400).json({ error: firstFieldMessage(parsed.error, 'Invalid invitation details.') });
         return;
       }
       // Entitlement: every seat-consuming invitation reserves one of the plan's seats.
@@ -472,10 +735,16 @@ export function createEnterpriseRouter(): Router {
   router.get('/org/members', requireRole('org_admin', 'platform_admin'), async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
+      const rawLimit = req.query['limit'] === undefined || req.query['limit'] === '' ? 500 : Number(req.query['limit']);
+      const rawOffset = req.query['offset'] === undefined || req.query['offset'] === '' ? 0 : Number(req.query['offset']);
+      const limit = Number.isFinite(rawLimit) ? Math.min(1000, Math.max(1, Math.floor(rawLimit))) : 500;
+      const offset = Number.isFinite(rawOffset) ? Math.max(0, Math.floor(rawOffset)) : 0;
       const memberRows = await db
         .select()
         .from(s.organizationMembers)
-        .where(eq(s.organizationMembers.organizationId, actor.organizationId));
+        .where(eq(s.organizationMembers.organizationId, actor.organizationId))
+        .limit(limit)
+        .offset(offset);
       const memberUserIds = memberRows.map((m) => m.userId);
       const teamRows = await db.select().from(s.teams).where(eq(s.teams.organizationId, actor.organizationId));
       const tMap = new Map(teamRows.map((t) => [t.id, t.name]));
@@ -487,6 +756,10 @@ export function createEnterpriseRouter(): Router {
               .where(inArray(s.users.id, memberUserIds))
           : [];
       const uMap = new Map(userRows.map((u) => [u.id, u]));
+      const [{ totalMembers }] = await db
+        .select({ totalMembers: sql<number>`count(*)` })
+        .from(s.organizationMembers)
+        .where(eq(s.organizationMembers.organizationId, actor.organizationId));
       res.json({
         members: memberRows.map((m) => ({
           id: m.id,
@@ -499,6 +772,10 @@ export function createEnterpriseRouter(): Router {
           displayName: uMap.get(m.userId)?.displayName || 'Invited member',
           department: m.department,
         })),
+        limit,
+        offset,
+        total: Number(totalMembers ?? 0),
+        truncated: offset + memberRows.length < Number(totalMembers ?? 0),
       });
     } catch {
       res.status(500).json({ error: 'Unable to load members.' });
@@ -755,7 +1032,7 @@ export function createEnterpriseRouter(): Router {
       });
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) {
-        res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid SSO settings.' });
+        res.status(400).json({ error: firstFieldMessage(parsed.error, 'Invalid SSO settings.') });
         return;
       }
       const d = parsed.data;
@@ -1212,7 +1489,7 @@ export function createEnterpriseRouter(): Router {
       });
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) {
-        res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid API key settings.' });
+        res.status(400).json({ error: firstFieldMessage(parsed.error, 'Invalid API key settings.') });
         return;
       }
       const tok = generatePrefixedToken(actor.isSandbox ? 'tsk_demo_' : 'tsk_live_');
@@ -1348,6 +1625,14 @@ export function createEnterpriseRouter(): Router {
     try {
       if (!(await featureGate(res, req.actor!.organizationId, 'apiKeysWebhooks'))) return;
       const sec = generatePrefixedToken('whsec_');
+      // Rotation grace: the previous secret stays honoured for
+      // WEBHOOK_SECRET_ROTATION_GRACE_MS so receivers still verifying the old
+      // secret keep working while their configuration is in flight.
+      const [ep] = await db
+        .select({ signingSecret: s.webhookEndpoints.signingSecret })
+        .from(s.webhookEndpoints)
+        .where(and(eq(s.webhookEndpoints.id, String(req.params.id)), eq(s.webhookEndpoints.organizationId, req.actor!.organizationId)))
+        .limit(1);
       const [updated] = await db
         .update(s.webhookEndpoints)
         .set({ signingSecret: encryptWebhookSecret(sec.raw), secretPrefix: sec.prefix })
@@ -1357,7 +1642,10 @@ export function createEnterpriseRouter(): Router {
         res.status(404).json({ error: 'Webhook endpoint not found.' });
         return;
       }
-      res.json({ endpoint: updated, signingSecret: sec.raw });
+      if (ep) {
+        await db.execute(sql`UPDATE webhook_endpoints SET previous_signing_secret = ${ep.signingSecret}, secret_rotated_at = now() WHERE id = ${String(req.params.id)}`);
+      }
+      res.json({ endpoint: updated, signingSecret: sec.raw, graceMs: secretRotationGraceMs() });
     } catch {
       res.status(500).json({ error: 'Unable to rotate signing secret.' });
     }
@@ -1367,49 +1655,46 @@ export function createEnterpriseRouter(): Router {
     try {
       const actor = req.actor!;
       if (!(await featureGate(res, actor.organizationId, 'apiKeysWebhooks'))) return;
-      const [ep] = await db
-        .select()
+      const [epRow] = await db
+        .select({
+          id: s.webhookEndpoints.id,
+          organizationId: s.webhookEndpoints.organizationId,
+          url: s.webhookEndpoints.url,
+          events: s.webhookEndpoints.events,
+          active: s.webhookEndpoints.active,
+          signingSecret: s.webhookEndpoints.signingSecret,
+          isDemo: s.webhookEndpoints.isDemo,
+          previousSigningSecret: sql<string | null>`previous_signing_secret`,
+          secretRotatedAt: sql<Date | null>`secret_rotated_at`,
+        })
         .from(s.webhookEndpoints)
         .where(and(eq(s.webhookEndpoints.id, String(req.params.id)), eq(s.webhookEndpoints.organizationId, actor.organizationId)));
-      if (!ep) {
+      if (!epRow) {
         res.status(404).json({ error: 'Webhook endpoint not found.' });
         return;
       }
+      const ep: WebhookEndpointLike = epRow;
       const payload = JSON.stringify({
         event: 'webhook.test',
         timestamp: new Date().toISOString(),
         organizationId: actor.organizationId,
         data: { message: 'Signed test ping from Tessera.' },
       });
-      const secret = decryptWebhookSecret(ep.signingSecret);
-      const sig = crypto.createHmac('sha256', secret).update(payload).digest('hex');
-
-      if (actor.isSandbox) {
-        const [delivery] = await db
-          .insert(s.webhookDeliveries)
-          .values({
-            id: `whd_${crypto.randomBytes(6).toString('hex')}`,
-            endpointId: ep.id,
-            organizationId: actor.organizationId,
-            eventType: 'webhook.test',
-            statusCode: 200,
-            success: true,
-            latencyMs: 64,
-            responsePreview: `Simulated 200 OK in sandbox (X-Tessera-Signature: sha256=${sig.slice(0, 16)}...)`,
-            payloadSummary: 'webhook.test ping (sandbox)',
-            isDemo: true,
-          })
-          .returning();
-        res.json({ delivery });
+      const secret = signingSecretFor(ep);
+      if (!secret) {
+        res.status(503).json({ configured: false, error: 'Unable to decrypt the webhook signing secret.' });
         return;
       }
+      const timestamp = Date.now();
+      const nonce = crypto.randomBytes(12).toString('hex');
+      const sig = crypto.createHmac('sha256', secret).update(payload).digest('hex');
 
       const check = validateExternalUrl(ep.url);
       if (!check.ok) {
         res.status(400).json({ error: check.reason });
         return;
       }
-      const safeCheck = await assertSafeOutboundUrl(ep.url, { allowDnsFailure: true });
+      const safeCheck = await assertSafeOutboundUrl(ep.url);
       if (!safeCheck.ok) {
         res.status(400).json({ error: safeCheck.reason });
         return;
@@ -1421,12 +1706,13 @@ export function createEnterpriseRouter(): Router {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 5000);
       try {
-        const resp = await fetch(ep.url, {
+        const resp = await safeOutboundFetch(ep.url, {
           method: 'POST',
-          redirect: 'manual',
           headers: {
             'Content-Type': 'application/json',
             'X-Tessera-Signature': `sha256=${sig}`,
+            'X-Tessera-Timestamp': String(timestamp),
+            'X-Tessera-Nonce': nonce,
             'X-Tessera-Event': 'webhook.test',
           },
           body: payload,
@@ -1453,7 +1739,7 @@ export function createEnterpriseRouter(): Router {
           latencyMs: Date.now() - started,
           responsePreview: preview,
           payloadSummary: 'webhook.test ping',
-          isDemo: false,
+          isDemo: Boolean(actor.isSandbox),
         })
         .returning();
       res.json({ delivery });
@@ -1465,16 +1751,48 @@ export function createEnterpriseRouter(): Router {
   // --- AUDIT EXPORT ---
   router.get('/org/audit/export', requireRole('org_admin', 'platform_admin'), async (req: AuthedRequest, res) => {
     try {
-      const rows = await db
+      // DSAR-safe export: no silent cap. limit/offset paginate newest-first;
+      // absent limit exports the full ledger, and total+truncated always tell the
+      // requester whether the page is complete.
+      const rawLimit = req.query['limit'] === undefined || req.query['limit'] === '' ? null : Number(req.query['limit']);
+      const rawOffset = req.query['offset'] === undefined || req.query['offset'] === '' ? 0 : Number(req.query['offset']);
+      if ((rawLimit !== null && (!Number.isFinite(rawLimit) || rawLimit < 0)) || !Number.isFinite(rawOffset) || rawOffset < 0) {
+        res.status(400).json({ error: 'limit and offset must be non-negative integers.' });
+        return;
+      }
+      const limit = rawLimit === null ? null : Math.floor(rawLimit);
+      const offset = Math.floor(rawOffset);
+      const orgId = req.actor!.organizationId;
+      // Governance retention: export only rows inside the org's bought retention
+      // window (plan pricing row 90/365/730 days, Enterprise custom). An explicit
+      // days param narrows further but never widens past the window.
+      const [orgRow] = await db.select({ retentionDays: s.organizations.retentionDays }).from(s.organizations).where(eq(s.organizations.id, orgId)).limit(1);
+      const orgWindowDays = Math.max(30, orgRow?.retentionDays ?? 365);
+      const rawDays = req.query['days'] === undefined || req.query['days'] === '' ? null : Number(req.query['days']);
+      const daysNum = rawDays === null ? null : Number.isFinite(rawDays) && rawDays > 0 ? Math.floor(rawDays) : null;
+      const windowDays = daysNum === null ? orgWindowDays : Math.min(daysNum, orgWindowDays);
+      const cutoff = new Date(Date.now() - windowDays * 86_400_000);
+      const baseQuery = db
         .select()
         .from(s.auditEvents)
-        .where(eq(s.auditEvents.organizationId, req.actor!.organizationId))
-        .orderBy(desc(s.auditEvents.createdAt))
-        .limit(500);
+        .where(and(eq(s.auditEvents.organizationId, orgId), gte(s.auditEvents.createdAt, cutoff)))
+        .orderBy(desc(s.auditEvents.createdAt));
+      const rows = limit === null ? await baseQuery : await baseQuery.limit(limit).offset(offset);
+      const [{ total }] = await db
+        .select({ total: sql<number>`count(*)` })
+        .from(s.auditEvents)
+        .where(and(eq(s.auditEvents.organizationId, orgId), gte(s.auditEvents.createdAt, cutoff)));
+      const totalCount = Number(total ?? 0);
+      const truncated = limit !== null && offset + rows.length < totalCount;
       const format = String(req.query['format'] || 'csv').toLowerCase();
+      res.setHeader('X-Tessera-Export-Total', String(totalCount));
+      res.setHeader('X-Tessera-Export-Truncated', truncated ? 'true' : 'false');
+      res.setHeader('X-Tessera-Export-Offset', String(offset));
+      res.setHeader('X-Tessera-Export-Limit', limit === null ? 'full' : String(limit));
+      res.setHeader('X-Tessera-Export-Window-Days', String(windowDays));
       if (format === 'json') {
         res.setHeader('Content-Disposition', 'attachment; filename="tessera-audit-ledger.json"');
-        res.json({ exportedAt: new Date().toISOString(), count: rows.length, events: rows });
+        res.json({ exportedAt: new Date().toISOString(), count: rows.length, total: totalCount, offset, limit, truncated, windowDays, events: rows });
         return;
       }
       const csv = serializeCsvSafe(
@@ -1483,7 +1801,7 @@ export function createEnterpriseRouter(): Router {
       );
       res.setHeader('Content-Type', 'text/csv; charset=utf-8');
       res.setHeader('Content-Disposition', 'attachment; filename="tessera-audit-ledger.csv"');
-      res.send(csv);
+      res.send(`${csv}\r\n# export metadata: total=${totalCount} offset=${offset} limit=${limit === null ? 'full' : limit} truncated=${truncated ? 'true' : 'false'} windowDays=${windowDays}`);
     } catch {
       res.status(500).json({ error: 'Unable to export audit log.' });
     }
@@ -1572,7 +1890,7 @@ export function createEnterpriseRouter(): Router {
       const actor = req.actor!;
       const parsed = contactImportRequestSchema.safeParse(req.body);
       if (!parsed.success) {
-        res.status(400).json({ error: parsed.error.issues[0]?.message || 'Provide valid contact data and processing authority attestation.' });
+        res.status(400).json({ error: firstFieldMessage(parsed.error, 'Provide valid contact data and processing authority attestation.') });
         return;
       }
       if (!(await featureGate(res, actor.organizationId, 'csvVcardImport'))) return;

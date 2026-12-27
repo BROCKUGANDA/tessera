@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import https from 'node:https';
+import http from 'node:http';
 
 import net from 'node:net';
 import dns from 'node:dns';
@@ -103,6 +105,23 @@ export interface OutboundUrlOptions {
   allowDnsFailure?: boolean;
 }
 
+/**
+ * Base URL of this server's internal A2A test agent. Configurable via
+ * A2A_TEST_AGENT_BASE_URL; otherwise it follows the server's own port so a
+ * spare-port boot keeps the demo remote-agent journey on the same origin
+ * instead of a hardcoded :3000.
+ */
+export function internalTestAgentBaseUrl(): string {
+  const env = (process.env['A2A_TEST_AGENT_BASE_URL'] || '').trim().replace(/\/+$/, '');
+  if (env) return env;
+  const port = process.env['PORT'] || '3000';
+  return `http://127.0.0.1:${port}`;
+}
+
+function isInternalTestAgentUrl(rawUrl: string): boolean {
+  return rawUrl.startsWith(`${internalTestAgentBaseUrl()}/api/a2a/remote-test-agent`);
+}
+
 export function validateExternalUrl(
   rawUrl: string,
   options: OutboundUrlOptions = {},
@@ -114,7 +133,7 @@ export function validateExternalUrl(
     return { ok: false, reason: 'Invalid URL format.' };
   }
 
-  if (options.allowInternalTestPath && rawUrl.startsWith('http://127.0.0.1:3000/api/a2a/remote-test-agent')) {
+  if (options.allowInternalTestPath && isInternalTestAgentUrl(rawUrl)) {
     return { ok: true, parsed };
   }
 
@@ -140,10 +159,7 @@ export async function assertSafeOutboundUrl(
   rawUrl: string,
   options: OutboundUrlOptions = {},
 ): Promise<{ ok: boolean; reason?: string }> {
-  if (
-    options.allowInternalTestPath &&
-    rawUrl.startsWith('http://127.0.0.1:3000/api/a2a/remote-test-agent')
-  ) {
+  if (options.allowInternalTestPath && isInternalTestAgentUrl(rawUrl)) {
     return { ok: true };
   }
   const check = validateExternalUrl(rawUrl, options);
@@ -152,6 +168,136 @@ export async function assertSafeOutboundUrl(
   if (net.isIP(host) !== 0) {
     return ipIsBlocked(host) ? { ok: false, reason: 'Private, loopback, link-local, or reserved IP addresses are blocked.' } : { ok: true };
   }
+  const pinned = await resolvePinnedAddress(host);
+  if (!pinned.ok) {
+    // Resolution failure fails closed by default; `allowDnsFailure` exists only
+    // for paths where a later fetch must fail closed on its own instead.
+    if (options.allowDnsFailure) return { ok: true };
+    return { ok: false, reason: pinned.reason };
+  }
+  return { ok: true };
+}
+
+export interface SafeFetchInit {
+  method?: string;
+  headers?: Record<string, string>;
+  body?: string;
+  signal?: AbortSignal;
+  allowInternalTestPath?: boolean;
+  allowDnsFailure?: boolean;
+}
+
+/** Minimal fetch-like response surface used by guarded outbound call sites. */
+export class SafeFetchResponse {
+  constructor(
+    public readonly status: number,
+    public readonly headers: Record<string, string | string[] | undefined>,
+    private readonly bodyText: string,
+  ) {}
+  get ok(): boolean {
+    return this.status >= 200 && this.status < 300;
+  }
+  async json(): Promise<any> {
+    try {
+      return JSON.parse(this.bodyText);
+    } catch {
+      return {};
+    }
+  }
+  async text(): Promise<string> {
+    return this.bodyText;
+  }
+}
+
+/**
+ * Outbound fetch with DNS rebinding protection: the hostname is resolved once,
+ * the resolved address is pinned for the connect, and the connected socket's
+ * remote address is re-checked against the pin before the request is sent.
+ */
+export function safeOutboundFetch(rawUrl: string, init: SafeFetchInit = {}): Promise<SafeFetchResponse> {
+  return new Promise((resolvePromise, rejectPromise) => {
+    let settled = false;
+    const fail = (err: Error) => { if (!settled) { settled = true; rejectPromise(err); } };
+    let parsed: URL;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      fail(new Error('Invalid URL format.')); return;
+    }
+    const isInternalTest = init.allowInternalTestPath && isInternalTestAgentUrl(rawUrl);
+    if (!isInternalTest && parsed.protocol !== 'https:') {
+      fail(new Error('Only HTTPS endpoints are permitted for external agent communication.')); return;
+    }
+    const hostname = stripIpv6Brackets(parsed.hostname.toLowerCase());
+    const port = parsed.port ? Number(parsed.port) : parsed.protocol === 'https:' ? 443 : 80;
+    const stringCheck = hostnameStringIsBlocked(hostname);
+    if (!isInternalTest && stringCheck.blocked) { fail(new Error(stringCheck.reason ?? 'Hostname blocked.')); return; }
+    const pathWithQuery = `${parsed.pathname || '/'}${parsed.search || ''}`;
+
+    const doConnect = (pinnedAddress: string, family: number | undefined) => {
+      const mod = parsed.protocol === 'https:' ? https : http;
+      const headers: Record<string, string> = { ...(init.headers || {}) };
+      if (!headers['host'] && !headers['Host']) headers['Host'] = parsed.host;
+      if (!headers['connection'] && !headers['Connection']) headers['Connection'] = 'close';
+      const req = mod.request(
+        {
+          host: pinnedAddress,
+          port,
+          family,
+          servername: parsed.protocol === 'https:' ? hostname : undefined,
+          method: init.method || 'GET',
+          path: pathWithQuery,
+          headers,
+          rejectUnauthorized: parsed.protocol === 'https:' ? true : undefined,
+        },
+        (res) => {
+          const chunks: Buffer[] = [];
+          res.on('data', (c: Buffer) => chunks.push(c));
+          res.on('end', () => {
+            const bodyText = Buffer.concat(chunks).toString('utf8');
+            const hdrs: Record<string, string | string[] | undefined> = {};
+            for (const [k, v] of Object.entries(res.headers)) hdrs[k.toLowerCase()] = v as string | string[] | undefined;
+            settled = true;
+            resolvePromise(new SafeFetchResponse(res.statusCode ?? 0, hdrs, bodyText));
+          });
+        },
+      );
+      req.on('socket', (sock) => {
+        const remote = String((sock as any).remoteAddress || '');
+        const unwrapped = stripIpv6Brackets(remote.replace(/^::ffff:/, ''));
+        if (!isInternalTest && unwrapped && pinnedAddress && unwrapped !== pinnedAddress.replace(/^::ffff:/, '')) {
+          req.destroy(new Error(`Connected address ${unwrapped} does not match pinned address ${pinnedAddress}.`));
+        }
+      });
+      req.on('error', (err) => fail(err));
+      if (init.signal) {
+        init.signal.addEventListener('abort', () => req.destroy(new Error('Request aborted.')), { once: true });
+      }
+      if (init.body) req.write(init.body);
+      req.end();
+    };
+
+    if (net.isIP(hostname) !== 0) {
+      if (!isInternalTest && ipIsBlocked(hostname)) { fail(new Error('Private, loopback, link-local, or reserved IP addresses are blocked.')); return; }
+      doConnect(hostname, net.isIP(hostname));
+      return;
+    }
+    resolvePinnedAddress(hostname)
+      .then((pinned) => {
+        if (!pinned.ok || !pinned.address) {
+          fail(new Error(pinned.reason || 'Destination could not be resolved safely.'));
+          return;
+        }
+        doConnect(pinned.address, pinned.family);
+      })
+      .catch((err) => fail(err instanceof Error ? err : new Error(String(err))));
+  });
+}
+
+/** Resolve a hostname once and return the first address that passes the blocklist. */
+export async function resolvePinnedAddress(
+  host: string,
+): Promise<{ ok: boolean; reason?: string; address?: string; family?: number }> {
   try {
     const records = await dns.promises.lookup(host, { all: true });
     for (const rec of records) {
@@ -159,12 +305,11 @@ export async function assertSafeOutboundUrl(
         return { ok: false, reason: `Destination resolves to a blocked address (${rec.address}).` };
       }
     }
-    return { ok: true };
+    const v4 = records.find((rec) => rec.family === 4);
+    const allowed = v4 ?? records[0];
+    if (!allowed) return { ok: false, reason: 'Destination resolves only to blocked addresses.' };
+    return { ok: true, address: allowed.address, family: allowed.family };
   } catch {
-    // Resolution failure: fail closed by default so an attacker-controlled
-    // name can never retry past the guard; callers may opt into letting the
-    // fetch attempt fail naturally.
-    if (options.allowDnsFailure) return { ok: true };
     return { ok: false, reason: 'Destination could not be resolved safely.' };
   }
 }
@@ -201,19 +346,22 @@ export function verifySignedPayload(
   return { ok: true };
 }
 
-export function computeAuditEventHash(
-  prevHash: string,
-  payload: {
-    id: string;
-    organizationId: string;
-    action: string;
-    resourceType: string;
-    resourceId: string;
-    outcome: string;
-    summary: string;
-    correlationId: string;
-  },
-): string {
+export interface AuditEventHashPayload {
+  id: string;
+  organizationId: string;
+  action: string;
+  resourceType: string;
+  resourceId: string;
+  outcome: string;
+  summary: string;
+  correlationId: string;
+  actorUserId?: string | null;
+  actorLabel?: string;
+  createdAt?: string | Date;
+  isDemo?: boolean;
+}
+
+export function computeAuditEventHash(prevHash: string, payload: AuditEventHashPayload): string {
   const canonical = JSON.stringify([
     prevHash,
     payload.id,
@@ -224,36 +372,51 @@ export function computeAuditEventHash(
     payload.outcome,
     payload.summary,
     payload.correlationId,
+    payload.actorUserId ?? null,
+    payload.actorLabel ?? '',
+    payload.createdAt instanceof Date ? payload.createdAt.toISOString() : String(payload.createdAt ?? ''),
+    payload.isDemo ?? false,
   ]);
   return crypto.createHash('sha256').update(canonical).digest('hex');
 }
 
 export function verifyAuditChain(
-  events: Array<{
-    id: string;
-    organizationId: string;
-    action: string;
-    resourceType: string;
-    resourceId: string;
-    outcome: string;
-    summary: string;
-    correlationId: string;
-    prevHash: string;
-    eventHash: string;
-  }>,
-): { valid: boolean; checked: number; brokenEventId?: string } {
+  events: Array<AuditChainEvent>,
+  expectedCount?: number,
+): { valid: boolean; checked: number; brokenEventId?: string; reason?: string } {
+  if (expectedCount !== undefined && events.length !== expectedCount) {
+    return { valid: false, checked: events.length, reason: `Chain covers ${events.length} of ${expectedCount} expected events (tail gap or deletion).` };
+  }
   let expectedPrev = 'GENESIS';
-  for (const ev of events) {
+  for (let index = 0; index < events.length; index += 1) {
+    const ev = events[index];
     if (ev.prevHash !== expectedPrev) {
-      return { valid: false, checked: events.indexOf(ev), brokenEventId: ev.id };
+      return { valid: false, checked: index, brokenEventId: ev.id, reason: 'Linkage break: prevHash does not match the previous event hash.' };
     }
     const recomputed = computeAuditEventHash(ev.prevHash, ev);
     if (recomputed !== ev.eventHash) {
-      return { valid: false, checked: events.indexOf(ev), brokenEventId: ev.id };
+      return { valid: false, checked: index, brokenEventId: ev.id, reason: 'Event hash does not match recomputed hash over signed fields.' };
     }
     expectedPrev = ev.eventHash;
   }
   return { valid: true, checked: events.length };
+}
+
+export interface AuditChainEvent {
+  id: string;
+  organizationId: string;
+  action: string;
+  resourceType: string;
+  resourceId: string;
+  outcome: string;
+  summary: string;
+  correlationId: string;
+  actorUserId?: string | null;
+  actorLabel?: string;
+  createdAt?: string | Date;
+  isDemo?: boolean;
+  prevHash: string;
+  eventHash: string;
 }
 
 export function hashSecretToken(rawToken: string): string {
@@ -284,9 +447,54 @@ function timingSafeHexMatch(expectedHex: string, candidateHex: string): boolean 
 /**
  * Verify Paystack webhook signatures.
  * Supports the current timestamped `Paystack-Signature: t=...,v1=<kid>:<hex>`
- * format (HMAC-SHA512 over `${t}.${rawBody}` with a 300s replay window) and the
- * legacy `X-Paystack-Signature` format (HMAC-SHA512 over rawBody).
+ * format (HMAC-SHA512 over `${t}.${rawBody}` with a replay window tuned by
+ * `PAYSTACK_WEBHOOK_SKEW_SECONDS` (default 300s)) and the legacy
+ * `X-Paystack-Signature` format (HMAC-SHA512 over rawBody, replay window tuned by
+ * `PAYSTACK_LEGACY_REPLAY_WINDOW_MS`, default 300s).
  */
+function webhookSkewSeconds(): number {
+  const raw = process.env['PAYSTACK_WEBHOOK_SKEW_SECONDS'];
+  const value = Number(raw);
+  return Number.isFinite(value) && value > 0 ? Math.floor(value) : 300;
+}
+
+/** Bounded replay cache for the legacy header, which carries no timestamp. */
+const legacyReplaySeen = new Map<string, number>();
+const LEGACY_REPLAY_CAP = 20_000;
+
+function legacyReplayWindowMs(): number {
+  const raw = process.env['PAYSTACK_LEGACY_REPLAY_WINDOW_MS'];
+  const value = Number(raw);
+  return Number.isFinite(value) && value > 0 ? value : 300_000;
+}
+
+/** True when this exact legacy signature/body pair was verified inside the replay window. */
+function legacyReplayHit(rawBody: Buffer, signatureHeader: string): boolean {
+  const key = crypto.createHash('sha256').update(`${signatureHeader}|`).update(rawBody).digest('hex');
+  const now = Date.now();
+  const windowMs = legacyReplayWindowMs();
+  const seenAt = legacyReplaySeen.get(key);
+  if (seenAt !== undefined && now - seenAt <= windowMs) return true;
+  if (legacyReplaySeen.size >= LEGACY_REPLAY_CAP) {
+    const cutoff = now - legacyReplayWindowMs();
+    for (const [staleKey, staleAt] of legacyReplaySeen) {
+      if (staleAt < cutoff) legacyReplaySeen.delete(staleKey);
+      if (legacyReplaySeen.size < LEGACY_REPLAY_CAP) break;
+    }
+    while (legacyReplaySeen.size >= LEGACY_REPLAY_CAP) {
+      const [firstKey] = legacyReplaySeen.keys();
+      if (firstKey === undefined) break;
+      legacyReplaySeen.delete(firstKey);
+    }
+  }
+  legacyReplaySeen.set(key, now);
+  return false;
+}
+
+export function clearLegacyReplayCache(): void {
+  legacyReplaySeen.clear();
+}
+
 export function verifyPaystackWebhookSignature(
   rawBody: Buffer | string,
   signatureHeader: string | undefined,
@@ -303,7 +511,7 @@ export function verifyPaystackWebhookSignature(
     const tValue = timestampPart.slice(2);
     if (!/^\d+$/.test(tValue)) return false;
     const timestamp = Number(tValue);
-    if (Math.abs(nowSeconds - timestamp) > 300) return false;
+    if (Math.abs(nowSeconds - timestamp) > webhookSkewSeconds()) return false;
     const expected = crypto.createHmac('sha512', secret).update(`${tValue}.`).update(raw).digest('hex');
     for (const entry of v1Parts) {
       const value = entry.slice(3);
@@ -315,7 +523,11 @@ export function verifyPaystackWebhookSignature(
   }
 
   const computed = crypto.createHmac('sha512', secret).update(raw).digest('hex');
-  return timingSafeHexMatch(computed, signatureHeader.trim());
+  if (!timingSafeHexMatch(computed, signatureHeader.trim())) return false;
+  // The legacy header carries no timestamp, so freshness is enforced with a
+  // bounded replay cache: the same signature/body pair cannot verify twice
+  // inside the replay window (`PAYSTACK_LEGACY_REPLAY_WINDOW_MS`).
+  return !legacyReplayHit(raw, signatureHeader);
 }
 
 export interface PaystackWebhookHeaders {
@@ -343,8 +555,8 @@ export interface PaystackWebhookVerification {
  * The timestamped `Paystack-Signature` header is HMAC-SHA512 over `${t}.${rawBody}`
  * keyed with the `whsec_` webhook signing secret; the deprecated `X-Paystack-Signature`
  * header is HMAC-SHA512 over `rawBody` keyed with the `sk_` secret key. When
- * `Paystack-Signature` is present it is authoritative and is never downgraded to the
- * legacy header. Never verifies one header with the other scheme's secret.
+ * `Paystack-Signature` is present (even empty) it is authoritative and is never
+ * downgraded to the legacy header. Never verifies one header with the other scheme's secret.
  */
 export function verifyPaystackWebhookRequest(
   rawBody: Buffer | string,
@@ -353,8 +565,11 @@ export function verifyPaystackWebhookRequest(
   nowSeconds: number = Math.floor(Date.now() / 1000),
 ): PaystackWebhookVerification {
   const raw = typeof rawBody === 'string' ? Buffer.from(rawBody, 'utf8') : rawBody;
-  const newHeader = (headers.paystackSignature || '').trim();
-  if (newHeader) {
+  // Presence, not truthiness: a present-but-empty Paystack-Signature header is
+  // still authoritative and must never downgrade to the legacy header.
+  const newHeaderPresent = headers.paystackSignature !== undefined && headers.paystackSignature !== null;
+  const newHeader = ((headers.paystackSignature as string | undefined) || '').trim();
+  if (newHeaderPresent) {
     const signingSecret = (secrets.webhookSigningSecret || '').trim();
     if (!signingSecret) {
       return { ok: false, scheme: null, reason: 'PAYSTACK_WEBHOOK_SECRET is not configured to verify Paystack-Signature.' };

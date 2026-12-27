@@ -1,19 +1,31 @@
 import crypto from 'node:crypto';
 import { Router } from 'express';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, asc, eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
-import { db, bypassScope, scopeRequestTenant } from '../../db/index.ts';
+import { firstFieldMessage } from '../zodFriendly.ts';
+import { localDevOrigin } from '../devOrigin.ts';
+import { db, scopeRequestTenant } from '../../db/index.ts';
 import * as s from '../../db/schema.ts';
 import { provisionRealUserWorkspace } from '../../db/seed.ts';
 import { shouldBootstrapPlatformAdmin } from '../services/adminBootstrap.ts';
-import { appendAuditEvent } from '../services/audit.ts';
-import { fireAndForget, sendFounderAccountEventEmail, sendPasswordResetEmail, sendWelcomeEmail } from '../services/email.ts';
-import { hashPassword, mintPasswordResetToken, verifyPassword, verifyPasswordResetToken } from '../services/localAuth.ts';
+import { appendAuditEvent, recordSecurityEvent } from '../services/audit.ts';
+import { fireAndForget, sendFounderAccountEventEmail, sendOpsNotificationEmail, sendPasswordChangedEmail, sendPasswordResetEmail, sendVerificationEmail, sendWelcomeEmail, supportOpsEmail } from '../services/email.ts';
+import { hashPassword, mintEmailVerificationToken, mintPasswordResetToken, timingEqualizer, verifyEmailVerificationToken, verifyPassword, verifyPasswordResetToken } from '../services/localAuth.ts';
+import { isLocked, recordFailure, resetFailures } from '../services/lockout.ts';
+import { verifyMfaStepUpCode } from '../services/mfaStepUp.ts';
 import { rateLimit } from '../middleware/rateLimit.ts';
 import { mintSessionJwt } from '../services/sessionJwt.ts';
 import { creditReferralSignup } from '../services/referral.ts';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+function verificationLink(userId: string, email: string, req?: { headers?: unknown; protocol?: unknown }): string {
+  const token = mintEmailVerificationToken(userId, email);
+  if (!token) return '';
+  const configured = (process.env['APP_URL'] || 'https://tessera.aiazimara.com').replace(/\/$/, '');
+  const base = req ? localDevOrigin(req) ?? configured : configured;
+  return `${base}/auth/verify?token=${encodeURIComponent(token)}`;
+}
 
 function dashboardForRole(role: string, platformRole: string): string {
   if (platformRole === 'platform_admin' || role === 'platform_admin') return '/platform/tenants';
@@ -22,9 +34,14 @@ function dashboardForRole(role: string, platformRole: string): string {
 }
 
 async function findUserByEmail(email: string) {
-  const [row] = await bypassScope(() =>
-    db.select().from(s.users).where(sql`lower(${s.users.email}) = ${email}`).limit(1),
-  );
+  // Deterministic across duplicate rows (defence in depth behind the unique
+  // users.email index): oldest account first, never an arbitrary first match.
+  const [row] = await db
+    .select()
+    .from(s.users)
+    .where(sql`lower(${s.users.email}) = ${email}`)
+    .orderBy(asc(s.users.createdAt))
+    .limit(1);
   return row ?? null;
 }
 
@@ -43,7 +60,7 @@ export function createLocalAuthRouter(): Router {
       });
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) {
-        res.status(400).json({ error: parsed.error.issues[0]?.message || 'Complete all required fields.' });
+        res.status(400).json({ error: firstFieldMessage(parsed.error, 'Complete all required fields.') });
         return;
       }
       const email = parsed.data.email.trim().toLowerCase();
@@ -57,7 +74,10 @@ export function createLocalAuthRouter(): Router {
       const { hash, salt } = hashPassword(parsed.data.password);
       const userId = `usr_${crypto.randomBytes(10).toString('hex')}`;
       const uid = `local_${crypto.randomBytes(12).toString('hex')}`;
-      const isPlatformAdmin = shouldBootstrapPlatformAdmin(email, true);
+      // Sign-up never marks the email verified: the account starts unverified and
+      // platform_admin bootstrap only happens after the email is verified (see
+      // POST /api/public/auth/verify-email). An unverified registration can never
+      // be promoted.
       const [userRow] = await db
         .insert(s.users)
         .values({
@@ -67,8 +87,8 @@ export function createLocalAuthRouter(): Router {
           passwordHash: hash,
           passwordSalt: salt,
           displayName: fullName,
-          emailVerified: true,
-          platformRole: isPlatformAdmin ? 'platform_admin' : 'user',
+          emailVerified: false,
+          platformRole: 'user',
           onboardingCompleted: true,
           isDemo: false,
         })
@@ -86,11 +106,12 @@ export function createLocalAuthRouter(): Router {
         .select()
         .from(s.organizationMembers)
         .where(and(eq(s.organizationMembers.organizationId, orgId), eq(s.organizationMembers.userId, userId)));
-      const role = isPlatformAdmin ? 'platform_admin' : (membership?.roleKey || workspaceRole);
-      const platformRole = isPlatformAdmin ? 'platform_admin' : 'user';
+      const role = membership?.roleKey || workspaceRole;
+      const platformRole = 'user';
       const token = mintSessionJwt({ sub: userId, org: orgId, role, name: fullName, email });
       void creditReferralSignup(parsed.data.ref || undefined);
       fireAndForget('welcome', () => sendWelcomeEmail(email, fullName));
+      fireAndForget('verify-email', () => sendVerificationEmail(email, verificationLink(userId, email, req)));
       fireAndForget('founder-signup', () => sendFounderAccountEventEmail('New account created', email, fullName, 'Email & password'));
       await appendAuditEvent({
         organizationId: orgId,
@@ -122,24 +143,36 @@ export function createLocalAuthRouter(): Router {
         email: z.string().max(160).regex(EMAIL_RE, 'Enter a valid email address.'),
         password: z.string().min(1).max(200),
         ref: z.string().max(40).optional().default(''),
+        code: z.string().max(8).optional(),
       });
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) {
-        res.status(400).json({ error: parsed.error.issues[0]?.message || 'Enter your email and password.' });
+        res.status(400).json({ error: firstFieldMessage(parsed.error, 'Enter your email and password.') });
         return;
       }
       const email = parsed.data.email.trim().toLowerCase();
-      const user = await findUserByEmail(email);
-      if (!user || !verifyPassword(parsed.data.password, user.passwordHash, user.passwordSalt)) {
+      const lockKey = `signin:${email}`;
+      if (isLocked(lockKey)) {
         res.status(401).json({ error: 'Invalid email address or password.' });
         return;
       }
-      if (user.status === 'deactivated') {
-        res.status(403).json({ error: 'This account has been deactivated. Contact founder@aiazimara.com.' });
+      const user = await findUserByEmail(email);
+      // timingEqualizer: unknown emails still pay the scrypt cost so response
+      // timing does not reveal whether the account exists.
+      let passwordOk = false;
+      if (user) {
+        passwordOk = verifyPassword(parsed.data.password, user.passwordHash, user.passwordSalt);
+      } else {
+        timingEqualizer(parsed.data.password);
+      }
+      if (!user || !passwordOk) {
+        recordFailure(lockKey);
+        res.status(401).json({ error: 'Invalid email address or password.' });
         return;
       }
-      if (user.status === 'pending_deletion') {
-        res.status(403).json({ error: 'This account is pending deletion. Sign in is disabled while deletion is scheduled.' });
+      if (user.status === 'deactivated' || user.status === 'pending_deletion') {
+        recordFailure(lockKey);
+        res.status(401).json({ error: 'Invalid email address or password.' });
         return;
       }
 
@@ -164,6 +197,16 @@ export function createLocalAuthRouter(): Router {
       }
       const role = isPlatformAdmin ? 'platform_admin' : (membership?.roleKey || 'member');
       const platformRole = isPlatformAdmin ? 'platform_admin' : 'user';
+      // MFA step-up: an account with TOTP enabled must present a valid code before
+      // a session JWT is minted, on every login path.
+      if (user.mfaEnabled) {
+        const outcome = await verifyMfaStepUpCode(user.id, user.mfaSecret, parsed.data.code);
+        if (!outcome.ok) {
+          res.status(401).json({ error: outcome.reason || 'Authenticator code required.', mfaRequired: true });
+          return;
+        }
+      }
+      resetFailures(lockKey);
       const token = mintSessionJwt({ sub: user.id, org: orgId, role, name: user.displayName, email: user.email });
       void creditReferralSignup(parsed.data.ref || undefined);
       res.json({
@@ -174,6 +217,60 @@ export function createLocalAuthRouter(): Router {
     } catch (err) {
       console.error('Local sign-in failed:', err instanceof Error ? err.message : err);
       res.status(500).json({ error: 'Unable to sign in right now.' });
+    }
+  });
+
+  // POST /api/public/auth/verify-email — confirm ownership of the sign-up address.
+  router.post('/verify-email', rateLimit({ capacity: 10, refillPerSecond: 0.2 }), async (req, res) => {
+    try {
+      const schema = z.object({ token: z.string().min(10).max(4000) });
+      const parsed = schema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'A verification token is required.' });
+        return;
+      }
+      const claims = verifyEmailVerificationToken(parsed.data.token);
+      if (!claims) {
+        res.status(400).json({ error: 'This verification link is invalid or has expired. Request a new one from Settings.' });
+        return;
+      }
+      const [userRow] = await db.select().from(s.users).where(eq(s.users.id, claims.sub)).limit(1);
+      if (!userRow || userRow.status !== 'active') {
+        res.status(400).json({ error: 'This account is unavailable.' });
+        return;
+      }
+      if (String(claims.email || '').toLowerCase() !== String(userRow.email || '').toLowerCase()) {
+        res.status(400).json({ error: 'This verification link no longer matches your account email.' });
+        return;
+      }
+      if (userRow.emailVerified) {
+        res.json({ ok: true, alreadyVerified: true });
+        return;
+      }
+      await db.update(s.users).set({ emailVerified: true, updatedAt: new Date() }).where(eq(s.users.id, userRow.id));
+      // Verified email granted platform-admin only when creating a new account:
+      // promote exactly once, and never re-promote an account that already holds
+      // (or held) the platform role.
+      const promoted = shouldBootstrapPlatformAdmin(userRow.email, true) && userRow.platformRole === 'user';
+      if (promoted) {
+        await db.update(s.users).set({ platformRole: 'platform_admin' }).where(eq(s.users.id, userRow.id));
+      }
+      await appendAuditEvent({
+        organizationId: userRow.activeOrganizationId ?? `org_${userRow.id}`,
+        actorUserId: userRow.id,
+        actorLabel: userRow.displayName,
+        action: promoted ? 'auth.email_verified_platform_bootstrap' : 'auth.email_verified',
+        resourceType: 'user',
+        resourceId: userRow.id,
+        outcome: 'allowed',
+        summary: promoted ? 'Email verified; platform-admin bootstrap granted.' : 'Email verified.',
+        correlationId: (req as { correlationId?: string }).correlationId,
+        isDemo: Boolean(userRow.isDemo),
+      }).catch(() => undefined);
+      res.json({ ok: true, promoted: Boolean(promoted) });
+    } catch (err) {
+      console.error('Email verification failed:', err instanceof Error ? err.message : err);
+      res.status(500).json({ error: 'Unable to verify your email right now.' });
     }
   });
 
@@ -189,10 +286,30 @@ export function createLocalAuthRouter(): Router {
       const email = parsed.data.email.trim().toLowerCase();
       const user = await findUserByEmail(email);
       if (user && user.status === 'active' && user.passwordHash) {
-        const token = mintPasswordResetToken(user.id, user.email);
+        // Rotate the user's reset-token version first: every previously minted
+        // reset link for this account stops verifying (single outstanding link).
+        const [rotated] = await db
+          .update(s.users)
+          .set({ passwordResetTokenVersion: sql`${s.users.passwordResetTokenVersion} + 1` })
+          .where(eq(s.users.id, user.id))
+          .returning({ v: s.users.passwordResetTokenVersion });
+        const version = rotated?.v ?? 0;
+        const token = mintPasswordResetToken(user.id, user.email, undefined, version);
         if (token) {
-          const link = `${(process.env['APP_URL'] || 'https://tessera.aiazimara.com').replace(/\/$/, '')}/auth/reset?token=${encodeURIComponent(token)}`;
+          const resetOrigin = localDevOrigin(req) ?? (process.env['APP_URL'] || 'https://tessera.aiazimara.com').replace(/\/$/, '');
+          const link = `${resetOrigin}/auth/reset?token=${encodeURIComponent(token)}`;
           fireAndForget('password-reset', () => sendPasswordResetEmail(user.email, link));
+          // Founder learns of every reset request; the caller-facing response stays
+          // generic so account existence is never enumerated to the requester.
+          fireAndForget('password-reset-request-founder', () =>
+            sendOpsNotificationEmail(
+              supportOpsEmail(),
+              `Password reset requested for ${user.email}`,
+              `pwrr_${Date.now().toString(36)}`,
+              [['Event', 'auth.password_reset_requested'], ['Account', user.email]],
+              `A password reset link was requested for ${user.email}.`,
+            ),
+          );
         }
       }
       res.json({ ok: true, message: 'If an account exists for that email, a password reset link has been sent.' });
@@ -210,7 +327,7 @@ export function createLocalAuthRouter(): Router {
       });
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) {
-        res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid reset request.' });
+        res.status(400).json({ error: firstFieldMessage(parsed.error, 'Invalid reset request.') });
         return;
       }
       const claims = verifyPasswordResetToken(parsed.data.token);
@@ -218,17 +335,67 @@ export function createLocalAuthRouter(): Router {
         res.status(400).json({ error: 'This password reset link is invalid or has expired. Request a new one.' });
         return;
       }
+      // Single-use burn: the reset rotates the account's reset-token version, so
+      // this link (and every older link) verifies exactly once. The version check
+      // races atomically inside the UPDATE, so a replayed token cannot slip through.
+      const [userRow] = await db
+        .select({
+          email: s.users.email,
+          displayName: s.users.displayName,
+          orgId: s.users.activeOrganizationId,
+          resetVersion: s.users.passwordResetTokenVersion,
+        })
+        .from(s.users)
+        .where(eq(s.users.id, claims.sub));
+      if (!userRow || typeof claims.v !== 'number' || claims.v !== userRow.resetVersion) {
+        res.status(400).json({ error: 'This password reset link is invalid or has expired. Request a new one.' });
+        return;
+      }
+      if (String(claims.email || '').toLowerCase() !== String(userRow.email || '').toLowerCase()) {
+        res.status(400).json({ error: 'This password reset link is invalid or has expired. Request a new one.' });
+        return;
+      }
       const { hash, salt } = hashPassword(parsed.data.password);
       const [updated] = await db
         .update(s.users)
-        .set({ passwordHash: hash, passwordSalt: salt, updatedAt: new Date() })
-        .where(and(eq(s.users.id, claims.sub), eq(s.users.status, 'active')))
+        .set({ passwordHash: hash, passwordSalt: salt, passwordResetTokenVersion: claims.v + 1, updatedAt: new Date() })
+        .where(and(eq(s.users.id, claims.sub), eq(s.users.status, 'active'), eq(s.users.passwordResetTokenVersion, claims.v)))
         .returning({ id: s.users.id });
       if (!updated) {
-        res.status(400).json({ error: 'This account is unavailable. Contact founder@aiazimara.com.' });
+        res.status(400).json({ error: 'This password reset link is invalid or has expired. Request a new one.' });
         return;
       }
       await db.update(s.sessions).set({ revoked: true }).where(eq(s.sessions.userId, claims.sub)).catch(() => undefined);
+      // Post-change notifications: user confirmation, founder security notice,
+      // audit chain entry and security event so a takeover cannot pass silently.
+      const orgId = userRow.orgId ?? `org_${claims.sub}`;
+      fireAndForget('password-changed-user', () => sendPasswordChangedEmail(userRow.email, userRow.displayName || 'there'));
+      fireAndForget('password-changed-founder', () =>
+        sendOpsNotificationEmail(
+          supportOpsEmail(),
+          `Password reset completed for ${userRow.email}`,
+          `pwrc_${Date.now().toString(36)}`,
+          [['Event', 'auth.password_reset_completed'], ['Account', userRow.email]],
+          `A password reset was completed for ${userRow.email}; if this was not the account owner, treat it as account takeover.`,
+        ),
+      );
+      await appendAuditEvent({
+        organizationId: orgId,
+        actorUserId: claims.sub,
+        actorLabel: userRow.displayName || 'unknown',
+        action: 'auth.password_reset_completed',
+        resourceType: 'user',
+        resourceId: claims.sub,
+        outcome: 'allowed',
+        summary: `Password reset completed for account ${claims.sub} via reset link.`,
+        correlationId: (req as { correlationId?: string }).correlationId,
+      });
+      await recordSecurityEvent({
+        organizationId: orgId,
+        severity: 'high',
+        eventType: 'auth.password_reset_completed',
+        summary: `Password reset completed for user ${claims.sub}; possible account takeover if not requested by the account owner.`,
+      });
       res.json({ ok: true, message: 'Password updated. You can now sign in with your new password.' });
     } catch (err) {
       console.error('Password reset failed:', err instanceof Error ? err.message : err);

@@ -10,6 +10,7 @@
 // Usage: node scripts/migrate.mjs [--dry-run]
 // Connection: SQL_* env (admin credentials preferred when configured).
 import 'dotenv/config';
+import { createHash, randomBytes } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -42,16 +43,29 @@ async function main() {
   await client.query(`
     CREATE TABLE IF NOT EXISTS public.schema_migrations (
       name text PRIMARY KEY,
-      applied_at timestamp NOT NULL DEFAULT now()
+      applied_at timestamp NOT NULL DEFAULT now(),
+      file_sha256 text
     )
   `);
-  const already = new Set(
-    (await client.query('SELECT name FROM public.schema_migrations')).rows.map((r) => r.name),
-  );
+  await client.query('ALTER TABLE public.schema_migrations ADD COLUMN IF NOT EXISTS file_sha256 text');
+  await client.query(`
+    CREATE TABLE IF NOT EXISTS public.schema_migration_failures (
+      id text PRIMARY KEY,
+      failed_file text,
+      applied_before text[],
+      detail text,
+      recorded_at timestamp NOT NULL DEFAULT now()
+    )
+  `);
+  const ledger = (
+    await client.query('SELECT name, file_sha256 FROM public.schema_migrations')
+  ).rows;
+  const already = new Set(ledger.map((r) => r.name));
   const files = readdirSync(migrationsDir)
     .filter((f) => f.endsWith('.sql'))
     .sort();
   const applied = [];
+  const sha256OfFile = (file) => createHash('sha256').update(readFileSync(join(migrationsDir, file))).digest('hex');
   for (const file of files) {
     if (already.has(file)) continue;
     const sqlText = readFileSync(join(migrationsDir, file), 'utf8');

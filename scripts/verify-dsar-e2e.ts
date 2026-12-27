@@ -356,7 +356,13 @@ async function main(): Promise<void> {
       remaining[table] = res.rows[0].c;
       assert(res.rows[0].c === 0, `${table} still has ${res.rows[0].c} rows after purge`);
     }
-    return { lifecycle, remaining };
+    const userRefs = await client.query(`SELECT conrelid::regclass::text AS table, a.attname AS column FROM pg_constraint c JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY(c.conkey) WHERE c.confrelid = 'users'::regclass`);
+    for (const ref of userRefs.rows) {
+      const res = await client.query(`SELECT count(*)::int AS c FROM ${ref.table} WHERE ${ref.column} = $1`, [ids.user]);
+      remaining[`${ref.table}.${ref.column}`] = res.rows[0].c;
+      assert(res.rows[0].c === 0, `${ref.table}.${ref.column} still has ${res.rows[0].c} rows referencing the purged user`);
+    }
+    return { lifecycle, remaining, userRefTables: userRefs.rows.length };
   });
 
   await step('last_admin_safeguard_blocks_purge_and_records_security_event', async () => {

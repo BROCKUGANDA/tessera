@@ -1,8 +1,8 @@
 
 import crypto from 'node:crypto';
 import { Router, type Response, type NextFunction } from 'express';
-import { and, eq, lt } from 'drizzle-orm';
-import { db, scopeRequestTenant, bypassScope } from '../../db/index.ts';
+import { and, asc, eq, lt } from 'drizzle-orm';
+import { db, scopeRequestTenant } from '../../db/index.ts';
 import * as s from '../../db/schema.ts';
 import type { AuthedRequest } from '../middleware/auth.ts';
 import { requireAuth } from '../middleware/auth.ts';
@@ -10,6 +10,7 @@ import { applyTenant } from '../../db/tenant.ts';
 import { rateLimit } from '../middleware/rateLimit.ts';
 import { appendAuditEvent } from '../services/audit.ts';
 import { mintSessionJwt } from '../services/sessionJwt.ts';
+import { verifyMfaStepUpCode } from '../services/mfaStepUp.ts';
 import {
   generateRegistrationOptions,
   verifyRegistrationResponse,
@@ -21,11 +22,45 @@ import {
 
 const RP_ID = (process.env['WEBAUTHN_RP_ID'] || 'localhost').trim() || 'localhost';
 const RP_NAME = (process.env['WEBAUTHN_RP_NAME'] || 'Tessera').trim() || 'Tessera';
-const RP_ORIGINS = (process.env['WEBAUTHN_ORIGIN'] || 'http://localhost:3000')
+const RP_ORIGINS = (process.env['WEBAUTHN_ORIGIN'] || '')
   .split(',')
   .map((o) => o.trim())
   .filter(Boolean);
-const EXPECTED_ORIGIN = RP_ORIGINS.length > 0 ? RP_ORIGINS : ['http://localhost:3000'];
+const FALLBACK_ORIGIN = 'http://localhost:3000';
+
+function isLocalHostname(hostname: string): boolean {
+  return hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]' || hostname.endsWith('.localhost');
+}
+
+/**
+ * Ceremony origins: env-configured WEBAUTHN_ORIGIN entries plus, when the
+ * browser is on a local host, the origin it is actually on (Host header) so a
+ * spare-port boot (localhost:3100, :5173, ...) verifies instead of failing
+ * closed against a pinned :3000. APP_URL's origin is included as the
+ * production entry; local hosts never match it but the list stays env-driven.
+ */
+function ceremonyOrigins(req: AuthedRequest): string[] {
+  const origins = new Set<string>(RP_ORIGINS);
+  if (origins.size === 0) origins.add(FALLBACK_ORIGIN);
+  const appOrigin = (() => {
+    try {
+      const configured = (process.env['APP_URL'] || '').trim();
+      if (configured) return new URL(configured).origin;
+    } catch {
+      /* ignore malformed APP_URL */
+    }
+    return null;
+  })();
+  if (appOrigin) origins.add(appOrigin);
+  const host = String(req.headers['host'] || '').trim();
+  if (host) {
+    const hostname = host.split(':')[0].toLowerCase();
+    if (isLocalHostname(hostname)) {
+      origins.add(`http://${host}`);
+    }
+  }
+  return [...origins];
+}
 const CHALLENGE_TTL_MS = 5 * 60 * 1000;
 
 interface StoredChallenge {
@@ -92,16 +127,18 @@ function bytesToBase64url(bytes: Uint8Array): string {
 }
 
 async function findUserByEmail(email: string) {
-  const rows = await db.select().from(s.users).where(eq(s.users.email, email.toLowerCase())).limit(1);
+  // Deterministic across duplicate rows: oldest account first, never an arbitrary first match.
+  const rows = await db.select().from(s.users).where(eq(s.users.email, email.toLowerCase())).orderBy(asc(s.users.createdAt)).limit(1);
   return rows[0] ?? null;
 }
 
-async function membershipRole(userId: string, orgId: string): Promise<string> {
-  const rows = await bypassScope(() =>
-    db.select({ roleKey: s.organizationMembers.roleKey }).from(s.organizationMembers)
-      .where(and(eq(s.organizationMembers.userId, userId), eq(s.organizationMembers.organizationId, orgId))).limit(1),
-  );
-  return (rows[0]?.roleKey as string) || 'member';
+async function membershipRole(userId: string, orgId: string): Promise<{ roleKey: string; status: string } | null> {
+  const rows = await db
+    .select({ roleKey: s.organizationMembers.roleKey, status: s.organizationMembers.status })
+    .from(s.organizationMembers)
+    .where(and(eq(s.organizationMembers.userId, userId), eq(s.organizationMembers.organizationId, orgId)))
+    .limit(1);
+  return rows[0] ? { roleKey: (rows[0].roleKey as string) || 'member', status: rows[0].status } : null;
 }
 
 export function createPasskeysRouter(): Router {
@@ -205,7 +242,7 @@ export function createPasskeysRouter(): Router {
         verified = await verifyRegistrationResponse({
           response: body.attestationResponse,
           expectedChallenge: stored.challenge,
-          expectedOrigin: EXPECTED_ORIGIN,
+          expectedOrigin: ceremonyOrigins(req),
           expectedRPID: RP_ID,
         });
       } catch (err) {
@@ -298,7 +335,9 @@ export function createPasskeysRouter(): Router {
         orgId,
         exp: Date.now() + CHALLENGE_TTL_MS,
       });
-      res.json({ options, email, hasPasskeys: allowCredentials.length > 0 });
+      // hasPasskeys deliberately omitted: it disclosed pre-auth whether an email
+      // has registered passkeys (account enumeration).
+      res.json({ options, email });
     } catch (err) {
       console.error('passkeys login options failed:', err instanceof Error ? err.message : err);
       res.status(500).json({ error: 'Unable to start passkey sign-in.' });
@@ -322,6 +361,12 @@ export function createPasskeysRouter(): Router {
       const user = await findUserByEmail(email);
       if (!user || !stored.userId || stored.userId !== user.id) {
         res.status(401).json({ error: 'Unknown account for this passkey sign-in.' });
+        return;
+      }
+      // Account status gates the session exactly like first-party sign-in:
+      // deactivated / pending_deletion accounts get no session JWT.
+      if (user.status !== 'active') {
+        res.status(401).json({ error: 'Sign-in is disabled for this account.' });
         return;
       }
       const orgId = stored.orgId || user.activeOrganizationId;
@@ -351,7 +396,7 @@ export function createPasskeysRouter(): Router {
         verified = await verifyAuthenticationResponse({
           response: body.assertion,
           expectedChallenge: stored.challenge,
-          expectedOrigin: EXPECTED_ORIGIN,
+          expectedOrigin: ceremonyOrigins(req),
           expectedRPID: RP_ID,
           credential,
         });
@@ -376,7 +421,20 @@ export function createPasskeysRouter(): Router {
         .update(s.webauthnCredentials)
         .set({ counter: info.newCounter, lastUsedAt: new Date() })
         .where(eq(s.webauthnCredentials.id, row.id));
-      const roleKey = await membershipRole(user.id, orgId);
+      const membership = await membershipRole(user.id, orgId);
+      const isPlatformAdmin = user.platformRole === 'platform_admin';
+      if (!isPlatformAdmin && (!membership || membership.status !== 'active')) {
+        res.status(401).json({ error: 'Your workspace membership is not active. Sign-in is disabled.' });
+        return;
+      }
+      const roleKey = isPlatformAdmin ? 'platform_admin' : (membership?.roleKey ?? 'member');
+      if (user.mfaEnabled) {
+        const outcome = await verifyMfaStepUpCode(user.id, user.mfaSecret, (body as { code?: string }).code);
+        if (!outcome.ok) {
+          res.status(401).json({ error: outcome.reason || 'Authenticator code required.', mfaRequired: true });
+          return;
+        }
+      }
       let token: string;
       try {
         token = mintSessionJwt({

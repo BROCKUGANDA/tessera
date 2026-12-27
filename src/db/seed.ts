@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import { eq, sql } from 'drizzle-orm';
 import { db } from './index.ts';
 import * as s from './schema.ts';
-import { computeAuditEventHash } from '../domain/securityGuards.ts';
+import { computeAuditEventHash, internalTestAgentBaseUrl } from '../domain/securityGuards.ts';
 import {
   ensureExpansionDemoSeed,
   ensurePromoCodes,
@@ -64,7 +64,22 @@ export async function ensureRolesAndFlags(): Promise<void> {
 // sandbox API request. `forceReset` clears it and re-seeds from scratch.
 let demoWorkspaceReady = false;
 
+/** Keep the internal A2A test agent's URLs on this server's own port/base so a
+ * spare-port boot repairs rows seeded by an older pinned-port boot. */
+export async function ensureDemoTestAgentUrls(): Promise<void> {
+  const testAgentBase = internalTestAgentBaseUrl();
+  await db
+    .update(s.remoteAgents)
+    .set({
+      endpointUrl: `${testAgentBase}/api/a2a/remote-test-agent/tasks`,
+      agentCardUrl: `${testAgentBase}/api/a2a/remote-test-agent/.well-known/agent.json`,
+      lastVerifiedAt: new Date(),
+    })
+    .where(eq(s.remoteAgents.id, 'ra_demo_helios'));
+}
+
 export async function seedDemoWorkspace(forceReset = false): Promise<void> {
+  await ensureDemoTestAgentUrls();
   if (!forceReset && demoWorkspaceReady) return;
   if (forceReset) demoWorkspaceReady = false;
   await ensureRolesAndFlags();
@@ -300,14 +315,15 @@ export async function seedDemoWorkspace(forceReset = false): Promise<void> {
   await db.insert(s.agentAuthorizations).values(authDefs).onConflictDoNothing();
 
   // Remote A2A agents
+  const testAgentBase = internalTestAgentBaseUrl();
   await db.insert(s.remoteAgents).values([
     {
       id: 'ra_demo_helios',
       organizationId: DEMO_ORG_ID,
       name: 'Helios Research Discovery Agent',
       operatorOrg: 'Helios Research Institute',
-      endpointUrl: 'http://127.0.0.1:3000/api/a2a/remote-test-agent/tasks',
-      agentCardUrl: 'http://127.0.0.1:3000/api/a2a/remote-test-agent/.well-known/agent.json',
+      endpointUrl: `${testAgentBase}/api/a2a/remote-test-agent/tasks`,
+      agentCardUrl: `${testAgentBase}/api/a2a/remote-test-agent/.well-known/agent.json`,
       trustStatus: 'trusted',
       isInternalTestAgent: true,
       capabilities: ['blind_intent_overlap', 'anonymized_descriptor_reply', 'signed_nonce_verification'],
@@ -963,6 +979,10 @@ export async function seedDemoWorkspace(forceReset = false): Promise<void> {
       outcome: ev.outcome,
       summary: ev.summary,
       correlationId: ev.correlationId,
+      actorUserId: ev.actorUserId ?? null,
+      actorLabel: ev.actorLabel ?? '',
+      createdAt: ev.createdAt,
+      isDemo: true,
     });
     await db.insert(s.auditEvents).values({
       ...ev,

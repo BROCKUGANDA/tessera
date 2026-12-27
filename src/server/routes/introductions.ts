@@ -130,13 +130,22 @@ export function createIntroductionsRouter(): Router {
   router.get('/introductions', async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
+      const rawLimit = req.query['limit'] === undefined || req.query['limit'] === '' ? 500 : Number(req.query['limit']);
+      const rawOffset = req.query['offset'] === undefined || req.query['offset'] === '' ? 0 : Number(req.query['offset']);
+      const limit = Number.isFinite(rawLimit) ? Math.min(1000, Math.max(1, Math.floor(rawLimit))) : 500;
+      const offset = Number.isFinite(rawOffset) ? Math.max(0, Math.floor(rawOffset)) : 0;
       const rows = await db
         .select()
         .from(s.introductionProposals)
         .where(eq(s.introductionProposals.organizationId, actor.organizationId))
-        .orderBy(desc(s.introductionProposals.updatedAt));
-
-      const allParts = await db.select().from(s.introductionParticipants);
+        .orderBy(desc(s.introductionProposals.updatedAt))
+        .limit(limit)
+        .offset(offset);
+      const propIds = rows.map((r) => r.id);
+      const allParts =
+        propIds.length > 0
+          ? await db.select().from(s.introductionParticipants).where(inArray(s.introductionParticipants.proposalId, propIds))
+          : [];
       const partsByProp = new Map<string, Array<typeof s.introductionParticipants.$inferSelect>>();
       for (const p of allParts) {
         const list = partsByProp.get(p.proposalId) ?? [];
@@ -156,7 +165,17 @@ export function createIntroductionsRouter(): Router {
         };
       });
 
-      res.json({ introductions: projected });
+      const [{ total }] = await db
+        .select({ total: sql<number>`count(*)` })
+        .from(s.introductionProposals)
+        .where(eq(s.introductionProposals.organizationId, actor.organizationId));
+      res.json({
+        introductions: projected,
+        limit,
+        offset,
+        total: Number(total ?? 0),
+        truncated: offset + rows.length < Number(total ?? 0),
+      });
     } catch (err) {
       console.error('GET /introductions failed:', err instanceof Error ? err.message : err);
       res.status(500).json({ error: 'Unable to load introductions.' });
@@ -531,6 +550,10 @@ export function createIntroductionsRouter(): Router {
           });
           return;
         }
+      }
+
+      if (evalResult.shouldReveal) {
+        if (!(await usageGate(res, actor.organizationId, 'mutual_intros'))) return;
       }
 
       const targetParticipant = partRows.find((p) => p.role === parsed.data.actAsRole)!;

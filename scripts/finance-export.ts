@@ -36,8 +36,11 @@ async function main(): Promise<void> {
   });
   await client.connect();
   try {
-    const roleCheck = await client.query("SELECT 1 FROM pg_roles WHERE rolname = 'platform_admin'");
-    if ((roleCheck.rowCount ?? 0) > 0) await client.query('SET ROLE platform_admin');
+    const narrowCheck = await client.query("SELECT pg_has_role(current_user, 'app_bypass', 'MEMBER') AS m");
+    if (Boolean(narrowCheck.rows[0]?.m)) {
+      await client.query('SET ROLE app_bypass');
+      await client.query("SELECT set_config('app.platform_scope', 'on', false)");
+    }
     const rows = await client.query(
       `WITH inv AS (
          SELECT 'invoice' AS record_type, i.issued_at AS occurred_at, i.organization_id,

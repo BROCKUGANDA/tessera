@@ -5,8 +5,9 @@ import path from 'node:path';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
+import { firstFieldMessage } from './src/server/zodFriendly.ts';
 import { createServer as createViteServer, type ViteDevServer } from 'vite';
-import { db, bypassScope, pool } from './src/db/index.ts';
+import { db, pool, withSystemDb } from './src/db/index.ts';
 import * as s from './src/db/schema.ts';
 import { seedDemoWorkspace } from './src/db/seed.ts';
 import { hashSecretToken } from './src/domain/securityGuards.ts';
@@ -26,6 +27,7 @@ import { createIntroductionsRouter } from './src/server/routes/introductions.ts'
 import { createAgentsRouter } from './src/server/routes/agents.ts';
 import { createAdminRouter } from './src/server/routes/admin.ts';
 import { createBillingRouter, createPaystackWebhookHandler } from './src/server/routes/billing.ts';
+import { createResendWebhookHandler } from './src/server/routes/resendWebhook.ts';
 import { createEnterpriseRouter, createScimRouter } from './src/server/routes/enterprise.ts';
 import { createWorkspaceRouter } from './src/server/routes/workspace.ts';
 import { createExtensionsRouter } from './src/server/routes/extensions.ts';
@@ -37,10 +39,10 @@ import { createRemoteTestAgentRouter } from './src/server/services/a2aGateway.ts
 import { buildOpenApiSpec } from './src/server/services/openapi.ts';
 import { isAiConfigured } from './src/server/services/ai.ts';
 import { getPaystackMode, isPaystackConfigured } from './src/server/services/paystack.ts';
-import { webhookEncryptionConfigured } from './src/server/services/webhookSecrets.ts';
-import { validateProductionConfig } from './src/server/config.ts';
+import { ensureWebhookEncryptionKey, webhookEncryptionConfigured } from './src/server/services/webhookSecrets.ts';
+import { founderOpsRoutingAmbiguous, validateProductionConfig } from './src/server/config.ts';
 import { createLocalAuthRouter } from './src/server/routes/localAuth.ts';
-import { fireAndForget, sendComplianceRequestConfirmationEmail, sendContactConfirmationEmail, sendContactInquiryEmail, sendOpsNotificationEmail, supportOpsEmail } from './src/server/services/email.ts';
+import { fireAndForget, isEmailConfigured, sendComplianceRequestConfirmationEmail, sendContactConfirmationEmail, sendContactInquiryEmail, sendOpsNotificationEmail, supportOpsEmail } from './src/server/services/email.ts';
 import { getSitemapXml, injectSeoIntoHtml } from './src/seo/site.ts';
 import { startRetryConsumer } from './src/server/services/agentTaskRetry.ts';
 import { startLifecycleScheduler } from './src/server/services/lifecycle.ts';
@@ -71,15 +73,28 @@ async function start() {
   if (configProblems.length > 0) {
     throw new Error(`Production environment validation failed:\n${configProblems.map((problem) => ` - ${problem}`).join('\n')}`);
   }
+  ensureWebhookEncryptionKey();
   if (!webhookEncryptionConfigured()) {
     console.warn('WEBHOOK_SECRET_ENCRYPTION_KEY is not set: webhook signing secrets are stored raw at rest.');
+  }
+  if (founderOpsRoutingAmbiguous(process.env)) {
+    console.warn('FOUNDER_EMAIL and SUPPORT_OPS_EMAIL are both set to different addresses: founder/ops routing is ambiguous; SUPPORT_OPS_EMAIL is ignored while FOUNDER_EMAIL is set.');
   }
   if (!mfaEncryptionConfigured()) {
     console.warn('MFA_SECRET_ENCRYPTION_KEY is not set: TOTP enroll/verify fail closed (503 configured:false).');
   }
   const app = express();
   app.disable('x-powered-by');
-  app.set('trust proxy', 1);
+  // X-Forwarded-* headers are ignored unless TRUST_PROXY is set (default off): with
+  // no trusted proxy in front, req.ip must stay the direct peer so header spoofing
+  // cannot rotate rate-limit buckets. Set TRUST_PROXY=1 (or hop count) behind a real proxy.
+  const trustProxyRaw = (process.env['TRUST_PROXY'] || '').trim();
+  let trustProxy: boolean | number = false;
+  if (trustProxyRaw) {
+    const parsed = Number(trustProxyRaw);
+    trustProxy = Number.isFinite(parsed) && parsed > 0 ? parsed : true;
+  }
+  app.set('trust proxy', trustProxy);
   // Escape <, >, & in JSON responses (mitigates HTML-embedding/XSSI).
   app.set('json escape', true);
   // Production security headers apply to every response (HTML, static, API,
@@ -90,9 +105,26 @@ async function start() {
     .split(',')
     .map((o) => o.trim())
     .filter(Boolean);
+  const corsAllowLocalhostPorts =
+    !IS_PROD || (process.env['CORS_ALLOW_LOCALHOST_PORTS'] || '').trim().toLowerCase() === 'true';
   app.use((req, res, next) => {
     const origin = req.headers.origin;
-    if (origin && allowedOrigins.includes(origin)) {
+    let originAllowed = origin ? allowedOrigins.includes(origin) : false;
+    if (!originAllowed && origin && corsAllowLocalhostPorts) {
+      try {
+        const parsed = new URL(origin);
+        const hostname = parsed.hostname.toLowerCase();
+        if (
+          (hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]' || hostname.endsWith('.localhost')) &&
+          (parsed.protocol === 'http:' || parsed.protocol === 'https:')
+        ) {
+          originAllowed = true;
+        }
+      } catch {
+        originAllowed = false;
+      }
+    }
+    if (origin && originAllowed) {
       res.setHeader('Access-Control-Allow-Origin', origin);
       res.setHeader('Vary', 'Origin');
       res.setHeader('Access-Control-Allow-Credentials', 'true');
@@ -131,6 +163,14 @@ async function start() {
     rateLimit({ capacity: 60, refillPerSecond: 2 }),
     express.raw({ type: 'application/json', limit: '1mb' }),
     createPaystackWebhookHandler(),
+  );
+
+  // Resend delivery/bounce webhook consumer (delivery-quality events for founder)
+  app.post(
+    '/api/webhooks/resend',
+    rateLimit({ capacity: 30, refillPerSecond: 1 }),
+    express.json({ limit: '256kb' }),
+    createResendWebhookHandler(),
   );
 
   app.use(express.json({ limit: '1mb' }));
@@ -189,7 +229,7 @@ async function start() {
       });
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) {
-        res.status(400).json({ error: parsed.error.issues[0]?.message || 'Please complete all required fields.' });
+        res.status(400).json({ error: firstFieldMessage(parsed.error, 'Please complete all required fields.') });
         return;
       }
       const id = `req_${crypto.randomBytes(6).toString('hex')}`;
@@ -212,10 +252,14 @@ async function start() {
           referenceId: id,
         }),
       );
+      const emailDelivery = isEmailConfigured();
       res.status(201).json({
         ok: true,
         id,
-        message: `Thank you, ${parsed.data.fullName.split(' ')[0] || 'there'}. Your ${requestTypeLabel.toLowerCase()} request has been sent to the founder at ${supportOpsEmail()} — a confirmation is on its way to your inbox.`,
+        confirmationQueued: emailDelivery,
+        message: emailDelivery
+          ? `Thank you, ${parsed.data.fullName.split(' ')[0] || 'there'}. Your ${requestTypeLabel.toLowerCase()} request has been sent to the founder at ${supportOpsEmail()} — a confirmation is on its way to your inbox.`
+          : `Thank you, ${parsed.data.fullName.split(' ')[0] || 'there'}. Your ${requestTypeLabel.toLowerCase()} request has been sent to the founder at ${supportOpsEmail()}.`,
       });
     } catch (err) {
       console.error('Public contact submit failed:', err instanceof Error ? err.message : err);
@@ -253,18 +297,20 @@ async function start() {
   app.get('/api/public/invitations/:token', rateLimit({ capacity: 30, refillPerSecond: 1 }), async (req, res) => {
     try {
       const hash = hashSecretToken(String(req.params.token || ''));
-      // Token lookups happen before any tenant is known: scope bypass must be
-      // explicit so the endpoint also works under a least-privilege RLS role.
-      const [inv] = await bypassScope(() =>
-        db.select().from(s.workspaceInvitations).where(eq(s.workspaceInvitations.tokenHash, hash)),
-      );
+      // Public pre-auth lookups run least-privilege (no platform_admin bypass): the
+      // tenant GUC stays unset and RLS fails closed to zero rows when it must.
+      const [inv] = await db
+        .select()
+        .from(s.workspaceInvitations)
+        .where(eq(s.workspaceInvitations.tokenHash, hash));
       if (!inv) {
         res.status(404).json({ error: 'Invitation not found.' });
         return;
       }
-      const [org] = await bypassScope(() =>
-        db.select({ name: s.organizations.name }).from(s.organizations).where(eq(s.organizations.id, inv.organizationId)),
-      );
+      const [org] = await db
+        .select({ name: s.organizations.name })
+        .from(s.organizations)
+        .where(eq(s.organizations.id, inv.organizationId));
       const expired = inv.expiresAt.getTime() < Date.now();
       res.json({
         organizationName: org?.name || 'Tessera Workspace',
@@ -291,13 +337,11 @@ async function start() {
       });
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) {
-        res.status(400).json({ error: parsed.error.issues[0]?.message || 'Complete all required fields.' });
+        res.status(400).json({ error: firstFieldMessage(parsed.error, 'Complete all required fields.') });
         return;
       }
       const id = `creq_${crypto.randomBytes(6).toString('hex')}`;
-      await bypassScope(() =>
-        db.insert(s.complianceRequests).values({ id, organizationId: null, ...parsed.data, status: 'received', isDemo: false }),
-      );
+      await db.insert(s.complianceRequests).values({ id, organizationId: null, ...parsed.data, status: 'received', isDemo: false });
       const complianceLabel = ({ dpa: 'DPA', security_pack: 'Security architecture pack' } as Record<string, string>)[parsed.data.requestType] || parsed.data.requestType;
       fireAndForget('compliance-confirmation', () =>
         sendComplianceRequestConfirmationEmail(parsed.data.requesterEmail, parsed.data.requesterName, complianceLabel, id),
@@ -326,9 +370,10 @@ async function start() {
   app.get('/api/public/referral/:code', rateLimit({ capacity: 60, refillPerSecond: 2 }), async (req, res) => {
     try {
       const code = String(req.params.code || '').trim().toUpperCase().slice(0, 40);
-      const [row] = await bypassScope(() =>
-        db.select({ id: s.referralLinks.id, label: s.referralLinks.label, code: s.referralLinks.code }).from(s.referralLinks).where(eq(s.referralLinks.code, code)),
-      );
+      const [row] = await db
+        .select({ id: s.referralLinks.id, label: s.referralLinks.label, code: s.referralLinks.code })
+        .from(s.referralLinks)
+        .where(eq(s.referralLinks.code, code));
       if (!row) {
         res.status(404).json({ valid: false });
         return;
@@ -336,9 +381,10 @@ async function start() {
       const cookieName = `refc_${row.id}`;
       const alreadyCounted = String(req.headers.cookie || '').split(';').some((c) => c.trim().startsWith(`${cookieName}=`));
       if (!alreadyCounted) {
-        await bypassScope(() =>
-          db.update(s.referralLinks).set({ clicks: sql`${s.referralLinks.clicks} + 1` }).where(eq(s.referralLinks.id, row.id)),
-        );
+        await db
+          .update(s.referralLinks)
+          .set({ clicks: sql`${s.referralLinks.clicks} + 1` })
+          .where(eq(s.referralLinks.id, row.id));
         res.setHeader('Set-Cookie', `${cookieName}=1; Path=/; Max-Age=86400; SameSite=Lax`);
       }
       res.json({ valid: true, code: row.code, label: row.label });
@@ -350,10 +396,16 @@ async function start() {
   // Isolated synthetic demonstration sandbox session endpoints
   app.post('/api/sandbox/session', rateLimit({ capacity: 30, refillPerSecond: 1 }), async (req, res) => {
     try {
-      await seedDemoWorkspace(false);
+      await withSystemDb(() => seedDemoWorkspace(false));
       const requested = String((req.body as { persona?: string })?.persona || 'org_admin') as RoleKey;
       const allowed: RoleKey[] = ['member', 'relationship_manager', 'org_admin', 'platform_admin'];
-      const persona = allowed.includes(requested) ? requested : 'org_admin';
+      if (!allowed.includes(requested)) {
+        res.status(400).json({
+          error: `Persona "${requested}" is not available in the demonstration sandbox. Choose one of: ${allowed.join(', ')}.`,
+        });
+        return;
+      }
+      const persona = requested;
       const token = mintSandboxToken(persona);
       res.json({
         token,
@@ -374,7 +426,13 @@ async function start() {
     }
     const requested = String((req.body as { persona?: string })?.persona || 'org_admin') as RoleKey;
     const allowed: RoleKey[] = ['member', 'relationship_manager', 'org_admin', 'platform_admin'];
-    const persona = allowed.includes(requested) ? requested : 'org_admin';
+    if (!allowed.includes(requested)) {
+      res.status(400).json({
+        error: `Persona "${requested}" is not available in the demonstration sandbox. Choose one of: ${allowed.join(', ')}.`,
+      });
+      return;
+    }
+    const persona = requested;
     res.json({ token: mintSandboxToken(persona), persona });
   });
 
@@ -384,7 +442,7 @@ async function start() {
       return;
     }
     try {
-      await seedDemoWorkspace(true);
+      await withSystemDb(() => seedDemoWorkspace(true));
       res.json({ ok: true, message: 'Demonstration workspace restored to its clean initial state.' });
     } catch (err) {
       console.error('Sandbox reset failed:', err instanceof Error ? err.message : err);
@@ -393,7 +451,8 @@ async function start() {
   });
 
   // Independently operated local A2A remote test agent
-  app.use('/api/a2a/remote-test-agent', createRemoteTestAgentRouter());
+  // Raw bytes kept for inbound HMAC verification (raw-bytes signatures fail over re-serialized JSON).
+  app.use('/api/a2a/remote-test-agent', express.raw({ type: 'application/json', limit: '1mb' }), createRemoteTestAgentRouter());
 
   // SCIM 2.0 provisioning API (bearer-token authenticated, tenant-scoped)
   app.use('/api/scim/v2', rateLimit({ capacity: 120, refillPerSecond: 3 }), createScimRouter());
@@ -475,6 +534,99 @@ async function start() {
     const vite: ViteDevServer = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
+    });
+    // Dev-server source guard: only the SPA client graph and public assets are
+    // servable. Server source, database seeders, scripts, docs and root config stay
+    // server-side; `npm run dev` must never hand them to a visitor over HTTP.
+    // Allowlist first: anything not explicitly servable (or extensionless SPA
+    // routing that the SEO middleware owns) is refused before Vite can serve it.
+    const DEV_ALLOW_EXACT = [
+      '/index.html',
+      '/src/main.tsx',
+      '/src/App.tsx',
+      '/src/index.css',
+      // The Integrations page imports these attestation constants from server code.
+      '/src/server/services/contactImport.ts',
+    ];
+    const DEV_ALLOW_PREFIX = [
+      '/@vite/',
+      '/@react-refresh',
+      '/@id/',
+      '/node_modules/.vite/',
+      '/src/assets/',
+      '/src/components/',
+      '/src/pages/',
+      '/src/lib/',
+      '/src/domain/',
+      '/src/seo/',
+    ];
+    const DEV_DENY_PREFIX = ['/@fs/', '/src/server/', '/src/db/', '/scripts/', '/dist/', '/docs/', '/.aistudio/'];
+    const DEV_DENY_EXACT = [
+      '/firebase-applet-config.json',
+      '/package.json',
+      '/package-lock.json',
+      '/tsconfig.json',
+      '/vite.config.ts',
+      '/metadata.json',
+      '/bun.lock',
+      '/render.yaml',
+      '/README.md',
+      '/LICENSE',
+      '/DESIGN_SYSTEM.md',
+      '/server.ts',
+      '/src/domain/agentTaskRetryPolicy.ts',
+      '/src/domain/edgeFallbacks.ts',
+      '/src/domain/financeReconciliation.ts',
+      '/src/domain/healthAlert.ts',
+      '/src/domain/matchEngine.ts',
+      '/src/domain/mfaTotp.ts',
+      '/src/domain/securityGuards.ts',
+      '/src/domain/supportSla.ts',
+    ];
+    const DEV_PUBLIC_DIR = path.resolve(process.cwd(), 'public');
+    app.use((req: Request, res: Response, next: NextFunction) => {
+      const pathName = req.path || '';
+      if (pathName === '/') {
+        next();
+        return;
+      }
+      if (DEV_DENY_EXACT.includes(pathName)) {
+        res.status(404).end();
+        return;
+      }
+      if (DEV_ALLOW_EXACT.includes(pathName) || DEV_ALLOW_PREFIX.some((prefix) => pathName.startsWith(prefix))) {
+        next();
+        return;
+      }
+      if (DEV_DENY_PREFIX.some((prefix) => pathName.startsWith(prefix))) {
+        res.status(404).end();
+        return;
+      }
+      if (/\.test\.(ts|tsx|mjs|js|jsx)$/.test(pathName) || /\.spec\./.test(pathName)) {
+        res.status(404).end();
+        return;
+      }
+      // No dot-segment (`.env`, `.git`, `.aistudio`, ...) is ever servable.
+      const segments = pathName.split('/');
+      if (segments.some((segment) => segment.startsWith('.') && segment.length > 1)) {
+        res.status(404).end();
+        return;
+      }
+      try {
+        const onDisk = path.join(DEV_PUBLIC_DIR, pathName);
+        if (fs.existsSync(onDisk) && fs.statSync(onDisk).isFile()) {
+          next();
+          return;
+        }
+      } catch {
+        /* fall through to the SPA/SEO handling */
+      }
+      const lastSegment = pathName.split('/').pop() || '';
+      if (!lastSegment.includes('.')) {
+        next();
+        return;
+      }
+      res.status(404).end();
     });
     // Server-render per-route SEO tags before Vite's SPA fallback so crawlers and
     // social/AI unfurlers receive route-specific metadata without executing JS.

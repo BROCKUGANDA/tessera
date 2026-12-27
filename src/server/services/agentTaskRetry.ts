@@ -17,11 +17,11 @@
  */
 import crypto from 'node:crypto';
 import { and, eq, inArray, isNull, lte, or, sql } from 'drizzle-orm';
-import { drizzle } from 'drizzle-orm/node-postgres';
-import { db as defaultDb, pool } from '../../db/index.ts';
+import { db as defaultDb, pool, withSystemDb } from '../../db/index.ts';
 import * as s from '../../db/schema.ts';
 import { appendAuditEvent } from './audit.ts';
 import { pushNotification } from './notifications.ts';
+import { sendOpsNotificationEmail, supportOpsEmail } from './email.ts';
 import {
   isTaskInFlight,
   isTaskRedispatchable,
@@ -187,7 +187,7 @@ async function claimDueRows(
   db: typeof defaultDb,
   now: Date,
   limit: number,
-): Promise<Array<{ id: string; taskId: string; attempt: number; isDemo: boolean }>> {
+): Promise<Array<{ id: string; taskId: string; attempt: number; isDemo: boolean; nextAttemptAt: Date | null }>> {
   const due = or(isNull(s.agentTaskRetries.nextAttemptAt), lte(s.agentTaskRetries.nextAttemptAt, now));
   const candidates = await db
     .select({ id: s.agentTaskRetries.id })
@@ -215,14 +215,19 @@ async function claimDueRows(
       taskId: s.agentTaskRetries.taskId,
       attempt: s.agentTaskRetries.attempt,
       isDemo: s.agentTaskRetries.isDemo,
+      nextAttemptAt: s.agentTaskRetries.nextAttemptAt,
     });
   return claimed;
 }
 
 async function releaseLease(db: typeof defaultDb, id: string): Promise<void> {
+  // Back off one poll interval instead of making the row due immediately: an
+  // immediate nextAttemptAt=now would re-claim the row on the very next pass
+  // and release it again every pass (hot reclaim busy loop) while the task
+  // stays in-flight or not redispatchable.
   await db
     .update(s.agentTaskRetries)
-    .set({ nextAttemptAt: new Date(), updatedAt: new Date() })
+    .set({ nextAttemptAt: new Date(Date.now() + pollIntervalMs()), updatedAt: new Date() })
     .where(eq(s.agentTaskRetries.id, id));
 }
 
@@ -310,7 +315,31 @@ async function notifyDeadLetter(
       // Email is best-effort; respects prefers-no-email above the send.
     }
   }
+  // Founder/ops always get the dead-letter notice: a task owner who prefers no email
+  // (or has no user row at all) must never hide an operator-visible failure, so this
+  // runs regardless of userPrefersNoEmail.
+  try {
+    await sendOpsNotificationEmail(
+      supportOpsEmail(),
+      `Agent task dead-lettered after ${attempts} attempts`,
+      task.id,
+      [
+        ['Task', task.id],
+        ['Task type', task.taskType],
+        ['Attempts', String(attempts)],
+        ['Last error', lastError.slice(0, 300)],
+      ],
+      `Agent task ${task.id} (${task.taskType}) stopped retrying after ${attempts} attempts; last error: ${lastError.slice(0, 200)}.`,
+    );
+  } catch (err) {
+    console.error('Dead-letter ops notification failed:', err instanceof Error ? err.message : err);
+  }
 }
+
+// Watchdog bookkeeping for agent_tasks stuck 'running': first pass that skips the task
+// as in-flight records firstStuckAt; once stuck longer than the lease timeout the task is
+// reset to failed (redispatchable) so its retries proceed instead of stalling forever.
+const stuckRunningSince = new Map<string, number>();
 
 export async function runRetryPass(opts: RetryConsumerOptions = {}): Promise<RetryPassResult> {
   const { db, executor, now: nowFn, audit, notify, sendEmail } = resolveDefaults(opts);
@@ -338,6 +367,7 @@ export async function runRetryPass(opts: RetryConsumerOptions = {}): Promise<Ret
 
     const task = await loadTask(db, row.taskId);
     if (!task) {
+      stuckRunningSince.delete(row.taskId);
       await settle(db, row.id, 'recovered', { nextAttemptAt: null });
       result.recovered.push(row.taskId);
       continue;
@@ -346,6 +376,7 @@ export async function runRetryPass(opts: RetryConsumerOptions = {}): Promise<Ret
     // Idempotent re-delivery: check task status BEFORE acting. A task that already settled
     // (completed / cancelled / denied) must never execute again.
     if (isTaskTerminal(task.status)) {
+      stuckRunningSince.delete(task.id);
       await settle(db, row.id, 'recovered', { nextAttemptAt: null });
       result.skippedTerminalTask += 1;
       result.recovered.push(task.id);
@@ -353,6 +384,22 @@ export async function runRetryPass(opts: RetryConsumerOptions = {}): Promise<Ret
     }
     if (isTaskInFlight(task.status)) {
       // Another executor owns the task right now; re-lease and try again next pass.
+      // Watchdog: a task stuck 'running' never times out to retryable on its own,
+      // so its retries stall forever. Once the task has been in-flight across
+      // passes longer than the lease timeout, reset it to failed (retryable) so
+      // the retry proceeds.
+      const firstStuckAt = stuckRunningSince.get(task.id);
+      const stuckMs = firstStuckAt === undefined ? 0 : nowFn().getTime() - firstStuckAt;
+      if (stuckMs >= leaseMs()) {
+        stuckRunningSince.delete(task.id);
+        await db
+          .update(s.agentTasks)
+          .set({ status: 'failed' })
+          .where(eq(s.agentTasks.id, task.id));
+        await releaseLease(db, row.id);
+        continue;
+      }
+      if (firstStuckAt === undefined) stuckRunningSince.set(task.id, nowFn().getTime());
       await releaseLease(db, row.id);
       result.skippedInFlight += 1;
       continue;
@@ -435,44 +482,21 @@ function noopHandle(): RetryConsumerHandle {
 /**
  * Background passes run outside request contexts: under a least-privilege runtime
  * the shared pool would fail closed (RLS tenant policies, unset tenant GUC). Each
- * pass therefore runs on its own checked-out client under the wrapper-only
- * platform_admin bypass role, reset and released afterwards so no pooled borrower
- * inherits it.
+ * pass therefore runs on the dedicated admin connection via withSystemDb (separate
+ * credentials, never platform_admin membership on the app role).
  */
-let platformRoleWarned = false;
-
 async function runBypassRetryPass(opts: RetryConsumerOptions = {}): Promise<void> {
-  const client = await pool.connect();
-  try {
-    try {
-      await client.query('SET ROLE platform_admin');
-    } catch (roleErr) {
-      if (!platformRoleWarned) {
-        platformRoleWarned = true;
-        console.error('[retry-consumer] platform_admin role missing on this database; retry pass skipped until scripts/apply-rls.mjs (preDeployCommand) creates it. Run scripts/db-pre-deploy.mjs or apply-rls.mjs as database admin.');
-      }
-      return;
-    }
-    const bypassDb = drizzle(client, { schema: s });
+  // System pass on the dedicated admin connection (see withSystemDb): the app role no
+  // longer carries platform_admin membership, so the wrapper-only SET ROLE is gone.
+  await withSystemDb(async (sysDb) => {
     await runRetryPass({
       ...opts,
-      db: bypassDb,
-      audit: ((params: Parameters<typeof appendAuditEvent>[0]) => appendAuditEvent(params, bypassDb)) as typeof appendAuditEvent,
+      db: sysDb,
+      audit: ((params: Parameters<typeof appendAuditEvent>[0]) => appendAuditEvent(params, sysDb)) as typeof appendAuditEvent,
       notify: ((userId: string, organizationId: string, title: string, body: string, kind?: string) =>
-        pushNotification(userId, organizationId, title, body, kind ?? 'info', bypassDb)) as typeof pushNotification,
+        pushNotification(userId, organizationId, title, body, kind ?? 'info', sysDb)) as typeof pushNotification,
     });
-  } finally {
-    try {
-      await client.query('RESET ROLE');
-    } catch {
-      /* client already gone */
-    }
-    try {
-      client.release();
-    } catch {
-      /* pool already gone */
-    }
-  }
+  });
 }
 
 export function startRetryConsumer(opts: RetryConsumerOptions = {}): RetryConsumerHandle {

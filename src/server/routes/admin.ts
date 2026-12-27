@@ -1,8 +1,9 @@
 import crypto from 'node:crypto';
 import { Router } from 'express';
-import { and, count, desc, eq, inArray, sql } from 'drizzle-orm';
+import { and, count, desc, eq, gte, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
-import { db, pool } from '../../db/index.ts';
+import { firstFieldMessage } from '../zodFriendly.ts';
+import { db, platformQuery, pool } from '../../db/index.ts';
 import * as s from '../../db/schema.ts';
 import { requireRole, type AuthedRequest } from '../middleware/auth.ts';
 import { requestCounters } from '../middleware/metrics.ts';
@@ -16,7 +17,7 @@ import {
   isOpenComplianceStatus,
   type PlanKey,
 } from '../../domain/billingAndTools.ts';
-import { clampRetentionDays } from '../../domain/entitlements.ts';
+import { clampRetentionDays, planRetentionCapDays } from '../../domain/entitlements.ts';
 import { SUPPORT_CATEGORIES, supportSla } from '../../domain/supportSla.ts';
 import { fireAndForget, sendOpsNotificationEmail, sendSupportCaseEmail, supportOpsEmail } from '../services/email.ts';
 import { loadEntitlement, listUsage, seatUsage as seatUsageService, syncUsageLimits } from '../services/entitlements.ts';
@@ -120,7 +121,7 @@ export function createAdminRouter(): Router {
       const actor = req.actor!;
       const schema = z.object({
         policies: z.record(z.string(), z.unknown()).optional(),
-        retentionDays: z.number().int().min(30).max(3650).optional(),
+        retentionDays: z.number().int().min(30).max(3653).optional(),
         domain: z.string().max(120).optional(),
       });
       const parsed = schema.safeParse(req.body);
@@ -170,13 +171,27 @@ export function createAdminRouter(): Router {
 
   router.get('/org/audit', requireRole('org_admin', 'platform_admin'), async (req: AuthedRequest, res) => {
     try {
+      const rawLimit = req.query['limit'] === undefined || req.query['limit'] === '' ? 100 : Number(req.query['limit']);
+      const rawOffset = req.query['offset'] === undefined || req.query['offset'] === '' ? 0 : Number(req.query['offset']);
+      const limit = Number.isFinite(rawLimit) ? Math.min(500, Math.max(1, Math.floor(rawLimit))) : 100;
+      const offset = Number.isFinite(rawOffset) ? Math.max(0, Math.floor(rawOffset)) : 0;
+      const orgId = req.actor!.organizationId;
+      const [orgRow] = await db.select({ retentionDays: s.organizations.retentionDays }).from(s.organizations).where(eq(s.organizations.id, orgId)).limit(1);
+      const windowDays = Math.max(30, orgRow?.retentionDays ?? 365);
+      const cutoff = new Date(Date.now() - windowDays * 86_400_000);
       const rows = await db
         .select()
         .from(s.auditEvents)
-        .where(eq(s.auditEvents.organizationId, req.actor!.organizationId))
+        .where(and(eq(s.auditEvents.organizationId, orgId), gte(s.auditEvents.createdAt, cutoff)))
         .orderBy(desc(s.auditEvents.createdAt))
-        .limit(100);
-      res.json({ events: rows });
+        .limit(limit)
+        .offset(offset);
+      const [{ total }] = await db
+        .select({ total: sql<number>`count(*)` })
+        .from(s.auditEvents)
+        .where(and(eq(s.auditEvents.organizationId, orgId), gte(s.auditEvents.createdAt, cutoff)));
+      const totalCount = Number(total ?? 0);
+      res.json({ events: rows, limit, offset, total: totalCount, truncated: offset + rows.length < totalCount, windowDays });
     } catch {
       res.status(500).json({ error: 'Unable to load audit ledger.' });
     }
@@ -195,11 +210,12 @@ export function createAdminRouter(): Router {
     try {
       const actor = req.actor!;
       // Live workspaces must settle plan changes through Paystack checkout or
-      // Paystack webhooks; only synthetic sandbox sessions and platform
-      // operators may switch entitlement tiers directly.
-      if (!actor.isSandbox && actor.platformRole !== 'platform_admin') {
+      // Paystack webhooks; retiering a live org without payment reprises sold
+      // seats at the new plan's rate without consent, so even platform operators
+      // need a settled payment or receipt before entitlement tiers switch.
+      if (!actor.isSandbox) {
         res.status(403).json({
-          error: 'Plan changes for live workspaces must be completed through Paystack checkout.',
+          error: 'Plan changes for live workspaces must be completed through Paystack checkout with a settled payment or receipt.',
           code: 'USE_BILLING_CHECKOUT',
         });
         return;
@@ -231,6 +247,13 @@ export function createAdminRouter(): Router {
         maxExtra,
         Math.max(0, typeof currentSub?.extraSeats === 'number' ? currentSub.extraSeats : 0),
       );
+      const seatUsageNow = await seatUsageService(actor.organizationId);
+      if (catalog.seats + keptExtraSeats < seatUsageNow.activeSeats + seatUsageNow.pendingSeats) {
+        res.status(400).json({
+          error: `Downgrade would drop seats below ${seatUsageNow.activeSeats + seatUsageNow.pendingSeats} seats already committed; purchase extra seats or upgrade instead.`,
+        });
+        return;
+      }
       const monthlyPriceUsd = catalog.monthly + keptExtraSeats * planDef.extraSeatMonthlyUsd;
       const [updated] = await db
         .update(s.subscriptions)
@@ -246,10 +269,31 @@ export function createAdminRouter(): Router {
         })
         .where(eq(s.subscriptions.organizationId, actor.organizationId))
         .returning();
+      const [orgBefore] = await db
+        .select({ planTier: s.organizations.planTier, retentionDays: s.organizations.retentionDays })
+        .from(s.organizations)
+        .where(eq(s.organizations.id, actor.organizationId))
+        .limit(1);
       await db
         .update(s.organizations)
         .set({ planTier: parsed.data.planKey, updatedAt: new Date() })
         .where(eq(s.organizations.id, actor.organizationId));
+      // Audit-log retention is part of what the plan sells: retiering moves the
+      // org to the bought window (90/365/730 days, Enterprise custom up to 10
+      // years) instead of leaving the previous plan's retention in place.
+      if (orgBefore && orgBefore.planTier !== parsed.data.planKey) {
+        const currentDays = orgBefore.retentionDays ?? 365;
+        const planKey = parsed.data.planKey as PlanKey;
+        const capDays = planRetentionCapDays(planKey, new Date());
+        let nextDays = clampRetentionDays(planKey, currentDays);
+        if (capDays > currentDays) nextDays = Math.min(capDays, planRetentionCapDays(planKey, new Date()));
+        if (nextDays !== currentDays) {
+          await db
+            .update(s.organizations)
+            .set({ retentionDays: nextDays, updatedAt: new Date() })
+            .where(eq(s.organizations.id, actor.organizationId));
+        }
+      }
       // Align usage meters and allowances to the newly selected plan immediately.
       const usage = await syncUsageLimits(actor.organizationId, parsed.data.planKey as PlanKey);
       await appendAuditEvent({
@@ -281,7 +325,7 @@ export function createAdminRouter(): Router {
       const actor = req.actor!;
       const schema = z.object({ subject: z.string().min(4).max(160), category: z.enum(SUPPORT_CATEGORIES).default('governance'), priority: z.enum(['low', 'normal', 'high', 'urgent']).default('normal'), description: z.string().min(10).max(2000) });
       const parsed = schema.safeParse(req.body);
-      if (!parsed.success) { res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid support case.' }); return; }
+      if (!parsed.success) { res.status(400).json({ error: firstFieldMessage(parsed.error, 'Invalid support case.') }); return; }
       const [created] = await db.insert(s.supportCases).values({ id: `supc_${crypto.randomBytes(6).toString('hex')}`, organizationId: actor.organizationId, createdByUserId: actor.userId, ...parsed.data, isDemo: actor.isSandbox }).returning();
       const sla = supportSla(created);
       await appendAuditEvent({ organizationId: actor.organizationId, actorUserId: actor.userId, actorLabel: actor.displayName, action: 'support.case_created', resourceType: 'support_case', resourceId: created.id, summary: `Opened support case "${created.subject}" (${created.category}, ${created.priority}); target ${sla.targetHours}h.`, correlationId: req.correlationId, isDemo: actor.isSandbox });
@@ -376,27 +420,32 @@ export function createAdminRouter(): Router {
   // PLATFORM OPERATIONS (/api/v1/platform/*) — Aggregates only, zero private graphs!
   // ============================================================================
   router.get('/platform/overview', requireRole('platform_admin'), async (req: AuthedRequest, res) => {
+    return await platformQuery(async () => {
     try {
       const actor = req.actor!;
       // Sandbox platform_admin preview strictly sees demo tenants only!
+      // Sandbox previews stay inside the sandbox's own demo tenant only: the
+      // is_demo flag alone would still reach other demo tenants, so the org id is
+      // pinned too (tenant_isolation RLS enforces the same boundary).
+      const ownDemo = eq(s.organizations.id, actor.organizationId);
       const orgRows = actor.isSandbox
-        ? await db.select().from(s.organizations).where(eq(s.organizations.isDemo, true))
+        ? await db.select().from(s.organizations).where(and(eq(s.organizations.isDemo, true), ownDemo))
         : await db.select().from(s.organizations);
       const subRows = actor.isSandbox
-        ? await db.select().from(s.subscriptions).where(eq(s.subscriptions.isDemo, true))
+        ? await db.select().from(s.subscriptions).where(and(eq(s.subscriptions.isDemo, true), eq(s.subscriptions.organizationId, actor.organizationId)))
         : await db.select().from(s.subscriptions);
       const caseRows = actor.isSandbox
-        ? await db.select().from(s.supportCases).where(eq(s.supportCases.isDemo, true)).orderBy(desc(s.supportCases.createdAt))
+        ? await db.select().from(s.supportCases).where(and(eq(s.supportCases.isDemo, true), eq(s.supportCases.organizationId, actor.organizationId))).orderBy(desc(s.supportCases.createdAt))
         : await db.select().from(s.supportCases).orderBy(desc(s.supportCases.createdAt));
       const secRows = actor.isSandbox
-        ? await db.select().from(s.securityEvents).where(eq(s.securityEvents.isDemo, true)).orderBy(desc(s.securityEvents.createdAt))
+        ? await db.select().from(s.securityEvents).where(and(eq(s.securityEvents.isDemo, true), eq(s.securityEvents.organizationId, actor.organizationId))).orderBy(desc(s.securityEvents.createdAt))
         : await db.select().from(s.securityEvents).orderBy(desc(s.securityEvents.createdAt)).limit(30);
       const flags = await db.select().from(s.featureFlags);
       const contactRows = actor.isSandbox
         ? await db.select().from(s.contactRequests).where(eq(s.contactRequests.isDemo, true)).orderBy(desc(s.contactRequests.createdAt)).limit(50)
         : await db.select().from(s.contactRequests).orderBy(desc(s.contactRequests.createdAt)).limit(100);
       const complianceRows = actor.isSandbox
-        ? await db.select().from(s.complianceRequests).where(eq(s.complianceRequests.isDemo, true)).orderBy(desc(s.complianceRequests.createdAt)).limit(50)
+        ? await db.select().from(s.complianceRequests).where(and(eq(s.complianceRequests.isDemo, true), eq(s.complianceRequests.organizationId, actor.organizationId))).orderBy(desc(s.complianceRequests.createdAt)).limit(50)
         : await db.select().from(s.complianceRequests).orderBy(desc(s.complianceRequests.createdAt)).limit(100);
       const orgNameMap = new Map(orgRows.map((o) => [o.id, o.name]));
 
@@ -437,9 +486,11 @@ export function createAdminRouter(): Router {
     } catch {
       res.status(500).json({ error: 'Unable to load platform overview.' });
     }
+    });
   });
 
   router.patch('/platform/support/:id', requireRole('platform_admin'), async (req: AuthedRequest, res) => {
+    return await platformQuery(async () => {
     try {
       const id = String(req.params.id);
       const schema = z.object({
@@ -452,7 +503,7 @@ export function createAdminRouter(): Router {
         return;
       }
       const whereClause = req.actor!.isSandbox
-        ? and(eq(s.supportCases.id, id), eq(s.supportCases.isDemo, true))
+        ? and(eq(s.supportCases.id, id), eq(s.supportCases.isDemo, true), eq(s.supportCases.organizationId, req.actor!.organizationId))
         : eq(s.supportCases.id, id);
       const [updated] = await db.update(s.supportCases).set({ ...parsed.data, updatedAt: new Date() }).where(whereClause).returning();
       if (!updated) { res.status(404).json({ error: 'Support case not found.' }); return; }
@@ -461,9 +512,11 @@ export function createAdminRouter(): Router {
     } catch {
       res.status(500).json({ error: 'Unable to update support case.' });
     }
+    });
   });
 
   router.patch('/platform/contact-requests/:id', requireRole('platform_admin'), async (req: AuthedRequest, res) => {
+    return await platformQuery(async () => {
     try {
       const actor = req.actor!;
       const id = String(req.params.id);
@@ -506,9 +559,11 @@ export function createAdminRouter(): Router {
     } catch {
       res.status(500).json({ error: 'Unable to update contact request.' });
     }
+    });
   });
 
   router.patch('/platform/compliance-requests/:id', requireRole('platform_admin'), async (req: AuthedRequest, res) => {
+    return await platformQuery(async () => {
     try {
       const actor = req.actor!;
       const id = String(req.params.id);
@@ -522,7 +577,7 @@ export function createAdminRouter(): Router {
         return;
       }
       const whereClause = actor.isSandbox
-        ? and(eq(s.complianceRequests.id, id), eq(s.complianceRequests.isDemo, true))
+        ? and(eq(s.complianceRequests.id, id), eq(s.complianceRequests.isDemo, true), eq(s.complianceRequests.organizationId, actor.organizationId))
         : eq(s.complianceRequests.id, id);
       const [updated] = await db
         .update(s.complianceRequests)
@@ -551,9 +606,11 @@ export function createAdminRouter(): Router {
     } catch {
       res.status(500).json({ error: 'Unable to update compliance request.' });
     }
+    });
   });
 
   router.patch('/platform/flags/:id', requireRole('platform_admin'), async (req: AuthedRequest, res) => {
+    return await platformQuery(async () => {
     try {
       const id = String(req.params.id);
       const enabled = Boolean((req.body as { enabled?: boolean })?.enabled);
@@ -579,6 +636,7 @@ export function createAdminRouter(): Router {
     } catch {
       res.status(500).json({ error: 'Unable to toggle feature flag.' });
     }
+    });
   });
 
   // ============================================================================
@@ -586,6 +644,7 @@ export function createAdminRouter(): Router {
   // Aggregates and counters only: no tenant rows, emails, summaries, or secrets.
   // ============================================================================
   router.get('/platform/metrics', requireRole('platform_admin'), async (req: AuthedRequest, res) => {
+    return await platformQuery(async () => {
     try {
       const actor = req.actor!;
       const sandbox = Boolean(actor.isSandbox);
@@ -629,7 +688,7 @@ export function createAdminRouter(): Router {
         const taskRows = await db
           .select({ status: s.agentTasks.status, count: count() })
           .from(s.agentTasks)
-          .where(sandbox ? eq(s.agentTasks.isDemo, true) : sql`TRUE`)
+          .where(sandbox ? and(eq(s.agentTasks.isDemo, true), eq(s.agentTasks.organizationId, actor.organizationId)) : sql`TRUE`)
           .groupBy(s.agentTasks.status);
         const byStatus = new Map(taskRows.map((r) => [r.status, Number(r.count)]));
         family(
@@ -652,7 +711,7 @@ export function createAdminRouter(): Router {
           .where(
             and(
               sql`${s.securityEvents.createdAt} >= now() - interval '1 hour'`,
-              sandbox ? eq(s.securityEvents.isDemo, true) : sql`TRUE`,
+              sandbox ? and(eq(s.securityEvents.isDemo, true), eq(s.securityEvents.organizationId, actor.organizationId)) : sql`TRUE`,
             ),
           )
           .groupBy(s.securityEvents.severity);
@@ -676,6 +735,7 @@ export function createAdminRouter(): Router {
       console.error('platform metrics failed:', err instanceof Error ? err.message : err);
       res.status(500).json({ error: 'Unable to render platform metrics.' });
     }
+    });
   });
 
   return router;

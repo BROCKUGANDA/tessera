@@ -25,7 +25,7 @@ export const BILLING_PLANS: Record<PlanKey, BillingPlanDef> = {
     includedSeats: 1,
     extraSeatMonthlyUsd: 65,
     maxExtraSeats: 4,
-    activeIntentsLimit: '5 active intentions',
+    activeIntentsLimit: '5 active standing intentions',
     retentionLabel: '90-day audit retention',
     highlights: ['Blind mutual-consent rooms', '7-signal explainable matching', 'Templates, meetings & .ics export'],
   },
@@ -37,7 +37,7 @@ export const BILLING_PLANS: Record<PlanKey, BillingPlanDef> = {
     includedSeats: 15,
     extraSeatMonthlyUsd: 35,
     maxExtraSeats: 35,
-    activeIntentsLimit: '40 active intentions',
+    activeIntentsLimit: '40 active standing intentions',
     retentionLabel: '365-day audit retention',
     highlights: ['Shared org graph & CSV import', 'Allowlisted A2A gateway', 'API keys & signed webhooks'],
   },
@@ -49,7 +49,7 @@ export const BILLING_PLANS: Record<PlanKey, BillingPlanDef> = {
     includedSeats: 50,
     extraSeatMonthlyUsd: 28,
     maxExtraSeats: 150,
-    activeIntentsLimit: '150 active intentions',
+    activeIntentsLimit: '150 active standing intentions',
     retentionLabel: '730-day audit retention',
     highlights: ['OIDC SSO readiness', 'Curated salons & referral links', 'Compliance readiness workbench'],
   },
@@ -61,9 +61,9 @@ export const BILLING_PLANS: Record<PlanKey, BillingPlanDef> = {
     includedSeats: 250,
     extraSeatMonthlyUsd: 18,
     maxExtraSeats: 750,
-    activeIntentsLimit: 'Unlimited intentions',
+    activeIntentsLimit: 'Unlimited standing intentions',
     retentionLabel: 'Custom (up to 10 years)',
-    highlights: ['SAML 2.0 + SCIM 2.0 provisioning', 'Dedicated A2A trust review', 'Custom retention & DPA support'],
+    highlights: ['SAML 2.0 + SCIM 2.0 provisioning', 'Custom retention & DPA support'],
   },
 };
 
@@ -123,6 +123,8 @@ export interface QuoteInput {
   promoDiscountPercent?: number;
   promoCode?: string | null;
   currentMonthlyUsd?: number;
+  currentRenewsAt?: Date | string | null;
+  currentBillingCycle?: BillingCycle | null;
 }
 
 export interface BillingQuote {
@@ -170,12 +172,28 @@ export function calculateBillingQuote(input: QuoteInput): BillingQuote {
   const pct = Math.max(0, Math.min(80, Math.floor(input.promoDiscountPercent ?? 0)));
   const promoDiscountUsd = pct > 0 ? Math.round((afterAnnualUsd * pct) / 100) : 0;
 
-  // Indicative half-cycle proration credit when upgrading from an active paid plan
+  // Proration credit for mid-period plan switches: refund the unused prepaid
+  // value of the current subscription (remaining-period proration) so downgrades
+  // are not double-charged and upgrades credit the time actually left. Without
+  // a known period end the credit falls back to a flat half-month.
   const currentMonthly = Math.max(0, Math.floor(input.currentMonthlyUsd ?? 0));
-  const prorationCreditUsd =
-    currentMonthly > 0 && combinedMonthlyUsd > currentMonthly
-      ? Math.min(Math.round(currentMonthly * 0.5), Math.max(0, afterAnnualUsd - promoDiscountUsd - 1))
-      : 0;
+  let prorationCreditUsd = 0;
+  if (currentMonthly > 0) {
+    let creditUsd: number;
+    const renewsRaw = input.currentRenewsAt == null ? null : new Date(input.currentRenewsAt);
+    const renewsAt = renewsRaw instanceof Date && !Number.isNaN(renewsRaw.getTime()) ? renewsRaw : null;
+    if (renewsAt && renewsAt.getTime() > Date.now()) {
+      const cycle = input.currentBillingCycle === 'annual' ? 'annual' : 'monthly';
+      const periodDays = cycle === 'annual' ? 365 : 30;
+      const monthsOfCycle = cycle === 'annual' ? 12 : 1;
+      const remainingMs = Math.max(0, renewsAt.getTime() - Date.now());
+      const fraction = Math.min(1, remainingMs / (periodDays * 86_400_000));
+      creditUsd = Math.round(currentMonthly * monthsOfCycle * fraction);
+    } else {
+      creditUsd = Math.round(currentMonthly * 0.5);
+    }
+    prorationCreditUsd = Math.min(Math.max(0, creditUsd), Math.max(0, afterAnnualUsd - promoDiscountUsd));
+  }
 
   const totalUsd = Math.max(1, afterAnnualUsd - promoDiscountUsd - prorationCreditUsd);
   const totalDiscountUsd = annualDiscountUsd + promoDiscountUsd + prorationCreditUsd;

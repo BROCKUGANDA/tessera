@@ -494,7 +494,14 @@ export function PricingPage() {
 
   const rows = [
     ['Included seats', '1', '15', '50', '250'],
-    ['Extra seat pricing', '$65 / mo', '$35 / mo', '$28 / mo', '$18 / mo'],
+    [
+      'Extra seat pricing',
+      ...plans.map((p) =>
+        billingCycle === 'annual'
+          ? `$${Math.round(p.extraSeatMonthlyUsd * 0.8)} / mo (annual)`
+          : `$${p.extraSeatMonthlyUsd} / mo`,
+      ),
+    ],
     ['Active standing intentions', '5', '40', '150', 'Unlimited'],
     ...USAGE_METRIC_KEYS.map((metricKey) => [
       USAGE_METRIC_LABELS[metricKey].label,

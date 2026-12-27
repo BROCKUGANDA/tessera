@@ -51,6 +51,33 @@ async function fetchPaystackSettlements(secret: string, from: Date, to: Date): P
   return rows;
 }
 
+interface TransferRecord { id?: string; amount?: number; currency?: string; status?: string; createdAt?: string | null }
+
+async function fetchPaystackTransfers(secret: string, from: Date, to: Date): Promise<{ count: number; totalMinor: number; currencies: Record<string, number> }> {
+  const agg = { count: 0, totalMinor: 0, currencies: {} as Record<string, number> };
+  for (let page = 1; page <= 100; page += 1) {
+    const resp = await fetch(`${PAYSTACK_API_BASE}/transfer?perPage=100&page=${page}`, {
+      headers: { Authorization: `Bearer ${secret}` },
+      signal: AbortSignal.timeout(20_000),
+    });
+    if (!resp.ok) break;
+    const json = (await resp.json().catch(() => ({}))) as { status?: boolean; data?: TransferRecord[] };
+    if (!json.status) break;
+    const data = json.data || [];
+    for (const row of data) {
+      const occurredAt = row.createdAt ? new Date(row.createdAt).getTime() : Number.NaN;
+      if (!Number.isFinite(occurredAt) || occurredAt < from.getTime() || occurredAt >= to.getTime()) continue;
+      agg.count += 1;
+      const amount = Number(row.amount || 0);
+      agg.totalMinor += amount;
+      const cur = String(row.currency || 'USD').toUpperCase();
+      agg.currencies[cur] = (agg.currencies[cur] || 0) + amount;
+    }
+    if (data.length < 100) break;
+  }
+  return agg;
+}
+
 async function main(): Promise<void> {
   const secret = (process.env['PAYSTACK_SECRET_KEY'] || '').trim();
   if (secret.length < 10) throw new Error('PAYSTACK_SECRET_KEY is required for reconciliation.');
@@ -66,8 +93,11 @@ async function main(): Promise<void> {
   });
   await client.connect();
   try {
-    const roleCheck = await client.query("SELECT 1 FROM pg_roles WHERE rolname = 'platform_admin'");
-    if ((roleCheck.rowCount ?? 0) > 0) await client.query('SET ROLE platform_admin');
+    const narrowCheck = await client.query("SELECT pg_has_role(current_user, 'app_bypass', 'MEMBER') AS m");
+    if (Boolean(narrowCheck.rows[0]?.m)) {
+      await client.query('SET ROLE app_bypass');
+      await client.query("SELECT set_config('app.platform_scope', 'on', false)");
+    }
     const localResult = await client.query(
       `SELECT reference, status, amount_minor, currency
          FROM paystack_transactions
@@ -90,12 +120,19 @@ async function main(): Promise<void> {
       [from, to],
     );
     const remote = await fetchPaystackSettlements(secret, from, to);
+    let transfers: { count: number; totalMinor: number; currencies: Record<string, number> } = { count: 0, totalMinor: 0, currencies: {} };
+    try {
+      transfers = await fetchPaystackTransfers(secret, from, to);
+    } catch (err) {
+      console.error('Paystack transfer reconciliation failed:', err instanceof Error ? err.message : err);
+    }
     const summary = reconcilePaystackSettlements(local, remote);
     const output = {
       reconciledAt: new Date().toISOString(),
       window: { from: from.toISOString(), to: to.toISOString() },
       localRows: local.length,
       remoteRows: remote.length,
+      transfers: transfers,
       adjustments: adjustmentsResult.rows.map((row) => ({
         kind: String(row.kind),
         status: String(row.status),

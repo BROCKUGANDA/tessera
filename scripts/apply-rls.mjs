@@ -6,6 +6,26 @@ const client = new Client({ host: process.env['SQL_HOST'], port: Number(process.
 const PUBLIC_TABLES = ['roles','permissions','promo_codes','feature_flags','contact_requests'];
 const APP_ROLE = (process.env['APP_DB_USER'] || '').trim();
 
+// Narrow bypass tables for the app_bypass role (granted ONLY to the app role, never
+// platform_admin). Lookup tables are read cross-tenant before the row's organization is
+// known (pre-actor hash lookups, Paystack reference resolution); bookkeeping tables
+// carry null-organization rows until a tenant is resolved; platform read tables serve
+// the platform console's explicit per-query helper (app.platform_scope gated).
+const LOOKUP_BYPASS_TABLES = new Set(['api_keys','scim_tokens','workspace_invitations','paystack_transactions']);
+const BOOKKEEPING_BYPASS_TABLES = new Set(['webhook_events','security_events']);
+const PLATFORM_READ_TABLES = new Set(['support_cases','security_events','compliance_requests','billing_profiles','invoices','paystack_transactions','agent_tasks']);
+
+function tenantPolicyUsing(table) {
+  const tenantArm = "organization_id = current_setting('app.tenant_id', true)::text";
+  const platformArm = "(current_user = 'platform_admin' AND current_setting('app.tenant_id', true) IS NULL)";
+  const arms = [platformArm, tenantArm];
+  if (LOOKUP_BYPASS_TABLES.has(table) && table !== 'subscriptions') arms.push("current_user = 'app_bypass'");
+  if (table === 'subscriptions') arms.push("(current_user = 'app_bypass' AND (organization_id = current_setting('app.tenant_id', true)::text OR current_setting('app.webhook_resolve', true) = 'on' OR current_setting('app.platform_scope', true) = 'on'))");
+  if (BOOKKEEPING_BYPASS_TABLES.has(table)) arms.push("(current_user = 'app_bypass' AND (organization_id IS NULL OR organization_id = current_setting('app.tenant_id', true)::text OR current_setting('app.webhook_resolve', true) = 'on' OR current_setting('app.platform_scope', true) = 'on'))");
+  if (PLATFORM_READ_TABLES.has(table)) arms.push("(current_user = 'app_bypass' AND current_setting('app.platform_scope', true) = 'on')");
+  return arms.join(' OR ');
+}
+
 // Child tables without organization_id are isolated through their parent row.
 // Identity/global tables (organizations, users, user_profiles, notification_preferences,
 // expertise_records, skills, a2a_nonces) intentionally remain application-filtered:
@@ -39,7 +59,7 @@ async function main() {
   for (const { table_name: table } of tenantTables) {
     await client.query(`ALTER TABLE public."${table}" ENABLE ROW LEVEL SECURITY`);
     await client.query(`DROP POLICY IF EXISTS tenant_isolation ON public."${table}"`);
-    await client.query(`CREATE POLICY tenant_isolation ON public."${table}" USING (current_user = 'platform_admin' OR organization_id = current_setting('app.tenant_id', true)::text) WITH CHECK (current_user = 'platform_admin' OR organization_id = current_setting('app.tenant_id', true)::text)`);
+    await client.query(`CREATE POLICY tenant_isolation ON public."${table}" USING (${tenantPolicyUsing(table)}) WITH CHECK (${tenantPolicyUsing(table)})`);
   }
   for (const { table_name: table } of globalTables) {
     await client.query(`ALTER TABLE public."${table}" ENABLE ROW LEVEL SECURITY`);
@@ -54,13 +74,14 @@ async function main() {
     await client.query(`ALTER TABLE public."${table}" ENABLE ROW LEVEL SECURITY`);
     await client.query(`DROP POLICY IF EXISTS tenant_isolation ON public."${table}"`);
     await client.query(
-      `CREATE POLICY tenant_isolation ON public."${table}" USING (current_user = 'platform_admin' OR EXISTS (SELECT 1 FROM public."${parent}" parent_row WHERE parent_row.id = public."${table}"."${fk}" AND parent_row.organization_id = current_setting('app.tenant_id', true)::text)) WITH CHECK (current_user = 'platform_admin' OR EXISTS (SELECT 1 FROM public."${parent}" parent_row WHERE parent_row.id = public."${table}"."${fk}" AND parent_row.organization_id = current_setting('app.tenant_id', true)::text))`,
+      `CREATE POLICY tenant_isolation ON public."${table}" USING ((current_user = 'platform_admin' AND current_setting('app.tenant_id', true) IS NULL) OR EXISTS (SELECT 1 FROM public."${parent}" parent_row WHERE parent_row.id = public."${table}"."${fk}" AND parent_row.organization_id = current_setting('app.tenant_id', true)::text)) WITH CHECK ((current_user = 'platform_admin' AND current_setting('app.tenant_id', true) IS NULL) OR EXISTS (SELECT 1 FROM public."${parent}" parent_row WHERE parent_row.id = public."${table}"."${fk}" AND parent_row.organization_id = current_setting('app.tenant_id', true)::text))`,
     );
     childPolicies += 1;
   }
   // Render/Cloud SQL application users are not superusers and cannot create
-  // BYPASSRLS roles. Use a NOLOGIN role that policies explicitly recognise on
-  // current_user, granted to the app role for the app's audited bypassScope path.
+  // BYPASSRLS roles. Use NOLOGIN roles that policies explicitly recognise on
+  // current_user. platform_admin stays member-free: the app role is granted ONLY the
+  // narrow app_bypass role so it can never SET ROLE platform_admin (ALL-tables grant).
   await client.query(`DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='platform_admin') THEN CREATE ROLE platform_admin NOLOGIN; END IF; END $$;`);
   await client.query('GRANT USAGE ON SCHEMA public TO platform_admin');
   await client.query('GRANT ALL ON ALL TABLES IN SCHEMA public TO platform_admin');
@@ -68,6 +89,12 @@ async function main() {
   await client.query('GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA public TO platform_admin');
   await client.query('ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO platform_admin');
   await client.query('ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON SEQUENCES TO platform_admin');
+  await client.query(`DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='app_bypass') THEN CREATE ROLE app_bypass NOLOGIN; END IF; END $$;`);
+  await client.query('GRANT USAGE ON SCHEMA public TO app_bypass');
+  await client.query('GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO app_bypass');
+  await client.query('GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO app_bypass');
+  await client.query('GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA public TO app_bypass');
+  await client.query('REVOKE UPDATE, DELETE ON public.schema_migrations FROM app_bypass');
   if (APP_ROLE) {
     const exists = await client.query('SELECT 1 FROM pg_roles WHERE rolname=$1', [APP_ROLE]);
     if (exists.rowCount === 0) throw new Error(`APP_DB_USER=${APP_ROLE} does not exist.`);
@@ -76,10 +103,15 @@ async function main() {
     await client.query(`GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO ${q}`);
     await client.query(`GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO ${q}`);
     await client.query(`GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA public TO ${q}`);
-    await client.query(`GRANT platform_admin TO ${q}`);
+    await client.query(`GRANT app_bypass TO ${q}`);
     await client.query(`ALTER ROLE ${q} LOGIN NOCREATEDB NOCREATEROLE`);
     await client.query(`ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO ${q}`);
     await client.query(`ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO ${q}`);
+    // schema_migrations is an append-only ledger: the app role must never UPDATE/DELETE
+    // its rows (migration replay/tamper guard). Revoked directly and from platform_admin
+    // so the app role's platform_admin membership cannot re-grant DELETE/UPDATE through it.
+    await client.query(`REVOKE UPDATE, DELETE ON public.schema_migrations FROM ${q}`);
+    await client.query('REVOKE UPDATE, DELETE ON public.schema_migrations FROM platform_admin');
   }
   await client.query('COMMIT');
   console.log(JSON.stringify({ ok: true, tenantTables: tenantTables.length, childTables: childPolicies, publicTables: globalTables.length, appRole: APP_ROLE || null }));

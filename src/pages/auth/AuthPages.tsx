@@ -70,6 +70,9 @@ export function AuthPage({ variant }: { variant: AuthVariant }) {
     authenticating,
     error,
     clearError,
+    mfaPending,
+    submitMfaCode,
+    clearMfaPending,
   } = useAuth();
   const navigate = useNavigate();
   const [params] = useSearchParams();
@@ -79,6 +82,12 @@ export function AuthPage({ variant }: { variant: AuthVariant }) {
   const resetToken = params.get('token') || '';
   const refCode = params.get('ref') || '';
   const copy = COPY[variant];
+  const verifyToken = params.get('token') || '';
+  const [verifyState, setVerifyState] = useState<'idle' | 'checking' | 'done' | 'error'>('idle');
+  const [verifyError, setVerifyError] = useState<string | null>(null);
+  const [verifyPromoted, setVerifyPromoted] = useState(false);
+  const [verifyBusy, setVerifyBusy] = useState(false);
+  const [mfaCode, setMfaCode] = useState('');
 
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
@@ -183,7 +192,7 @@ export function AuthPage({ variant }: { variant: AuthVariant }) {
     }
     setPendingAction('email');
     try {
-      const loaded = await signInEmail(email, password, refCode || undefined);
+      const loaded = mfaPending ? await submitMfaCode(mfaCode || '') : await signInEmail(email, password, refCode || undefined);
       if (loaded) navigate(landingFor(loaded));
     } finally {
       setPendingAction(null);
@@ -224,6 +233,42 @@ export function AuthPage({ variant }: { variant: AuthVariant }) {
       setPendingAction(null);
     }
   };
+
+  const handleResendVerify = async () => {
+    if (verifyBusy || !me) return;
+    setVerifyBusy(true);
+    setVerifyError(null);
+    try {
+      await apiJson('/api/v1/me/verify-email/resend', { method: 'POST' });
+      setNotice('Verification email resent. Check your inbox.');
+    } catch (err) {
+      setVerifyError(err instanceof Error ? err.message : 'Unable to resend the verification email.');
+    } finally {
+      setVerifyBusy(false);
+    }
+  };
+
+  useEffect(() => {
+    if (variant !== 'verify' || !verifyToken || verifyState !== 'idle') return;
+    const controller = new AbortController();
+    setVerifyState('checking');
+    apiJson<{ ok: boolean; promoted?: boolean }>('/api/public/auth/verify-email', {
+      method: 'POST',
+      body: JSON.stringify({ token: verifyToken }),
+      signal: controller.signal,
+    })
+      .then((d) => {
+        if (controller.signal.aborted) return;
+        setVerifyPromoted(Boolean(d.promoted));
+        setVerifyState('done');
+      })
+      .catch((e) => {
+        if (controller.signal.aborted) return;
+        setVerifyError(e instanceof Error ? e.message : 'Unable to verify your email.');
+        setVerifyState('error');
+      });
+    return () => controller.abort();
+  }, [variant, verifyToken, verifyState]);
 
   const handleAcceptInvitation = async () => {
     if (!inviteToken) return;
@@ -459,6 +504,20 @@ export function AuthPage({ variant }: { variant: AuthVariant }) {
                   </div>
                 </Field>
 
+                {mfaPending && variant === 'sign-in' && (
+                  <Field label="Authenticator code" required>
+                    <Input
+                      required
+                      type="text"
+                      inputMode="numeric"
+                      autoComplete="one-time-code"
+                      value={mfaCode}
+                      onChange={(e) => setMfaCode(e.target.value.replace(/\D/g, '').slice(0, 8))}
+                      placeholder="000000"
+                    />
+                  </Field>
+                )}
+
                 {variant === 'sign-up' && password.length > 0 && (
                   <div className="space-y-1.5 rounded-[6px] border border-[#DFD2C5] bg-[#F7F1EA] p-3 text-[11px]">
                     <div className="flex items-center justify-between">
@@ -634,12 +693,46 @@ export function AuthPage({ variant }: { variant: AuthVariant }) {
           {variant === 'verify' && (
             <div className="space-y-4 rounded-[10px] border border-[#DFD2C5] bg-white p-6 text-center">
               <MailCheck className="mx-auto h-6 w-6 text-[#265C44]" />
-              <p className="text-sm leading-relaxed text-[#433438]">
-                First-party Tessera accounts are verified at sign-up. Continue to your workspace dashboard.
-              </p>
-              <Link to="/auth/sign-in">
-                <Button variant="primary" className="w-full">Continue to sign in</Button>
-              </Link>
+              {verifyState === 'checking' ? (
+                <p className="text-sm leading-relaxed text-[#433438]">Verifying your email address…</p>
+              ) : verifyState === 'done' ? (
+                <>
+                  <p className="text-sm leading-relaxed text-[#433438]">
+                    {verifyPromoted
+                      ? 'Your email is verified and your platform administrator access is active. Sign in to continue.'
+                      : 'Your email is verified. Sign in to continue.'}
+                  </p>
+                  <Link to="/auth/sign-in">
+                    <Button variant="primary" className="w-full">Continue to sign in</Button>
+                  </Link>
+                </>
+              ) : verifyState === 'error' ? (
+                <>
+                  <p className="text-sm leading-relaxed text-[#433438]">{verifyError || 'This verification link is invalid or has expired.'}</p>
+                  <Link to="/auth/sign-in">
+                    <Button variant="secondary" className="w-full">Return to sign in</Button>
+                  </Link>
+                </>
+              ) : (
+                <>
+                  <p className="text-sm leading-relaxed text-[#433438]">
+                    Check your inbox for the verification link we sent when you created your account.
+                  </p>
+                  {me ? (
+                    <button
+                      type="button"
+                      className="text-xs font-medium text-[#4B303B] underline disabled:opacity-50"
+                      disabled={verifyBusy}
+                      onClick={handleResendVerify}
+                    >
+                      Resend verification email
+                    </button>
+                  ) : null}
+                  <Link to="/auth/sign-in">
+                    <Button variant="secondary" className="w-full">Return to sign in</Button>
+                  </Link>
+                </>
+              )}
             </div>
           )}
 

@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { Router } from 'express';
 import { and, desc, eq, inArray } from 'drizzle-orm';
 import { z } from 'zod';
+import { firstFieldMessage } from '../zodFriendly.ts';
 import { db } from '../../db/index.ts';
 import * as s from '../../db/schema.ts';
 import { computeRelationshipHealth, generateIcsCalendar } from '../../domain/billingAndTools.ts';
@@ -76,7 +77,7 @@ export function createWorkspaceRouter(): Router {
       });
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) {
-        res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid template.' });
+        res.status(400).json({ error: firstFieldMessage(parsed.error, 'Invalid template.') });
         return;
       }
       const [created] = await db
@@ -191,7 +192,7 @@ export function createWorkspaceRouter(): Router {
       });
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) {
-        res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid meeting details.' });
+        res.status(400).json({ error: firstFieldMessage(parsed.error, 'Invalid meeting details.') });
         return;
       }
       const when = new Date(parsed.data.scheduledAt);
@@ -309,7 +310,7 @@ export function createWorkspaceRouter(): Router {
       });
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) {
-        res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid task.' });
+        res.status(400).json({ error: firstFieldMessage(parsed.error, 'Invalid task.') });
         return;
       }
       const [created] = await db
@@ -517,7 +518,7 @@ export function createWorkspaceRouter(): Router {
       });
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) {
-        res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid event.' });
+        res.status(400).json({ error: firstFieldMessage(parsed.error, 'Invalid event.') });
         return;
       }
       const [created] = await db
@@ -657,7 +658,7 @@ export function createWorkspaceRouter(): Router {
       });
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) {
-        res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid endorsement.' });
+        res.status(400).json({ error: firstFieldMessage(parsed.error, 'Invalid endorsement.') });
         return;
       }
       const [created] = await db

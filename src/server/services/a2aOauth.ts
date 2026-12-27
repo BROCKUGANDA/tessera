@@ -4,7 +4,7 @@ import {
   decryptWebhookSecret,
 } from './webhookSecrets.ts';
 import { appendAuditEvent } from './audit.ts';
-import { validateExternalUrl, assertSafeOutboundUrl } from '../../domain/securityGuards.ts';
+import { validateExternalUrl, assertSafeOutboundUrl, safeOutboundFetch } from '../../domain/securityGuards.ts';
 
 /**
  * A2A OAuth 2.0 / OIDC workload identity for remote agent peers (directive 5.10).
@@ -14,6 +14,11 @@ import { validateExternalUrl, assertSafeOutboundUrl } from '../../domain/securit
  * access token as a purpose-bound `X-A2A-OAuth: Bearer <token>` request header.
  * Tokens are fetched server-side only, cached tenant-scoped in memory for the
  * provider's expires_in window, and never logged or returned to callers.
+ *
+ * Cache limitation (documented, not shared): the token cache is per-process
+ * in-memory, so replicas each hold their own token and a revocation at the peer
+ * is not reflected cluster-wide until the cached entry expires (TTL) or the peer
+ * answers 401, which force-refreshes and re-exchanges for that dispatch.
  */
 
 const DEFAULT_TOKEN_TTL_MS = 300_000;
@@ -104,7 +109,7 @@ export function encryptOauthClientSecret(plaintext: string): string {
   return encryptWebhookSecret(plaintext);
 }
 
-export function decryptOauthClientSecret(stored: string): string {
+export function decryptOauthClientSecret(stored: string): string | null {
   return decryptWebhookSecret(stored);
 }
 
@@ -119,7 +124,9 @@ function ttlMsFromExpiresIn(expiresIn: unknown): number {
   return DEFAULT_TOKEN_TTL_MS;
 }
 
-export interface FetchA2aOauthTokenOptions {
+export type FetchLike = (url: string, init?: Record<string, unknown>) => Promise<{ status: number; ok: boolean; json(): Promise<any>; text(): Promise<string> }>;
+
+interface FetchA2aOauthTokenOptions {
   organizationId: string;
   userId?: string | null;
   actorLabel: string;
@@ -128,9 +135,11 @@ export interface FetchA2aOauthTokenOptions {
   isInternalTestAgent: boolean;
   config: OauthClientConfig;
   scope?: string | null;
+  resource?: string | null;
+  agentCardUrl?: string | null;
   correlationId?: string;
   isDemo?: boolean;
-  fetchFn?: typeof fetch;
+  fetchFn?: FetchLike;
   audit?: (params: OauthAuditParams) => Promise<string>;
 }
 
@@ -166,6 +175,84 @@ async function defaultAudit(params: OauthAuditParams): Promise<string> {
  * Server-side only; the token never leaves this service except as a Bearer header
  * on the outbound A2A request.
  */
+function normalizeEndpoint(url: string): string {
+  return (url || '').trim().replace(/\/+$/, '').toLowerCase();
+}
+
+interface DiscoveryOutcome {
+  ok: boolean;
+  tokenEndpoints: string[];
+  reason?: string;
+}
+
+function collectTokenEndpoints(node: unknown, out: string[]): void {
+  if (!node || typeof node !== 'object') return;
+  if (Array.isArray(node)) {
+    for (const item of node) collectTokenEndpoints(item, out);
+    return;
+  }
+  for (const [key, value] of Object.entries(node as Record<string, unknown>)) {
+    const kk = String(key).toLowerCase();
+    if ((kk === 'token_endpoint' || kk === 'tokenendpoint') && typeof value === 'string' && value.trim().length > 0) {
+      out.push(value.trim());
+    } else {
+      collectTokenEndpoints(value, out);
+    }
+  }
+}
+
+async function fetchDiscoveryDoc(url: string): Promise<{ ok: boolean; status: number; json?: any }> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
+  try {
+    const res = await fetch(url, {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+      redirect: 'manual',
+      signal: controller.signal,
+    });
+    if (res.status >= 300 && res.status < 400) return { ok: false, status: res.status };
+    const text = await res.text().catch(() => '');
+    let json: any;
+    try {
+      json = JSON.parse(text);
+    } catch {
+      json = undefined;
+    }
+    return { ok: res.ok, status: res.status, json };
+  } catch {
+    return { ok: false, status: 0 };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Discover the peer authorization server's token endpoint (RFC 8414 discovery
+ * document first, the registered agent card as fallback) so the configured
+ * tokenEndpoint can be confirmed before any credentials are exchanged.
+ */
+async function discoverPeerTokenEndpoint(tokenEndpoint: string, agentCardUrl: string | null | undefined): Promise<DiscoveryOutcome> {
+  let origin: string;
+  try {
+    origin = new URL(tokenEndpoint).origin;
+  } catch {
+    return { ok: false, tokenEndpoints: [], reason: 'invalid token endpoint URL' };
+  }
+  const doc = await fetchDiscoveryDoc(`${origin}/.well-known/oauth-authorization-server`);
+  if (doc.ok && doc.json && typeof doc.json.token_endpoint === 'string' && doc.json.token_endpoint.trim()) {
+    return { ok: true, tokenEndpoints: [doc.json.token_endpoint.trim()] };
+  }
+  // Fallback: the registered agent card may declare the token endpoint.
+  const candidates: string[] = [];
+  if (agentCardUrl) {
+    const card = await fetchDiscoveryDoc(agentCardUrl);
+    if (card.ok) collectTokenEndpoints(card.json, candidates);
+  }
+  if (candidates.length > 0) return { ok: true, tokenEndpoints: candidates };
+  return { ok: false, tokenEndpoints: [], reason: doc.ok ? 'discovery document has no token_endpoint' : `discovery document unavailable (HTTP ${doc.status})` };
+}
+
 export async function fetchA2aOauthToken(opts: FetchA2aOauthTokenOptions): Promise<OauthTokenResult> {
   const audit = opts.audit ?? defaultAudit;
   const { organizationId, userId, actorLabel, remoteAgentId, remoteName, isInternalTestAgent, config, correlationId, isDemo } = opts;
@@ -193,15 +280,44 @@ export async function fetchA2aOauthToken(opts: FetchA2aOauthTokenOptions): Promi
     return { ok: false, status: 400, error: `Blocked OAuth token endpoint ${tokenEndpoint}: ${safeCheck.reason}` };
   }
 
+  // Confirm the configured token endpoint belongs to the registered remote agent
+  // before exchanging credentials: discovery document first, agent card fallback.
+  if (!isInternalTestAgent) {
+    const disco = await discoverPeerTokenEndpoint(tokenEndpoint, opts.agentCardUrl ?? null);
+    if (!disco.ok) {
+      await audit({
+        organizationId, actorUserId: userId ?? null, actorLabel, action: 'oauth.token_exchanged', resourceType: 'remote_agent', resourceId: remoteAgentId, outcome: 'error',
+        summary: `OAuth authorization-server discovery for remote agent "${remoteName}" failed: ${disco.reason}`,
+        correlationId, isDemo,
+      });
+      return { ok: false, status: 502, error: `OAuth authorization-server discovery failed for remote agent "${remoteName}": ${disco.reason}` };
+    }
+    const confirmed = (disco.tokenEndpoints ?? []).some((candidate) => normalizeEndpoint(candidate) === normalizeEndpoint(tokenEndpoint));
+    if (!confirmed) {
+      await audit({
+        organizationId, actorUserId: userId ?? null, actorLabel, action: 'oauth.token_exchanged', resourceType: 'remote_agent', resourceId: remoteAgentId, outcome: 'error',
+        summary: `OAuth token endpoint mismatch for remote agent "${remoteName}": discovered ${(disco.tokenEndpoints ?? []).join(', ') || 'none'}, configured ${tokenEndpoint}.`,
+        correlationId, isDemo,
+      });
+      return { ok: false, status: 400, error: `OAuth token endpoint does not match the peer authorization-server discovery for remote agent "${remoteName}".` };
+    }
+  }
+
   const basic = Buffer.from(`${config.clientId}:${clientSecret}`, 'utf8').toString('base64');
   const body = new URLSearchParams({ grant_type: 'client_credentials' });
   const scope = opts.scope && opts.scope.trim() ? opts.scope.trim() : (config.scopes ?? []).filter(Boolean).join(' ');
   if (scope) body.set('scope', scope);
+  // Resource indicator (RFC 8707) when the peer's resource is known; validated
+  // against the remote agent's registered endpoint origin by the caller.
+  if (opts.resource && opts.resource.trim()) body.set('resource', opts.resource.trim());
 
-  const fetchFn = opts.fetchFn ?? fetch;
+  const fetchFn: FetchLike =
+    opts.fetchFn ??
+    ((url: string, init?: Record<string, unknown>) =>
+      safeOutboundFetch(url, { ...((init as object) ?? {}), body: init?.body == null ? undefined : String(init.body), allowInternalTestPath: isInternalTestAgent } as never) as unknown as Promise<{ status: number; ok: boolean; json(): Promise<any>; text(): Promise<string> }>);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), TOKEN_FETCH_TIMEOUT_MS);
-  let res: Response;
+  let res: Awaited<ReturnType<FetchLike>>;
   try {
     res = await fetchFn(tokenEndpoint, {
       method: 'POST',
@@ -264,6 +380,16 @@ export async function fetchA2aOauthToken(opts: FetchA2aOauthTokenOptions): Promi
   }
 
   const tokenType = typeof data.token_type === 'string' && data.token_type.trim() ? data.token_type.trim() : 'Bearer';
+  // token_type enforcement: only Bearer tokens are exchanged onward; anything
+  // else (e.g. Basic) is refused so it can never be sent as a Bearer header.
+  if (tokenType.toLowerCase() !== 'bearer') {
+    await audit({
+      organizationId, actorUserId: userId ?? null, actorLabel, action: 'oauth.token_exchanged', resourceType: 'remote_agent', resourceId: remoteAgentId, outcome: 'error',
+      summary: `OAuth token exchange for remote agent "${remoteName}" issued unsupported token_type "${tokenType}".`,
+      correlationId, isDemo,
+    });
+    return { ok: false, status: 502, error: `OAuth token endpoint issued unsupported token_type "${tokenType}".` };
+  }
   const rawTtl = ttlMsFromExpiresIn(data.expires_in);
   const ttl = Math.max(rawTtl - EXPIRY_SAFETY_MS, 1000);
   const expiresAtMs = Date.now() + ttl;
@@ -294,9 +420,11 @@ export interface ResolveBearerOptions {
   isInternalTestAgent: boolean;
   config: OauthClientConfig;
   scope?: string | null;
+  resource?: string | null;
+  agentCardUrl?: string | null;
   correlationId?: string;
   isDemo?: boolean;
-  fetchFn?: typeof fetch;
+  fetchFn?: FetchLike;
   audit?: (params: OauthAuditParams) => Promise<string>;
   forceRefresh?: boolean;
 }
@@ -322,6 +450,8 @@ export async function resolveOauthBearer(opts: ResolveBearerOptions): Promise<Oa
     isInternalTestAgent: opts.isInternalTestAgent,
     config: opts.config,
     scope,
+    resource: opts.resource,
+    agentCardUrl: opts.agentCardUrl,
     correlationId: opts.correlationId,
     isDemo: opts.isDemo,
     fetchFn: opts.fetchFn,

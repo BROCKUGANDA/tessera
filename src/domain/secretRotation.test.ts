@@ -86,8 +86,8 @@ test('webhook/OAuth key rotation: previous key decrypts old envelopes and re-enc
   });
 
   withEnv({ WEBHOOK_SECRET_ENCRYPTION_KEY: newKey }, () => {
-    // Legacy behaviour on undecryptable envelope: returns stored string, never plaintext.
-    assert.equal(decryptWebhookSecret(oldEnvelope), oldEnvelope);
+    // Undecryptable envelope fails closed: null, never the ciphertext as the secret.
+    assert.equal(decryptWebhookSecret(oldEnvelope), null);
     assert.equal(webhookSecretNeedsReencrypt(oldEnvelope), false);
   });
 
