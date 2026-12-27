@@ -13,6 +13,7 @@ export function localDevOrigin(req: { headers?: unknown; protocol?: unknown }): 
   const isLocalDev =
     hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]' || hostname.endsWith('.localhost');
   if (!isLocalDev || !hostHeader) return null;
+  if (!/^[a-zA-Z0-9.:\[\]-]+$/.test(hostHeader)) return null;
   const forwarded = headers['x-forwarded-proto'];
   const forwardedProto = Array.isArray(forwarded) ? forwarded[0] : forwarded;
   const proto = (typeof forwardedProto === 'string' ? forwardedProto : '') || (typeof req?.protocol === 'string' ? req.protocol : '') || 'http';

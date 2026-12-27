@@ -33,8 +33,20 @@ import { fireAndForget, sendComplianceRequestConfirmationEmail, sendInvitationAc
 import { featureGate, seatRoom, syncSeatsUsed } from '../services/entitlements.ts';
 import { roleConsumesSeat } from '../../domain/entitlements.ts';
 
+const idParam = z
+  .string()
+  .min(1, 'Invalid identifier.')
+  .max(256, 'Invalid identifier.')
+  .refine((v) => !/[\u0000-\u001f\u007f]/.test(v), 'Invalid identifier.');
+
+function headerValue(req: Request, name: string): string {
+  const raw = req.headers[name];
+  const single = Array.isArray(raw) ? raw[0] : raw;
+  return single ?? '';
+}
+
 function getAppOrigin(req: Request): string {
-  const hostHeader = String(req.headers.host || '').trim();
+  const hostHeader = headerValue(req, 'host').trim();
   const hostname = hostHeader.split(':')[0].toLowerCase();
   const isLocalDev =
     hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]' || hostname.endsWith('.localhost');
@@ -42,13 +54,13 @@ function getAppOrigin(req: Request): string {
   // journeys (checkout callback, OAuth redirect_uri, invitation links) stay on
   // the booted origin; APP_URL still wins for production hostnames.
   if (isLocalDev && hostHeader) {
-    const proto = (req.headers['x-forwarded-proto'] as string) || req.protocol || 'http';
+    const proto = headerValue(req, 'x-forwarded-proto') || req.protocol || 'http';
     return `${proto}://${hostHeader}`;
   }
   const configured = (process.env['APP_URL'] || '').trim().replace(/\/$/, '');
   if (configured && configured.startsWith('http')) return configured;
-  const proto = (req.headers['x-forwarded-proto'] as string) || req.protocol || 'http';
-  const host = req.headers.host || 'localhost:3000';
+  const proto = headerValue(req, 'x-forwarded-proto') || req.protocol || 'http';
+  const host = headerValue(req, 'host') || 'localhost:3000';
   return `${proto}://${host}`;
 }
 
@@ -172,7 +184,7 @@ export function createScimRouter(): Router {
   }
 
   async function authScim(req: Request, res: Response): Promise<typeof s.scimTokens.$inferSelect | null> {
-    const header = req.headers.authorization || '';
+    const header = headerValue(req, 'authorization');
     if (!header.startsWith('Bearer ')) {
       res.status(401).json({ schemas: ['urn:ietf:params:scim:api:messages:2.0:Error'], detail: 'Bearer SCIM token required.', status: '401' });
       return null;
@@ -229,25 +241,36 @@ export function createScimRouter(): Router {
     if (!(await featureGate(res, tok.organizationId, 'samlScim'))) return;
     try {
       // SCIM 2.0 pagination: startIndex is 1-based, count is page size (absent = all).
-      const rawStartPresent = req.query['startIndex'] !== undefined && req.query['startIndex'] !== '';
-      const rawStart = rawStartPresent ? Number(req.query['startIndex']) : 1;
-      if (rawStartPresent && (!Number.isFinite(rawStart) || !Number.isInteger(rawStart) || rawStart < 1)) {
-        res.status(400).json({ schemas: ['urn:ietf:params:scim:api:messages:2.0:Error'], detail: 'startIndex must be a positive integer (1-based).', status: '400' });
+      const scimListQuerySchema = z.object({
+        startIndex: z
+          .preprocess((v) => (v === undefined || v === '' ? 1 : Number(v)), z.number())
+          .refine((n) => Number.isInteger(n) && n >= 1, { message: 'startIndex must be a positive integer (1-based).' }),
+        count: z
+          .preprocess((v) => (v === undefined || v === '' ? null : Number(v)), z.number().nullable())
+          .refine((n) => n === null || (Number.isInteger(n) && n >= 0), { message: 'count must be a non-negative integer.' }),
+        filter: z
+          .preprocess((v) => (typeof v === 'string' ? v.trim() : ''), z.string())
+          .refine(
+            (f) => f === '' || /^userName\s+eq\s+"([^"]*)"$/i.test(f) || /^userName\s+eq\s+([^\s"]+)$/i.test(f),
+            { message: 'This SCIM filter is not supported; only simple user name lookups work.' },
+          ),
+      });
+      const parsedQ = scimListQuerySchema.safeParse(req.query);
+      if (!parsedQ.success) {
+        const field = String(parsedQ.error.issues[0]?.path[0] ?? '');
+        const detail =
+          field === 'startIndex'
+            ? 'startIndex must be a positive integer (1-based).'
+            : field === 'count'
+              ? 'count must be a non-negative integer.'
+              : 'This SCIM filter is not supported; only simple user name lookups work.';
+        res.status(400).json({ schemas: ['urn:ietf:params:scim:api:messages:2.0:Error'], detail, status: '400' });
         return;
       }
-      const startIndex = rawStartPresent ? Number(rawStart) : 1;
-      const hasCount = req.query['count'] !== undefined && req.query['count'] !== '';
-      const rawCount = hasCount ? Number(req.query['count']) : NaN;
-      let count: number | null = null;
-      if (hasCount) {
-        if (!Number.isFinite(rawCount) || rawCount < 0) {
-          res.status(400).json({ schemas: ['urn:ietf:params:scim:api:messages:2.0:Error'], detail: 'count must be a non-negative integer.', status: '400' });
-          return;
-        }
-        count = Math.floor(rawCount);
-      }
+      const startIndex = parsedQ.data.startIndex;
+      const count = parsedQ.data.count === null ? null : Math.floor(parsedQ.data.count);
+      const filter = parsedQ.data.filter;
       // filter=userName eq "<value>" (case-insensitive email match); anything else is rejected.
-      const filter = typeof req.query['filter'] === 'string' ? req.query['filter'].trim() : '';
       let userNameEq: string | null = null;
       if (filter) {
         const quoted = /^userName\s+eq\s+"([^"]*)"$/i.exec(filter);
@@ -318,13 +341,30 @@ export function createScimRouter(): Router {
     if (!tok) return;
     if (!(await featureGate(res, tok.organizationId, 'samlScim'))) return;
     try {
-      const body = req.body as { userName?: string; displayName?: string; active?: boolean };
-      const email = String(body.userName || '').trim().toLowerCase();
-      const displayName = String(body.displayName || email.split('@')[0] || 'Provisioned User').trim().slice(0, 120);
-      if (!email || !email.includes('@')) {
-        res.status(400).json({ schemas: ['urn:ietf:params:scim:api:messages:2.0:Error'], detail: 'A valid user name (email) is required.', status: '400' });
+      const scimUserSchema = z.object({
+        userName: z
+          .string()
+          .min(1)
+          .refine((v) => {
+            const e = v.trim().toLowerCase();
+            return !!e && e.includes('@');
+          }, 'A valid user name (email) is required.'),
+        displayName: z.string().optional().nullable(),
+        active: z.boolean().optional().nullable(),
+      });
+      const parsedScimUser = scimUserSchema.safeParse(req.body);
+      if (!parsedScimUser.success) {
+        const field = String(parsedScimUser.error.issues[0]?.path[0] ?? '');
+        const detail =
+          field === 'userName'
+            ? 'A valid user name (email) is required.'
+            : firstFieldMessage(parsedScimUser.error, 'Invalid SCIM user.');
+        res.status(400).json({ schemas: ['urn:ietf:params:scim:api:messages:2.0:Error'], detail, status: '400' });
         return;
       }
+      const body = parsedScimUser.data;
+      const email = String(body.userName || '').trim().toLowerCase();
+      const displayName = String(body.displayName || email.split('@')[0] || 'Provisioned User').trim().slice(0, 120);
       // Re-provisioning guard: users.email is unique, so an existing row for this
       // userName is reused instead of creating a duplicate shadow account. A
       // provisioned user never becomes the tenant org's activeOrganizationId owner
@@ -448,7 +488,13 @@ export function createScimRouter(): Router {
     if (!tok) return;
     if (!(await featureGate(res, tok.organizationId, 'samlScim'))) return;
     try {
-      const resource = await scimUserResource(tok.organizationId, String(req.params.id));
+      const paramsSchema = z.object({ id: idParam });
+      const parsedParams = paramsSchema.safeParse(req.params);
+      if (!parsedParams.success) {
+        res.status(400).json({ schemas: ['urn:ietf:params:scim:api:messages:2.0:Error'], detail: firstFieldMessage(parsedParams.error, 'Invalid identifier.'), status: '400' });
+        return;
+      }
+      const resource = await scimUserResource(tok.organizationId, parsedParams.data.id);
       if (!resource) {
         res.status(404).json({ schemas: ['urn:ietf:params:scim:api:messages:2.0:Error'], detail: 'User not found in tenant.', status: '404' });
         return;
@@ -457,9 +503,9 @@ export function createScimRouter(): Router {
         id: `scim_log_${crypto.randomBytes(6).toString('hex')}`,
         organizationId: tok.organizationId,
         method: 'GET',
-        resourcePath: `/api/scim/v2/Users/${String(req.params.id)}`,
+        resourcePath: `/api/scim/v2/Users/${parsedParams.data.id}`,
         statusCode: 200,
-        summary: `Fetched directory user ${String(req.params.id)}.`,
+        summary: `Fetched directory user ${parsedParams.data.id}.`,
         isDemo: tok.isDemo,
       });
       res.setHeader('Content-Type', 'application/scim+json').json(resource);
@@ -473,8 +519,23 @@ export function createScimRouter(): Router {
     if (!tok) return;
     if (!(await featureGate(res, tok.organizationId, 'samlScim'))) return;
     try {
-      const targetUserId = String(req.params.id);
-      const body = req.body as { userName?: string; displayName?: string; active?: boolean };
+      const paramsSchema = z.object({ id: idParam });
+      const parsedParams = paramsSchema.safeParse(req.params);
+      if (!parsedParams.success) {
+        res.status(400).json({ schemas: ['urn:ietf:params:scim:api:messages:2.0:Error'], detail: firstFieldMessage(parsedParams.error, 'Invalid identifier.'), status: '400' });
+        return;
+      }
+      const targetUserId = parsedParams.data.id;
+      const scimReplaceSchema = z.object({
+        displayName: z.string().optional().nullable(),
+        active: z.boolean().optional().nullable(),
+      });
+      const parsedBody = scimReplaceSchema.safeParse(req.body);
+      if (!parsedBody.success) {
+        res.status(400).json({ schemas: ['urn:ietf:params:scim:api:messages:2.0:Error'], detail: firstFieldMessage(parsedBody.error, 'Invalid SCIM user.'), status: '400' });
+        return;
+      }
+      const body = parsedBody.data;
       const [before] = await db
         .select({ status: s.organizationMembers.status, roleKey: s.organizationMembers.roleKey })
         .from(s.organizationMembers)
@@ -486,7 +547,7 @@ export function createScimRouter(): Router {
       }
       const activating = body.active !== false && before.status !== 'active' && roleConsumesSeat(before.roleKey);
       if (activating && !(await seatRoom(res, tok.organizationId, 1))) return;
-      const displayName = String(body.displayName || '').trim().slice(0, 120) || undefined;
+      const displayName = String(body.displayName ?? '').trim().slice(0, 120) || undefined;
       if (displayName) {
         await db.update(s.users).set({ displayName, updatedAt: new Date() }).where(eq(s.users.id, targetUserId));
       }
@@ -519,7 +580,13 @@ export function createScimRouter(): Router {
     if (!tok) return;
     if (!(await featureGate(res, tok.organizationId, 'samlScim'))) return;
     try {
-      const targetUserId = String(req.params.id);
+      const paramsSchema = z.object({ id: idParam });
+      const parsedParams = paramsSchema.safeParse(req.params);
+      if (!parsedParams.success) {
+        res.status(400).json({ schemas: ['urn:ietf:params:scim:api:messages:2.0:Error'], detail: firstFieldMessage(parsedParams.error, 'Invalid identifier.'), status: '400' });
+        return;
+      }
+      const targetUserId = parsedParams.data.id;
       const [before] = await db
         .select({ status: s.organizationMembers.status })
         .from(s.organizationMembers)
@@ -554,8 +621,23 @@ export function createScimRouter(): Router {
     if (!tok) return;
     if (!(await featureGate(res, tok.organizationId, 'samlScim'))) return;
     try {
-      const targetUserId = String(req.params.id);
-      const body = req.body as { active?: boolean; Operations?: Array<{ path?: string; value?: unknown }> };
+      const paramsSchema = z.object({ id: idParam });
+      const parsedParams = paramsSchema.safeParse(req.params);
+      if (!parsedParams.success) {
+        res.status(400).json({ schemas: ['urn:ietf:params:scim:api:messages:2.0:Error'], detail: firstFieldMessage(parsedParams.error, 'Invalid identifier.'), status: '400' });
+        return;
+      }
+      const targetUserId = parsedParams.data.id;
+      const scimPatchSchema = z.object({
+        active: z.boolean().optional().nullable(),
+        Operations: z.array(z.object({ path: z.string().optional().nullable(), value: z.unknown().optional() })).optional(),
+      });
+      const parsedBody = scimPatchSchema.safeParse(req.body);
+      if (!parsedBody.success) {
+        res.status(400).json({ schemas: ['urn:ietf:params:scim:api:messages:2.0:Error'], detail: firstFieldMessage(parsedBody.error, 'Invalid SCIM patch.'), status: '400' });
+        return;
+      }
+      const body = parsedBody.data;
       let active: boolean | undefined = typeof body.active === 'boolean' ? body.active : undefined;
       if (Array.isArray(body.Operations)) {
         for (const op of body.Operations) {
@@ -739,12 +821,18 @@ export function createEnterpriseRouter(): Router {
   router.delete('/org/invitations/:id', requireRole('org_admin', 'platform_admin'), async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
+      const paramsSchema = z.object({ id: idParam });
+      const parsedParams = paramsSchema.safeParse(req.params);
+      if (!parsedParams.success) {
+        res.status(400).json({ error: firstFieldMessage(parsedParams.error, 'Invalid invitation.') });
+        return;
+      }
       const [updated] = await db
         .update(s.workspaceInvitations)
         .set({ status: 'revoked' })
         .where(
           and(
-            eq(s.workspaceInvitations.id, String(req.params.id)),
+            eq(s.workspaceInvitations.id, parsedParams.data.id),
             eq(s.workspaceInvitations.organizationId, actor.organizationId),
           ),
         )
@@ -762,8 +850,25 @@ export function createEnterpriseRouter(): Router {
   router.get('/org/members', requireRole('org_admin', 'platform_admin'), async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
-      const rawLimit = req.query['limit'] === undefined || req.query['limit'] === '' ? 500 : Number(req.query['limit']);
-      const rawOffset = req.query['offset'] === undefined || req.query['offset'] === '' ? 0 : Number(req.query['offset']);
+      const membersQuerySchema = z.object({
+        limit: z.preprocess((v) => {
+          if (v === undefined || v === '') return undefined;
+          const n = Number(v);
+          return Number.isFinite(n) ? n : undefined;
+        }, z.number().optional()),
+        offset: z.preprocess((v) => {
+          if (v === undefined || v === '') return undefined;
+          const n = Number(v);
+          return Number.isFinite(n) ? n : undefined;
+        }, z.number().optional()),
+      });
+      const parsedQ = membersQuerySchema.safeParse(req.query);
+      if (!parsedQ.success) {
+        res.status(400).json({ error: firstFieldMessage(parsedQ.error, 'Invalid members query.') });
+        return;
+      }
+      const rawLimit = parsedQ.data.limit ?? 500;
+      const rawOffset = parsedQ.data.offset ?? 0;
       const limit = Number.isFinite(rawLimit) ? Math.min(1000, Math.max(1, Math.floor(rawLimit))) : 500;
       const offset = Number.isFinite(rawOffset) ? Math.max(0, Math.floor(rawOffset)) : 0;
       const memberRows = await db
@@ -819,7 +924,13 @@ export function createEnterpriseRouter(): Router {
       });
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) {
-        res.status(400).json({ error: 'Invalid member update.' });
+        res.status(400).json({ error: firstFieldMessage(parsed.error, 'Invalid member update.') });
+        return;
+      }
+      const paramsSchema = z.object({ memberId: idParam });
+      const parsedParams = paramsSchema.safeParse(req.params);
+      if (!parsedParams.success) {
+        res.status(400).json({ error: firstFieldMessage(parsedParams.error, 'Invalid member update.') });
         return;
       }
       // Entitlement: reactivating a seat-consuming member (or converting an
@@ -829,7 +940,7 @@ export function createEnterpriseRouter(): Router {
         .from(s.organizationMembers)
         .where(
           and(
-            eq(s.organizationMembers.id, String(req.params.memberId)),
+            eq(s.organizationMembers.id, parsedParams.data.memberId),
             eq(s.organizationMembers.organizationId, actor.organizationId),
           ),
         )
@@ -867,7 +978,7 @@ export function createEnterpriseRouter(): Router {
         .set(parsed.data)
         .where(
           and(
-            eq(s.organizationMembers.id, String(req.params.memberId)),
+            eq(s.organizationMembers.id, parsedParams.data.memberId),
             eq(s.organizationMembers.organizationId, actor.organizationId),
           ),
         )
@@ -900,7 +1011,13 @@ export function createEnterpriseRouter(): Router {
         res.status(403).json({ error: 'Sign in with a real account to accept workspace invitations.' });
         return;
       }
-      const hash = hashSecretToken(String(req.params.token || ''));
+      const paramsSchema = z.object({ token: idParam });
+      const parsedParams = paramsSchema.safeParse(req.params);
+      if (!parsedParams.success) {
+        res.status(400).json({ error: firstFieldMessage(parsedParams.error, 'Invalid invitation token.') });
+        return;
+      }
+      const hash = hashSecretToken(parsedParams.data.token);
       const [inv] = await bypassScope(() =>
         db
           .select()
@@ -1190,7 +1307,13 @@ export function createEnterpriseRouter(): Router {
     try {
       const actor = req.actor!;
       if (!(await featureGate(res, actor.organizationId, 'samlScim'))) return;
-      const label = String((req.body as { label?: string })?.label || 'Directory Sync Token').trim().slice(0, 100);
+      const scimTokenSchema = z.object({ label: z.string().optional().nullable() });
+      const parsedScimToken = scimTokenSchema.safeParse(req.body);
+      if (!parsedScimToken.success) {
+        res.status(400).json({ error: firstFieldMessage(parsedScimToken.error, 'Invalid SCIM token settings.') });
+        return;
+      }
+      const label = String(parsedScimToken.data.label || 'Directory Sync Token').trim().slice(0, 100);
       const tok = generatePrefixedToken(actor.isSandbox ? 'scim_demo_' : 'scim_live_');
       const [created] = await db
         .insert(s.scimTokens)
@@ -1231,10 +1354,16 @@ export function createEnterpriseRouter(): Router {
   router.delete('/org/scim/tokens/:id', requireRole('org_admin', 'platform_admin'), async (req: AuthedRequest, res) => {
     try {
       if (!(await featureGate(res, req.actor!.organizationId, 'samlScim'))) return;
+      const paramsSchema = z.object({ id: idParam });
+      const parsedParams = paramsSchema.safeParse(req.params);
+      if (!parsedParams.success) {
+        res.status(400).json({ error: firstFieldMessage(parsedParams.error, 'Invalid SCIM token.') });
+        return;
+      }
       await db
         .update(s.scimTokens)
         .set({ revoked: true })
-        .where(and(eq(s.scimTokens.id, String(req.params.id)), eq(s.scimTokens.organizationId, req.actor!.organizationId)));
+        .where(and(eq(s.scimTokens.id, parsedParams.data.id), eq(s.scimTokens.organizationId, req.actor!.organizationId)));
       res.json({ ok: true });
     } catch {
       res.status(500).json({ error: 'Unable to revoke SCIM token.' });
@@ -1286,7 +1415,13 @@ export function createEnterpriseRouter(): Router {
       });
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) {
-        res.status(400).json({ error: 'Invalid control update.' });
+        res.status(400).json({ error: firstFieldMessage(parsed.error, 'Invalid control update.') });
+        return;
+      }
+      const paramsSchema = z.object({ id: idParam });
+      const parsedParams = paramsSchema.safeParse(req.params);
+      if (!parsedParams.success) {
+        res.status(400).json({ error: firstFieldMessage(parsedParams.error, 'Invalid control update.') });
         return;
       }
       const [updated] = await db
@@ -1294,7 +1429,7 @@ export function createEnterpriseRouter(): Router {
         .set({ ...parsed.data, updatedAt: new Date() })
         .where(
           and(
-            eq(s.complianceControls.id, String(req.params.id)),
+            eq(s.complianceControls.id, parsedParams.data.id),
             eq(s.complianceControls.organizationId, actor.organizationId),
           ),
         )
@@ -1318,7 +1453,13 @@ export function createEnterpriseRouter(): Router {
         .select()
         .from(s.complianceControls)
         .where(eq(s.complianceControls.organizationId, actor.organizationId));
-      const format = String(req.query['format'] || 'json').toLowerCase();
+      const formatQuerySchema = z.object({ format: z.preprocess((v) => String(v ?? 'json'), z.string()) });
+      const parsedFormatQuery = formatQuerySchema.safeParse(req.query);
+      if (!parsedFormatQuery.success) {
+        res.status(400).json({ error: firstFieldMessage(parsedFormatQuery.error, 'Invalid questionnaire export.') });
+        return;
+      }
+      const format = String(parsedFormatQuery.data.format || 'json').toLowerCase();
       if (format === 'csv') {
         const csv = serializeCsvSafe(
           ['Framework', 'Code', 'Control', 'Status', 'Owner', 'Evidence Note'],
@@ -1351,7 +1492,7 @@ export function createEnterpriseRouter(): Router {
       });
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) {
-        res.status(400).json({ error: 'Invalid compliance request.' });
+        res.status(400).json({ error: firstFieldMessage(parsed.error, 'Invalid compliance request.') });
         return;
       }
       const [org] = await db.select({ name: s.organizations.name }).from(s.organizations).where(eq(s.organizations.id, actor.organizationId));
@@ -1409,9 +1550,17 @@ export function createEnterpriseRouter(): Router {
   router.patch('/org/compliance/requests/:id', requireRole('org_admin', 'platform_admin'), async (req: AuthedRequest, res) => {
     try {
       if (!(await featureGate(res, req.actor!.organizationId, 'complianceWorkbench'))) return;
-      const status = String((req.body as { status?: string })?.status || '');
-      if (!['received', 'in_review', 'fulfilled'].includes(status)) {
-        res.status(400).json({ error: 'Invalid status.' });
+      const complianceStatusSchema = z.object({ status: z.enum(['received', 'in_review', 'fulfilled']) });
+      const parsedStatus = complianceStatusSchema.safeParse(req.body);
+      if (!parsedStatus.success) {
+        res.status(400).json({ error: firstFieldMessage(parsedStatus.error, 'Invalid status.') });
+        return;
+      }
+      const status = parsedStatus.data.status;
+      const paramsSchema = z.object({ id: idParam });
+      const parsedParams = paramsSchema.safeParse(req.params);
+      if (!parsedParams.success) {
+        res.status(400).json({ error: firstFieldMessage(parsedParams.error, 'Invalid status.') });
         return;
       }
       const [updated] = await db
@@ -1419,7 +1568,7 @@ export function createEnterpriseRouter(): Router {
         .set({ status })
         .where(
           and(
-            eq(s.complianceRequests.id, String(req.params.id)),
+            eq(s.complianceRequests.id, parsedParams.data.id),
             eq(s.complianceRequests.organizationId, req.actor!.organizationId),
           ),
         )
@@ -1454,7 +1603,7 @@ export function createEnterpriseRouter(): Router {
       });
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) {
-        res.status(400).json({ error: 'Provide a valid counterparty domain, company, or identifier.' });
+        res.status(400).json({ error: firstFieldMessage(parsed.error, 'Provide a valid counterparty domain, company, or identifier.') });
         return;
       }
       const [created] = await db
@@ -1474,11 +1623,17 @@ export function createEnterpriseRouter(): Router {
 
   router.delete('/org/suppressions/:id', requireRole('org_admin', 'platform_admin'), async (req: AuthedRequest, res) => {
     try {
+      const paramsSchema = z.object({ id: idParam });
+      const parsedParams = paramsSchema.safeParse(req.params);
+      if (!parsedParams.success) {
+        res.status(400).json({ error: firstFieldMessage(parsedParams.error, 'Invalid suppression rule.') });
+        return;
+      }
       await db
         .delete(s.suppressionRules)
         .where(
           and(
-            eq(s.suppressionRules.id, String(req.params.id)),
+            eq(s.suppressionRules.id, parsedParams.data.id),
             eq(s.suppressionRules.organizationId, req.actor!.organizationId),
           ),
         );
@@ -1580,10 +1735,16 @@ export function createEnterpriseRouter(): Router {
   router.delete('/org/api-keys/:id', requireRole('org_admin', 'platform_admin'), async (req: AuthedRequest, res) => {
     try {
       if (!(await featureGate(res, req.actor!.organizationId, 'apiKeysWebhooks'))) return;
+      const paramsSchema = z.object({ id: idParam });
+      const parsedParams = paramsSchema.safeParse(req.params);
+      if (!parsedParams.success) {
+        res.status(400).json({ error: firstFieldMessage(parsedParams.error, 'Invalid API key.') });
+        return;
+      }
       await db
         .update(s.apiKeys)
         .set({ revoked: true })
-        .where(and(eq(s.apiKeys.id, String(req.params.id)), eq(s.apiKeys.organizationId, req.actor!.organizationId)));
+        .where(and(eq(s.apiKeys.id, parsedParams.data.id), eq(s.apiKeys.organizationId, req.actor!.organizationId)));
       res.json({ ok: true });
     } catch {
       res.status(500).json({ error: 'Unable to revoke API key.' });
@@ -1601,7 +1762,7 @@ export function createEnterpriseRouter(): Router {
       });
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) {
-        res.status(400).json({ error: 'Provide a valid HTTPS webhook URL and at least one event.' });
+        res.status(400).json({ error: firstFieldMessage(parsed.error, 'Provide a valid HTTPS webhook URL and at least one event.') });
         return;
       }
       const check = validateExternalUrl(parsed.data.url);
@@ -1641,11 +1802,23 @@ export function createEnterpriseRouter(): Router {
   router.patch('/org/webhooks/:id', requireRole('org_admin', 'platform_admin'), async (req: AuthedRequest, res) => {
     try {
       if (!(await featureGate(res, req.actor!.organizationId, 'apiKeysWebhooks'))) return;
-      const active = Boolean((req.body as { active?: boolean })?.active);
+      const webhookPatchSchema = z.object({ active: z.boolean().optional() });
+      const parsedPatch = webhookPatchSchema.safeParse(req.body);
+      if (!parsedPatch.success) {
+        res.status(400).json({ error: firstFieldMessage(parsedPatch.error, 'Invalid webhook update.') });
+        return;
+      }
+      const active = parsedPatch.data.active ?? false;
+      const paramsSchema = z.object({ id: idParam });
+      const parsedParams = paramsSchema.safeParse(req.params);
+      if (!parsedParams.success) {
+        res.status(400).json({ error: firstFieldMessage(parsedParams.error, 'Invalid webhook update.') });
+        return;
+      }
       const [updated] = await db
         .update(s.webhookEndpoints)
         .set({ active })
-        .where(and(eq(s.webhookEndpoints.id, String(req.params.id)), eq(s.webhookEndpoints.organizationId, req.actor!.organizationId)))
+        .where(and(eq(s.webhookEndpoints.id, parsedParams.data.id), eq(s.webhookEndpoints.organizationId, req.actor!.organizationId)))
         .returning({ id: s.webhookEndpoints.id, active: s.webhookEndpoints.active });
       res.json({ endpoint: updated });
     } catch {
@@ -1656,9 +1829,15 @@ export function createEnterpriseRouter(): Router {
   router.delete('/org/webhooks/:id', requireRole('org_admin', 'platform_admin'), async (req: AuthedRequest, res) => {
     try {
       if (!(await featureGate(res, req.actor!.organizationId, 'apiKeysWebhooks'))) return;
+      const paramsSchema = z.object({ id: idParam });
+      const parsedParams = paramsSchema.safeParse(req.params);
+      if (!parsedParams.success) {
+        res.status(400).json({ error: firstFieldMessage(parsedParams.error, 'Invalid webhook endpoint.') });
+        return;
+      }
       await db
         .delete(s.webhookEndpoints)
-        .where(and(eq(s.webhookEndpoints.id, String(req.params.id)), eq(s.webhookEndpoints.organizationId, req.actor!.organizationId)));
+        .where(and(eq(s.webhookEndpoints.id, parsedParams.data.id), eq(s.webhookEndpoints.organizationId, req.actor!.organizationId)));
       res.json({ ok: true });
     } catch {
       res.status(500).json({ error: 'Unable to delete webhook endpoint.' });
@@ -1668,6 +1847,12 @@ export function createEnterpriseRouter(): Router {
   router.post('/org/webhooks/:id/rotate-secret', requireRole('org_admin', 'platform_admin'), async (req: AuthedRequest, res) => {
     try {
       if (!(await featureGate(res, req.actor!.organizationId, 'apiKeysWebhooks'))) return;
+      const paramsSchema = z.object({ id: idParam });
+      const parsedParams = paramsSchema.safeParse(req.params);
+      if (!parsedParams.success) {
+        res.status(400).json({ error: firstFieldMessage(parsedParams.error, 'Invalid webhook endpoint.') });
+        return;
+      }
       const sec = generatePrefixedToken('whsec_');
       // Rotation grace: the previous secret stays honoured for
       // WEBHOOK_SECRET_ROTATION_GRACE_MS so receivers still verifying the old
@@ -1675,19 +1860,19 @@ export function createEnterpriseRouter(): Router {
       const [ep] = await db
         .select({ signingSecret: s.webhookEndpoints.signingSecret })
         .from(s.webhookEndpoints)
-        .where(and(eq(s.webhookEndpoints.id, String(req.params.id)), eq(s.webhookEndpoints.organizationId, req.actor!.organizationId)))
+        .where(and(eq(s.webhookEndpoints.id, parsedParams.data.id), eq(s.webhookEndpoints.organizationId, req.actor!.organizationId)))
         .limit(1);
       const [updated] = await db
         .update(s.webhookEndpoints)
         .set({ signingSecret: encryptWebhookSecret(sec.raw), secretPrefix: sec.prefix })
-        .where(and(eq(s.webhookEndpoints.id, String(req.params.id)), eq(s.webhookEndpoints.organizationId, req.actor!.organizationId)))
+        .where(and(eq(s.webhookEndpoints.id, parsedParams.data.id), eq(s.webhookEndpoints.organizationId, req.actor!.organizationId)))
         .returning({ id: s.webhookEndpoints.id, secretPrefix: s.webhookEndpoints.secretPrefix });
       if (!updated) {
         res.status(404).json({ error: 'Webhook endpoint not found.' });
         return;
       }
       if (ep) {
-        await db.execute(sql`UPDATE webhook_endpoints SET previous_signing_secret = ${ep.signingSecret}, secret_rotated_at = now() WHERE id = ${String(req.params.id)}`);
+        await db.execute(sql`UPDATE webhook_endpoints SET previous_signing_secret = ${ep.signingSecret}, secret_rotated_at = now() WHERE id = ${parsedParams.data.id}`);
       }
       res.json({ endpoint: updated, signingSecret: sec.raw, graceMs: secretRotationGraceMs() });
     } catch {
@@ -1699,6 +1884,12 @@ export function createEnterpriseRouter(): Router {
     try {
       const actor = req.actor!;
       if (!(await featureGate(res, actor.organizationId, 'apiKeysWebhooks'))) return;
+      const paramsSchema = z.object({ id: idParam });
+      const parsedParams = paramsSchema.safeParse(req.params);
+      if (!parsedParams.success) {
+        res.status(400).json({ error: firstFieldMessage(parsedParams.error, 'Invalid webhook endpoint.') });
+        return;
+      }
       const [epRow] = await db
         .select({
           id: s.webhookEndpoints.id,
@@ -1712,7 +1903,7 @@ export function createEnterpriseRouter(): Router {
           secretRotatedAt: sql<Date | null>`secret_rotated_at`,
         })
         .from(s.webhookEndpoints)
-        .where(and(eq(s.webhookEndpoints.id, String(req.params.id)), eq(s.webhookEndpoints.organizationId, actor.organizationId)));
+        .where(and(eq(s.webhookEndpoints.id, parsedParams.data.id), eq(s.webhookEndpoints.organizationId, actor.organizationId)));
       if (!epRow) {
         res.status(404).json({ error: 'Webhook endpoint not found.' });
         return;
@@ -1798,12 +1989,28 @@ export function createEnterpriseRouter(): Router {
       // DSAR-safe export: no silent cap. limit/offset paginate newest-first;
       // absent limit exports the full ledger, and total+truncated always tell the
       // requester whether the page is complete.
-      const rawLimit = req.query['limit'] === undefined || req.query['limit'] === '' ? null : Number(req.query['limit']);
-      const rawOffset = req.query['offset'] === undefined || req.query['offset'] === '' ? 0 : Number(req.query['offset']);
-      if ((rawLimit !== null && (!Number.isFinite(rawLimit) || rawLimit < 0)) || !Number.isFinite(rawOffset) || rawOffset < 0) {
-        res.status(400).json({ error: 'limit and offset must be non-negative integers.' });
+      const auditExportQuerySchema = z.object({
+        limit: z.preprocess((v) => (v === undefined || v === '' ? null : Number(v)), z.number().nullable()).refine(
+          (n) => n === null || (Number.isFinite(n) && n >= 0),
+          { message: 'limit and offset must be non-negative integers.' },
+        ),
+        offset: z.preprocess((v) => (v === undefined || v === '' ? 0 : Number(v)), z.number()).refine((n) => Number.isFinite(n) && n >= 0, {
+          message: 'limit and offset must be non-negative integers.',
+        }),
+        days: z.preprocess((v) => {
+          if (v === undefined || v === '') return null;
+          const n = Number(v);
+          return Number.isFinite(n) ? n : null;
+        }, z.number().nullable()),
+        format: z.preprocess((v) => String(v ?? 'csv'), z.string()),
+      });
+      const parsedAuditQuery = auditExportQuerySchema.safeParse(req.query);
+      if (!parsedAuditQuery.success) {
+        res.status(400).json({ error: firstFieldMessage(parsedAuditQuery.error, 'limit and offset must be non-negative integers.') });
         return;
       }
+      const rawLimit = parsedAuditQuery.data.limit;
+      const rawOffset = parsedAuditQuery.data.offset;
       const limit = rawLimit === null ? null : Math.floor(rawLimit);
       const offset = Math.floor(rawOffset);
       const orgId = req.actor!.organizationId;
@@ -1812,7 +2019,7 @@ export function createEnterpriseRouter(): Router {
       // days param narrows further but never widens past the window.
       const [orgRow] = await db.select({ retentionDays: s.organizations.retentionDays }).from(s.organizations).where(eq(s.organizations.id, orgId)).limit(1);
       const orgWindowDays = Math.max(30, orgRow?.retentionDays ?? 365);
-      const rawDays = req.query['days'] === undefined || req.query['days'] === '' ? null : Number(req.query['days']);
+      const rawDays = parsedAuditQuery.data.days;
       const daysNum = rawDays === null ? null : Number.isFinite(rawDays) && rawDays > 0 ? Math.floor(rawDays) : null;
       const windowDays = daysNum === null ? orgWindowDays : Math.min(daysNum, orgWindowDays);
       const cutoff = new Date(Date.now() - windowDays * 86_400_000);
@@ -1828,7 +2035,7 @@ export function createEnterpriseRouter(): Router {
         .where(and(eq(s.auditEvents.organizationId, orgId), gte(s.auditEvents.createdAt, cutoff)));
       const totalCount = Number(total ?? 0);
       const truncated = limit !== null && offset + rows.length < totalCount;
-      const format = String(req.query['format'] || 'csv').toLowerCase();
+      const format = String(parsedAuditQuery.data.format || 'csv').toLowerCase();
       res.setHeader('X-Tessera-Export-Total', String(totalCount));
       res.setHeader('X-Tessera-Export-Truncated', truncated ? 'true' : 'false');
       res.setHeader('X-Tessera-Export-Offset', String(offset));
@@ -1866,7 +2073,13 @@ export function createEnterpriseRouter(): Router {
   });
 
   router.get('/integrations/:providerKey/oauth-url', async (req: AuthedRequest, res) => {
-    const key = String(req.params.providerKey || '');
+    const paramsSchema = z.object({ providerKey: idParam });
+    const parsedParams = paramsSchema.safeParse(req.params);
+    if (!parsedParams.success) {
+      res.status(400).json({ error: firstFieldMessage(parsedParams.error, 'Invalid OAuth provider.') });
+      return;
+    }
+    const key = parsedParams.data.providerKey;
     const def = OAUTH_PROVIDERS[key];
     if (!def) {
       res.status(404).json({ error: 'Unknown OAuth provider.' });
@@ -1898,8 +2111,20 @@ export function createEnterpriseRouter(): Router {
   router.patch('/integrations/scopes/:scopeId', async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
-      const scopeId = String(req.params.scopeId);
-      const granted = Boolean((req.body as { granted?: boolean })?.granted);
+      const paramsSchema = z.object({ scopeId: idParam });
+      const parsedParams = paramsSchema.safeParse(req.params);
+      if (!parsedParams.success) {
+        res.status(400).json({ error: firstFieldMessage(parsedParams.error, 'Invalid integration scope.') });
+        return;
+      }
+      const scopeId = parsedParams.data.scopeId;
+      const scopeGrantSchema = z.object({ granted: z.boolean().optional().nullable() });
+      const parsedGrant = scopeGrantSchema.safeParse(req.body);
+      if (!parsedGrant.success) {
+        res.status(400).json({ error: firstFieldMessage(parsedGrant.error, 'Invalid integration scope.') });
+        return;
+      }
+      const granted = parsedGrant.data.granted ?? false;
       const [scope] = await db.select().from(s.integrationScopes).where(eq(s.integrationScopes.id, scopeId));
       if (!scope) {
         res.status(404).json({ error: 'Scope not found.' });

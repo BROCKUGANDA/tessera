@@ -3,6 +3,8 @@ import { friendlyReason } from './introductions.ts';
 import crypto from 'node:crypto';
 import { Router, type Response, type NextFunction } from 'express';
 import { and, asc, eq, gt, lt } from 'drizzle-orm';
+import { z } from 'zod';
+import { firstFieldMessage } from '../zodFriendly.ts';
 import { db, scopeRequestTenant } from '../../db/index.ts';
 import * as s from '../../db/schema.ts';
 import type { AuthedRequest } from '../middleware/auth.ts';
@@ -40,7 +42,7 @@ function isLocalHostname(hostname: string): boolean {
  * closed against a pinned :3000. APP_URL's origin is included as the
  * production entry; local hosts never match it but the list stays env-driven.
  */
-function ceremonyOrigins(req: AuthedRequest): string[] {
+function ceremonyOrigins(hostHeaderRaw: string | undefined): string[] {
   const origins = new Set<string>(RP_ORIGINS);
   if (origins.size === 0) origins.add(FALLBACK_ORIGIN);
   const appOrigin = (() => {
@@ -53,7 +55,7 @@ function ceremonyOrigins(req: AuthedRequest): string[] {
     return null;
   })();
   if (appOrigin) origins.add(appOrigin);
-  const host = String(req.headers['host'] || '').trim();
+  const host = String(hostHeaderRaw || '').trim();
   if (host) {
     const hostname = host.split(':')[0].toLowerCase();
     if (isLocalHostname(hostname)) {
@@ -189,7 +191,12 @@ export function createPasskeysRouter(): Router {
   router.delete('/me/passkeys/:id', registerAuth, async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
-      const [row] = await db.select({ id: s.webauthnCredentials.id }).from(s.webauthnCredentials).where(and(eq(s.webauthnCredentials.id, String(req.params.id)), eq(s.webauthnCredentials.userId, actor.userId))).limit(1);
+      const paramsParsed = z.object({ id: z.string().min(1).max(256).regex(/^[^\x00-\x1F\x7F]+$/) }).safeParse(req.params);
+      if (!paramsParsed.success) {
+        res.status(400).json({ error: firstFieldMessage(paramsParsed.error, 'Invalid passkey reference.') });
+        return;
+      }
+      const [row] = await db.select({ id: s.webauthnCredentials.id }).from(s.webauthnCredentials).where(and(eq(s.webauthnCredentials.id, paramsParsed.data.id), eq(s.webauthnCredentials.userId, actor.userId))).limit(1);
       if (!row) {
         res.status(404).json({ error: 'Passkey not found.' });
         return;
@@ -248,8 +255,36 @@ export function createPasskeysRouter(): Router {
   router.post('/me/passkeys/register/verify', rateLimit({ capacity: 20, refillPerSecond: 0.5 }), registerAuth, async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
-      const body = req.body as { attestationResponse?: RegistrationResponseJSON; deviceLabel?: string };
-      if (!body.attestationResponse) {
+      const ceremonySchema = z.object({
+        attestationResponse: z.preprocess((v) => (v == null ? undefined : v), z
+          .object({
+            id: z.string().base64url(),
+            rawId: z.string(),
+            response: z.object({
+              clientDataJSON: z.string(),
+              attestationObject: z.string(),
+              transports: z.array(z.string()).optional(),
+            }),
+            clientExtensionResults: z.record(z.string(), z.unknown()),
+            type: z.literal('public-key'),
+          })
+          .optional(),
+        ),
+        deviceLabel: z.preprocess((v) => (v == null ? undefined : v), z.string().max(80).optional()),
+      });
+      const parsed = ceremonySchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: firstFieldMessage(parsed.error, 'Invalid passkey registration payload.') });
+        return;
+      }
+      const hostHeaders = z.object({ host: z.preprocess((v) => (Array.isArray(v) ? v[0] : v), z.string().max(256).optional()) }).safeParse(req.headers);
+      if (!hostHeaders.success) {
+        res.status(400).json({ error: firstFieldMessage(hostHeaders.error, 'Invalid request headers.') });
+        return;
+      }
+      const attestationResponse = parsed.data.attestationResponse;
+      const deviceLabel = parsed.data.deviceLabel;
+      if (!attestationResponse) {
         res.status(400).json({ error: 'Authenticator response is required.' });
         return;
       }
@@ -261,9 +296,9 @@ export function createPasskeysRouter(): Router {
       let verified;
       try {
         verified = await verifyRegistrationResponse({
-          response: body.attestationResponse,
+          response: attestationResponse,
           expectedChallenge: stored.challenge,
-          expectedOrigin: ceremonyOrigins(req),
+          expectedOrigin: ceremonyOrigins(hostHeaders.data.host),
           expectedRPID: RP_ID,
         });
       } catch (err) {
@@ -297,7 +332,7 @@ export function createPasskeysRouter(): Router {
         deviceType: info.credentialDeviceType,
         backedUp: info.credentialBackedUp,
         aaguid: info.aaguid || '',
-        deviceLabel: (body.deviceLabel || 'Passkey').slice(0, 80),
+        deviceLabel: (deviceLabel || 'Passkey').slice(0, 80),
         isDemo: actor.isSandbox,
       });
       await dropChallenge(`reg:${actor.userId}`);
@@ -322,7 +357,12 @@ export function createPasskeysRouter(): Router {
   // ── Login (public, before requireAuth; tenant-scoped credential lookup per resolved org) ──
   router.post('/auth/passkeys/options', rateLimit({ capacity: 30, refillPerSecond: 0.5 }), async (req: AuthedRequest, res) => {
     try {
-      const email = String((req.body as { email?: string })?.email || '').trim().toLowerCase();
+      const emailParsed = z.object({ email: z.preprocess((v) => (v == null ? undefined : v), z.string().optional()) }).safeParse(req.body);
+      if (!emailParsed.success) {
+        res.status(400).json({ error: firstFieldMessage(emailParsed.error, 'Invalid sign-in request.') });
+        return;
+      }
+      const email = (emailParsed.data.email ?? '').trim().toLowerCase();
       if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
         res.status(400).json({ error: 'A valid email is required.' });
         return;
@@ -367,7 +407,34 @@ export function createPasskeysRouter(): Router {
 
   router.post('/auth/passkeys/verify', rateLimit({ capacity: 30, refillPerSecond: 0.5 }), async (req: AuthedRequest, res) => {
     try {
-      const body = req.body as { email?: string; assertion?: AuthenticationResponseJSON };
+      const assertionSchema = z.object({
+        id: z.string().base64url(),
+        rawId: z.string(),
+        response: z.object({
+          clientDataJSON: z.string(),
+          authenticatorData: z.string(),
+          signature: z.string(),
+          userHandle: z.string().optional(),
+        }),
+        clientExtensionResults: z.record(z.string(), z.unknown()),
+        type: z.literal('public-key'),
+      });
+      const verifyBodySchema = z.object({
+        email: z.preprocess((v) => (v == null ? undefined : v), z.string().optional()),
+        assertion: z.preprocess((v) => (v == null ? undefined : v), assertionSchema.optional()),
+        code: z.preprocess((v) => (v == null ? undefined : v), z.string().optional()),
+      });
+      const parsedVerify = verifyBodySchema.safeParse(req.body);
+      if (!parsedVerify.success) {
+        res.status(400).json({ error: firstFieldMessage(parsedVerify.error, 'Invalid passkey sign-in payload.') });
+        return;
+      }
+      const hostHeaders = z.object({ host: z.preprocess((v) => (Array.isArray(v) ? v[0] : v), z.string().max(256).optional()) }).safeParse(req.headers);
+      if (!hostHeaders.success) {
+        res.status(400).json({ error: firstFieldMessage(hostHeaders.error, 'Invalid request headers.') });
+        return;
+      }
+      const body = { email: parsedVerify.data.email, assertion: parsedVerify.data.assertion, code: parsedVerify.data.code };
       const email = String(body.email || '').trim().toLowerCase();
       if (!email || !body.assertion) {
         res.status(400).json({ error: 'Provide your email and passkey response to sign in.' });
@@ -416,7 +483,7 @@ export function createPasskeysRouter(): Router {
         verified = await verifyAuthenticationResponse({
           response: body.assertion,
           expectedChallenge: stored.challenge,
-          expectedOrigin: ceremonyOrigins(req),
+          expectedOrigin: ceremonyOrigins(hostHeaders.data.host),
           expectedRPID: RP_ID,
           credential,
         });
@@ -457,7 +524,7 @@ export function createPasskeysRouter(): Router {
       }
       const roleKey = isPlatformAdmin ? 'platform_admin' : (membership?.roleKey ?? 'member');
       if (user.mfaEnabled) {
-        const outcome = await verifyMfaStepUpCode(user.id, user.mfaSecret, (body as { code?: string }).code);
+        const outcome = await verifyMfaStepUpCode(user.id, user.mfaSecret, body.code);
         if (!outcome.ok) {
           res.status(401).json({ error: friendlyReason(outcome.reason) || 'Authenticator code required.', mfaRequired: true });
           return;

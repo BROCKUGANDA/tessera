@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { Router, type Response } from 'express';
 import { and, asc, desc, eq, inArray, isNull, ne, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
+import { firstFieldMessage } from '../zodFriendly.ts';
 import { db } from '../../db/index.ts';
 import * as s from '../../db/schema.ts';
 
@@ -55,6 +56,10 @@ function toParticipantRecord(r: typeof s.introductionParticipants.$inferSelect):
     respondedAt: r.respondedAt,
   };
 }
+
+const idParamSchema = z.object({
+  id: z.string().min(1).max(256).refine((v) => !/[\x00-\x1f\x7f]/.test(v), { message: 'Identifier contains invalid characters.' }),
+});
 
 export function createIntroductionsRouter(): Router {
   const router = Router();
@@ -160,8 +165,17 @@ export function createIntroductionsRouter(): Router {
   router.get('/introductions', async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
-      const rawLimit = req.query['limit'] === undefined || req.query['limit'] === '' ? 500 : Number(req.query['limit']);
-      const rawOffset = req.query['offset'] === undefined || req.query['offset'] === '' ? 0 : Number(req.query['offset']);
+      const introsQuery = z.object({
+        limit: z.preprocess((v) => (v === undefined || v === '' ? undefined : Number(v)), z.union([z.number(), z.nan()]).optional()),
+        offset: z.preprocess((v) => (v === undefined || v === '' ? undefined : Number(v)), z.union([z.number(), z.nan()]).optional()),
+      });
+      const qParsed = introsQuery.safeParse(req.query);
+      if (!qParsed.success) {
+        res.status(400).json({ error: firstFieldMessage(qParsed.error, 'Invalid pagination parameters.') });
+        return;
+      }
+      const rawLimit = qParsed.data.limit ?? 500;
+      const rawOffset = qParsed.data.offset ?? 0;
       const limit = Number.isFinite(rawLimit) ? Math.min(1000, Math.max(1, Math.floor(rawLimit))) : 500;
       const offset = Number.isFinite(rawOffset) ? Math.max(0, Math.floor(rawOffset)) : 0;
       const rows = await db
@@ -218,7 +232,12 @@ export function createIntroductionsRouter(): Router {
   router.get('/introductions/:id', async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
-      const projected = await loadProjectedProposal(String(req.params.id), actor.organizationId, actor);
+      const idParsed = idParamSchema.safeParse(req.params);
+      if (!idParsed.success) {
+        res.status(400).json({ error: firstFieldMessage(idParsed.error, 'Invalid identifier.') });
+        return;
+      }
+      const projected = await loadProjectedProposal(idParsed.data.id, actor.organizationId, actor);
       if (!projected) {
         res.status(404).json({ error: 'Introduction proposal not found.' });
         return;
@@ -242,7 +261,7 @@ export function createIntroductionsRouter(): Router {
       });
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) {
-        res.status(400).json({ error: 'Provide a valid match or person.' });
+        res.status(400).json({ error: firstFieldMessage(parsed.error, 'Provide a valid match or person.') });
         return;
       }
 
@@ -476,7 +495,12 @@ export function createIntroductionsRouter(): Router {
   router.post('/introductions/:id/approve', async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
-      const proposalId = String(req.params.id);
+      const idParsed = idParamSchema.safeParse(req.params);
+      if (!idParsed.success) {
+        res.status(400).json({ error: firstFieldMessage(idParsed.error, 'Invalid identifier.') });
+        return;
+      }
+      const proposalId = idParsed.data.id;
       const schema = z.object({
         proposalVersion: z.number().int().min(1),
         actAsRole: z.enum(['requester', 'counterparty', 'connector']).optional().default('requester'),
@@ -487,7 +511,7 @@ export function createIntroductionsRouter(): Router {
       });
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) {
-        res.status(400).json({ error: 'Invalid approval payload.' });
+        res.status(400).json({ error: firstFieldMessage(parsed.error, 'Invalid approval payload.') });
         return;
       }
 
@@ -832,7 +856,12 @@ export function createIntroductionsRouter(): Router {
   router.patch('/introductions/:id/edit', async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
-      const proposalId = String(req.params.id);
+      const idParsed = idParamSchema.safeParse(req.params);
+      if (!idParsed.success) {
+        res.status(400).json({ error: firstFieldMessage(idParsed.error, 'Invalid identifier.') });
+        return;
+      }
+      const proposalId = idParsed.data.id;
       const schema = z.object({
         title: z.string().min(3).max(160).optional(),
         sharedOverlapReasons: z.array(z.string().min(2).max(160)).max(5).optional(),
@@ -840,7 +869,7 @@ export function createIntroductionsRouter(): Router {
       });
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) {
-        res.status(400).json({ error: 'Invalid amendment payload.' });
+        res.status(400).json({ error: firstFieldMessage(parsed.error, 'Invalid amendment payload.') });
         return;
       }
       if (!parsed.data.title && !parsed.data.sharedOverlapReasons && !parsed.data.anonymizedSummary) {
@@ -964,12 +993,24 @@ export function createIntroductionsRouter(): Router {
   router.post('/introductions/:id/decline', async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
-      const proposalId = String(req.params.id);
-      const body = req.body as {
-        actAsRole?: 'requester' | 'counterparty' | 'connector';
-        suppressFuture?: boolean;
-        reason?: string;
-      };
+      const idParsed = idParamSchema.safeParse(req.params);
+      if (!idParsed.success) {
+        res.status(400).json({ error: firstFieldMessage(idParsed.error, 'Invalid identifier.') });
+        return;
+      }
+      const proposalId = idParsed.data.id;
+      const declineParsed = z
+        .object({
+          actAsRole: z.enum(['requester', 'counterparty', 'connector']).optional(),
+          suppressFuture: z.boolean().nullable().optional(),
+        })
+        .optional()
+        .safeParse(req.body);
+      if (!declineParsed.success) {
+        res.status(400).json({ error: firstFieldMessage(declineParsed.error, 'Invalid decline payload.') });
+        return;
+      }
+      const body = declineParsed.data ?? {};
       const requestedRole = actor.isSandbox && body.actAsRole ? body.actAsRole : 'requester';
       let role: 'requester' | 'counterparty' | 'connector' = requestedRole;
 
@@ -1119,7 +1160,12 @@ export function createIntroductionsRouter(): Router {
   router.post('/introductions/:id/withdraw', async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
-      const proposalId = String(req.params.id);
+      const idParsed = idParamSchema.safeParse(req.params);
+      if (!idParsed.success) {
+        res.status(400).json({ error: firstFieldMessage(idParsed.error, 'Invalid identifier.') });
+        return;
+      }
+      const proposalId = idParsed.data.id;
       const [proposal] = await db
         .select()
         .from(s.introductionProposals)
@@ -1241,7 +1287,12 @@ export function createIntroductionsRouter(): Router {
   // exit states (cancelled / blocked / failed), including the policy_check escape.
   async function operatorTerminal(req: AuthedRequest, res: Response, target: 'cancelled' | 'blocked' | 'failed'): Promise<void> {
     const actor = req.actor!;
-    const proposalId = String(req.params.id);
+    const idParsed = idParamSchema.safeParse(req.params);
+    if (!idParsed.success) {
+      res.status(400).json({ error: firstFieldMessage(idParsed.error, 'Invalid identifier.') });
+      return;
+    }
+    const proposalId = idParsed.data.id;
     const [proposal] = await db
       .select()
       .from(s.introductionProposals)
@@ -1316,8 +1367,18 @@ export function createIntroductionsRouter(): Router {
   router.post('/introductions/:id/contact-share', async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
-      const proposalId = String(req.params.id);
-      const share = Boolean((req.body as { share?: boolean })?.share);
+      const idParsed = idParamSchema.safeParse(req.params);
+      if (!idParsed.success) {
+        res.status(400).json({ error: firstFieldMessage(idParsed.error, 'Invalid identifier.') });
+        return;
+      }
+      const proposalId = idParsed.data.id;
+      const shareParsed = z.object({ share: z.boolean().nullable().optional() }).optional().safeParse(req.body);
+      if (!shareParsed.success) {
+        res.status(400).json({ error: firstFieldMessage(shareParsed.error, 'Invalid contact share payload.') });
+        return;
+      }
+      const share = Boolean(shareParsed.data?.share ?? false);
 
       const [proposal] = await db
         .select()
@@ -1356,8 +1417,18 @@ export function createIntroductionsRouter(): Router {
   router.post('/introductions/:id/messages', async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
-      const proposalId = String(req.params.id);
-      const body = String((req.body as { body?: string })?.body ?? '').trim();
+      const idParsed = idParamSchema.safeParse(req.params);
+      if (!idParsed.success) {
+        res.status(400).json({ error: firstFieldMessage(idParsed.error, 'Invalid identifier.') });
+        return;
+      }
+      const proposalId = idParsed.data.id;
+      const msgParsed = z.object({ body: z.string().nullable().optional() }).optional().safeParse(req.body);
+      if (!msgParsed.success) {
+        res.status(400).json({ error: firstFieldMessage(msgParsed.error, 'Invalid message payload.') });
+        return;
+      }
+      const body = String(msgParsed.data?.body ?? '').trim();
       if (!body || body.length > 2000) {
         res.status(400).json({ error: 'Message must be between 1 and 2000 characters.' });
         return;
@@ -1392,8 +1463,18 @@ export function createIntroductionsRouter(): Router {
   router.post('/introductions/:id/schedule', async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
-      const proposalId = String(req.params.id);
-      const slot = String((req.body as { slot?: string })?.slot ?? '').trim();
+      const idParsed = idParamSchema.safeParse(req.params);
+      if (!idParsed.success) {
+        res.status(400).json({ error: firstFieldMessage(idParsed.error, 'Invalid identifier.') });
+        return;
+      }
+      const proposalId = idParsed.data.id;
+      const slotParsed = z.object({ slot: z.string().nullable().optional() }).optional().safeParse(req.body);
+      if (!slotParsed.success) {
+        res.status(400).json({ error: firstFieldMessage(slotParsed.error, 'Invalid meeting slot.') });
+        return;
+      }
+      const slot = String(slotParsed.data?.slot ?? '').trim();
       if (!slot) {
         res.status(400).json({ error: 'Select a meeting slot.' });
         return;
@@ -1429,7 +1510,12 @@ export function createIntroductionsRouter(): Router {
   router.post('/introductions/:id/feedback', async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
-      const proposalId = String(req.params.id);
+      const idParsed = idParamSchema.safeParse(req.params);
+      if (!idParsed.success) {
+        res.status(400).json({ error: firstFieldMessage(idParsed.error, 'Invalid identifier.') });
+        return;
+      }
+      const proposalId = idParsed.data.id;
       const schema = z.object({
         rating: z.number().int().min(1).max(5),
         note: z.string().max(1000).optional().default(''),
@@ -1437,7 +1523,7 @@ export function createIntroductionsRouter(): Router {
       });
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) {
-        res.status(400).json({ error: 'Provide a rating between 1 and 5.' });
+        res.status(400).json({ error: firstFieldMessage(parsed.error, 'Provide a rating between 1 and 5.') });
         return;
       }
       const [proposal] = await db
@@ -1470,7 +1556,12 @@ export function createIntroductionsRouter(): Router {
     try {
       const actor = req.actor!;
       if (!(await usageGate(res, actor.organizationId, 'ai_tasks'))) return;
-      const proposalId = String(req.params.id);
+      const idParsed = idParamSchema.safeParse(req.params);
+      if (!idParsed.success) {
+        res.status(400).json({ error: firstFieldMessage(idParsed.error, 'Invalid identifier.') });
+        return;
+      }
+      const proposalId = idParsed.data.id;
       const projected = await loadProjectedProposal(proposalId, actor.organizationId, actor);
       if (!projected || !projected.isRevealed) {
         res.status(409).json({ error: 'Introduction brief can only be generated after mutual reveal.' });

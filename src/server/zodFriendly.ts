@@ -7,7 +7,7 @@ import type { ZodIssue } from 'zod';
  * are translated per field; schemas that already carry friendly messages pass
  * through untouched.
  */
-const RAW_PATTERNS = [/^too small/i, /^too big/i, /^invalid input/i, /^required$/i, /^unrecognized/i, /^invalid enum/i, /^invalid email/i, /^invalid string/i, /^invalid date/i, /^invalid format/i];
+const RAW_PATTERNS = [/^too small/i, /^too big/i, /^invalid input/i, /^required$/i, /^unrecognized/i, /^invalid enum/i, /^invalid email/i, /^invalid string/i, /^invalid date/i, /^invalid format/i, /^invalid option/i, /^invalid value/i, /^invalid uuid/i, /^invalid url/i];
 
 const FIELD_LABELS: Record<string, string> = {
   fullName: 'Full name',
@@ -34,36 +34,56 @@ function fieldLabel(path: string): string | null {
   return FIELD_LABELS[key] ?? null;
 }
 
-function friendlyFor(issue: ZodIssue): string | null {
-  const path = issue.path.join('.');
-  const label = fieldLabel(path) ?? (path ? path.split('.').pop() : null) ?? 'value';
+function prettyLabel(path: string, fallbackKey?: string): string {
+  const label = fieldLabel(path) ?? (path ? path.split('.').pop() : null) ?? fallbackKey ?? 'value';
   const pretty = label
     .replace(/([a-z])([A-Z])/g, '$1 $2')
     .replace(/^./, (c) => c.toUpperCase());
-  switch (issue.code as string) {
+  return pretty;
+}
+
+/** zod v4 drops `received` from invalid_type issues; it survives in the message. */
+function receivedFrom(issue: ZodIssue): string | undefined {
+  const direct = (issue as { received?: unknown }).received;
+  if (typeof direct === 'string') return direct;
+  const match = /received (\w+)$/.exec(issue.message ?? '');
+  return match ? match[1] : undefined;
+}
+
+function friendlyFor(issue: ZodIssue): string | null {
+  const path = issue.path.join('.');
+  const code = issue.code as string;
+  const label = prettyLabel(path, code === 'unrecognized_keys' ? ((issue as { keys?: string[] }).keys?.[0] ?? 'payload') : undefined);
+  switch (code) {
     case 'too_small': {
       const min = (issue as { minimum?: number }).minimum;
-      return typeof min === 'number' ? `${pretty} must be at least ${min} characters.` : `${pretty} is too short.`;
+      return typeof min === 'number' ? `${label} must be at least ${min} characters.` : `${label} is too short.`;
     }
     case 'too_big': {
       const max = (issue as { maximum?: number }).maximum;
-      return typeof max === 'number' ? `${pretty} must be at most ${max} characters.` : `${pretty} is too long.`;
+      return typeof max === 'number' ? `${label} must be at most ${max} characters.` : `${label} is too long.`;
     }
     case 'invalid_type': {
-      const received = (issue as { received?: string }).received;
-      if (received === 'undefined') return `${pretty} is required.`;
+      const received = receivedFrom(issue);
+      if (received === 'undefined') return `${label} is required.`;
       const expected = (issue as { expected?: string }).expected;
-      return expected ? `${pretty} must be a valid ${expected}.` : `${pretty} is invalid.`;
+      return expected ? `${label} must be a valid ${expected}.` : `${label} is invalid.`;
     }
     case 'invalid_enum_value':
-      return `${pretty} has an invalid value.`;
-    case 'invalid_string': {
-      const validation = (issue as { validation?: string }).validation;
-      if (validation === 'email') return `${pretty} must be a valid email address.`;
-      return `${pretty} is invalid.`;
+    case 'invalid_value':
+      return `${label} has an invalid value.`;
+    case 'invalid_string':
+    case 'invalid_format': {
+      const validation = (issue as { format?: string }).format ?? (issue as { validation?: string }).validation;
+      if (validation === 'email') return `${label} must be a valid email address.`;
+      if (validation === 'url') return `${label} must be a valid URL.`;
+      if (validation === 'uuid') return `${label} must be a valid UUID.`;
+      return `${label} is invalid.`;
     }
     case 'unrecognized_keys':
-      return `${pretty} contains unrecognized fields.`;
+      return `${label} contains unrecognized fields.`;
+    case 'invalid_union':
+      return `${label} is invalid.`;
     default:
       return null;
   }

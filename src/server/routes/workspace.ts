@@ -15,6 +15,8 @@ import {
   generateMeetingPrepWithAi,
 } from '../services/ai.ts';
 
+const idParam = z.string().min(1, 'Invalid identifier.').max(256, 'Invalid identifier.').refine((v) => !/[\u0000-\u001f\u007f]/.test(v), 'Invalid identifier.');
+
 export function createWorkspaceRouter(): Router {
   const router = Router();
 
@@ -22,7 +24,13 @@ export function createWorkspaceRouter(): Router {
   router.get('/search', async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
-      const q = String(req.query['q'] || '').trim().toLowerCase();
+      const querySchema = z.object({ q: z.string().optional().default('') });
+      const parsedQuery = querySchema.safeParse(req.query);
+      if (!parsedQuery.success) {
+        res.status(400).json({ error: firstFieldMessage(parsedQuery.error, 'Invalid search.') });
+        return;
+      }
+      const q = parsedQuery.data.q.trim().toLowerCase();
       if (q.length < 2) {
         res.json({ intents: [], people: [], introductions: [], opportunities: [], templates: [] });
         return;
@@ -99,6 +107,12 @@ export function createWorkspaceRouter(): Router {
   router.patch('/templates/:id', async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
+      const paramsSchema = z.object({ id: idParam });
+      const parsedParams = paramsSchema.safeParse(req.params);
+      if (!parsedParams.success) {
+        res.status(400).json({ error: firstFieldMessage(parsedParams.error, 'Invalid template.') });
+        return;
+      }
       const schema = z.object({
         title: z.string().min(2).max(160).optional(),
         category: z.enum(['double_opt_in', 'connector_ask', 'follow_up', 'meeting_agenda', 'decline_note']).optional(),
@@ -108,13 +122,13 @@ export function createWorkspaceRouter(): Router {
       });
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) {
-        res.status(400).json({ error: 'Invalid update.' });
+        res.status(400).json({ error: firstFieldMessage(parsed.error, 'Invalid update.') });
         return;
       }
       const [updated] = await db
         .update(s.introTemplates)
         .set({ ...parsed.data, updatedAt: new Date() })
-        .where(and(eq(s.introTemplates.id, String(req.params.id)), eq(s.introTemplates.organizationId, actor.organizationId)))
+        .where(and(eq(s.introTemplates.id, parsedParams.data.id), eq(s.introTemplates.organizationId, actor.organizationId)))
         .returning();
       res.json({ template: updated });
     } catch {
@@ -125,10 +139,16 @@ export function createWorkspaceRouter(): Router {
   router.post('/templates/:id/duplicate', async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
+      const paramsSchema = z.object({ id: idParam });
+      const parsedParams = paramsSchema.safeParse(req.params);
+      if (!parsedParams.success) {
+        res.status(400).json({ error: firstFieldMessage(parsedParams.error, 'Invalid template.') });
+        return;
+      }
       const [orig] = await db
         .select()
         .from(s.introTemplates)
-        .where(and(eq(s.introTemplates.id, String(req.params.id)), eq(s.introTemplates.organizationId, actor.organizationId)));
+        .where(and(eq(s.introTemplates.id, parsedParams.data.id), eq(s.introTemplates.organizationId, actor.organizationId)));
       if (!orig) {
         res.status(404).json({ error: 'Template not found.' });
         return;
@@ -155,9 +175,15 @@ export function createWorkspaceRouter(): Router {
 
   router.delete('/templates/:id', async (req: AuthedRequest, res) => {
     try {
+      const paramsSchema = z.object({ id: idParam });
+      const parsedParams = paramsSchema.safeParse(req.params);
+      if (!parsedParams.success) {
+        res.status(400).json({ error: firstFieldMessage(parsedParams.error, 'Invalid template.') });
+        return;
+      }
       await db
         .delete(s.introTemplates)
-        .where(and(eq(s.introTemplates.id, String(req.params.id)), eq(s.introTemplates.organizationId, req.actor!.organizationId)));
+        .where(and(eq(s.introTemplates.id, parsedParams.data.id), eq(s.introTemplates.organizationId, req.actor!.organizationId)));
       res.json({ ok: true });
     } catch {
       res.status(500).json({ error: 'Unable to delete template.' });
@@ -184,7 +210,7 @@ export function createWorkspaceRouter(): Router {
       const schema = z.object({
         title: z.string().min(3).max(160),
         attendeeLabel: z.string().min(2).max(160),
-        scheduledAt: z.string(),
+        scheduledAt: z.string().refine((v) => !Number.isNaN(new Date(v).getTime()), 'Invalid date/time.'),
         durationMinutes: z.number().int().min(15).max(180).default(30),
         timezone: z.string().max(60).default('UTC'),
         locationOrLink: z.string().max(240).optional().default('Private video room'),
@@ -192,14 +218,10 @@ export function createWorkspaceRouter(): Router {
       });
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) {
-        res.status(400).json({ error: firstFieldMessage(parsed.error, 'Invalid meeting details.') });
+        res.status(400).json({ error: firstFieldMessage(parsed.error, 'Invalid date/time.') });
         return;
       }
       const when = new Date(parsed.data.scheduledAt);
-      if (Number.isNaN(when.getTime())) {
-        res.status(400).json({ error: 'Invalid date/time.' });
-        return;
-      }
       const [created] = await db
         .insert(s.meetings)
         .values({
@@ -225,6 +247,12 @@ export function createWorkspaceRouter(): Router {
 
   router.patch('/meetings/:id', async (req: AuthedRequest, res) => {
     try {
+      const paramsSchema = z.object({ id: idParam });
+      const parsedParams = paramsSchema.safeParse(req.params);
+      if (!parsedParams.success) {
+        res.status(400).json({ error: firstFieldMessage(parsedParams.error, 'Invalid meeting.') });
+        return;
+      }
       const schema = z.object({
         status: z.enum(['proposed', 'confirmed', 'completed', 'cancelled']).optional(),
         agenda: z.string().max(2000).optional(),
@@ -232,13 +260,13 @@ export function createWorkspaceRouter(): Router {
       });
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) {
-        res.status(400).json({ error: 'Invalid update.' });
+        res.status(400).json({ error: firstFieldMessage(parsed.error, 'Invalid update.') });
         return;
       }
       const [updated] = await db
         .update(s.meetings)
         .set(parsed.data)
-        .where(and(eq(s.meetings.id, String(req.params.id)), eq(s.meetings.organizationId, req.actor!.organizationId)))
+        .where(and(eq(s.meetings.id, parsedParams.data.id), eq(s.meetings.organizationId, req.actor!.organizationId)))
         .returning();
       res.json({ meeting: updated });
     } catch {
@@ -248,9 +276,15 @@ export function createWorkspaceRouter(): Router {
 
   router.delete('/meetings/:id', async (req: AuthedRequest, res) => {
     try {
+      const paramsSchema = z.object({ id: idParam });
+      const parsedParams = paramsSchema.safeParse(req.params);
+      if (!parsedParams.success) {
+        res.status(400).json({ error: firstFieldMessage(parsedParams.error, 'Invalid meeting.') });
+        return;
+      }
       await db
         .delete(s.meetings)
-        .where(and(eq(s.meetings.id, String(req.params.id)), eq(s.meetings.organizationId, req.actor!.organizationId)));
+        .where(and(eq(s.meetings.id, parsedParams.data.id), eq(s.meetings.organizationId, req.actor!.organizationId)));
       res.json({ ok: true });
     } catch {
       res.status(500).json({ error: 'Unable to delete meeting.' });
@@ -259,10 +293,16 @@ export function createWorkspaceRouter(): Router {
 
   router.get('/meetings/:id/ics', async (req: AuthedRequest, res) => {
     try {
+      const paramsSchema = z.object({ id: idParam });
+      const parsedParams = paramsSchema.safeParse(req.params);
+      if (!parsedParams.success) {
+        res.status(400).json({ error: firstFieldMessage(parsedParams.error, 'Invalid meeting.') });
+        return;
+      }
       const [mtg] = await db
         .select()
         .from(s.meetings)
-        .where(and(eq(s.meetings.id, String(req.params.id)), eq(s.meetings.organizationId, req.actor!.organizationId)));
+        .where(and(eq(s.meetings.id, parsedParams.data.id), eq(s.meetings.organizationId, req.actor!.organizationId)));
       if (!mtg) {
         res.status(404).json({ error: 'Meeting not found.' });
         return;
@@ -305,7 +345,7 @@ export function createWorkspaceRouter(): Router {
         title: z.string().min(2).max(200),
         notes: z.string().max(1500).optional().default(''),
         priority: z.enum(['high', 'medium', 'low']).default('medium'),
-        dueAt: z.string().nullable().optional(),
+        dueAt: z.string().refine((v) => !Number.isNaN(new Date(v).getTime()), 'Invalid due date.').nullable().optional(),
         linkedLabel: z.string().max(160).nullable().optional(),
       });
       const parsed = schema.safeParse(req.body);
@@ -337,6 +377,12 @@ export function createWorkspaceRouter(): Router {
   router.patch('/tasks/:id', async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
+      const paramsSchema = z.object({ id: idParam });
+      const parsedParams = paramsSchema.safeParse(req.params);
+      if (!parsedParams.success) {
+        res.status(400).json({ error: firstFieldMessage(parsedParams.error, 'Invalid task.') });
+        return;
+      }
       const schema = z.object({
         status: z.enum(['open', 'done']).optional(),
         priority: z.enum(['high', 'medium', 'low']).optional(),
@@ -344,7 +390,7 @@ export function createWorkspaceRouter(): Router {
       });
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) {
-        res.status(400).json({ error: 'Invalid update.' });
+        res.status(400).json({ error: firstFieldMessage(parsed.error, 'Invalid update.') });
         return;
       }
       const [updated] = await db
@@ -352,7 +398,7 @@ export function createWorkspaceRouter(): Router {
         .set(parsed.data)
         .where(
           and(
-            eq(s.followUpTasks.id, String(req.params.id)),
+            eq(s.followUpTasks.id, parsedParams.data.id),
             eq(s.followUpTasks.organizationId, actor.organizationId),
             eq(s.followUpTasks.ownerUserId, actor.userId),
           ),
@@ -367,11 +413,17 @@ export function createWorkspaceRouter(): Router {
   router.delete('/tasks/:id', async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
+      const paramsSchema = z.object({ id: idParam });
+      const parsedParams = paramsSchema.safeParse(req.params);
+      if (!parsedParams.success) {
+        res.status(400).json({ error: firstFieldMessage(parsedParams.error, 'Invalid task.') });
+        return;
+      }
       await db
         .delete(s.followUpTasks)
         .where(
           and(
-            eq(s.followUpTasks.id, String(req.params.id)),
+            eq(s.followUpTasks.id, parsedParams.data.id),
             eq(s.followUpTasks.organizationId, actor.organizationId),
             eq(s.followUpTasks.ownerUserId, actor.userId),
           ),
@@ -417,12 +469,18 @@ export function createWorkspaceRouter(): Router {
   router.get('/relationships/:id/notes', async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
+      const paramsSchema = z.object({ id: idParam });
+      const parsedParams = paramsSchema.safeParse(req.params);
+      if (!parsedParams.success) {
+        res.status(400).json({ error: firstFieldMessage(parsedParams.error, 'Invalid note.') });
+        return;
+      }
       const rows = await db
         .select()
         .from(s.relationshipNotes)
         .where(
           and(
-            eq(s.relationshipNotes.relationshipId, String(req.params.id)),
+            eq(s.relationshipNotes.relationshipId, parsedParams.data.id),
             eq(s.relationshipNotes.ownerUserId, actor.userId),
             eq(s.relationshipNotes.organizationId, actor.organizationId),
           ),
@@ -437,13 +495,19 @@ export function createWorkspaceRouter(): Router {
   router.post('/relationships/:id/notes', async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
+      const paramsSchema = z.object({ id: idParam });
+      const parsedParams = paramsSchema.safeParse(req.params);
+      if (!parsedParams.success) {
+        res.status(400).json({ error: firstFieldMessage(parsedParams.error, 'Invalid note.') });
+        return;
+      }
       const schema = z.object({
         interactionType: z.enum(['meeting', 'call', 'email', 'dinner', 'intro', 'note']).default('note'),
         content: z.string().min(2).max(2000),
       });
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) {
-        res.status(400).json({ error: 'Provide note text.' });
+        res.status(400).json({ error: firstFieldMessage(parsed.error, 'Provide note text.') });
         return;
       }
       const [created] = await db
@@ -452,7 +516,7 @@ export function createWorkspaceRouter(): Router {
           id: `rnot_${crypto.randomBytes(6).toString('hex')}`,
           organizationId: actor.organizationId,
           ownerUserId: actor.userId,
-          relationshipId: String(req.params.id),
+          relationshipId: parsedParams.data.id,
           ...parsed.data,
           isDemo: actor.isSandbox,
         })
@@ -465,9 +529,15 @@ export function createWorkspaceRouter(): Router {
 
   router.delete('/relationships/notes/:noteId', async (req: AuthedRequest, res) => {
     try {
+      const paramsSchema = z.object({ noteId: idParam });
+      const parsedParams = paramsSchema.safeParse(req.params);
+      if (!parsedParams.success) {
+        res.status(400).json({ error: firstFieldMessage(parsedParams.error, 'Invalid note.') });
+        return;
+      }
       await db
         .delete(s.relationshipNotes)
-        .where(and(eq(s.relationshipNotes.id, String(req.params.noteId)), eq(s.relationshipNotes.ownerUserId, req.actor!.userId)));
+        .where(and(eq(s.relationshipNotes.id, parsedParams.data.noteId), eq(s.relationshipNotes.ownerUserId, req.actor!.userId)));
       res.json({ ok: true });
     } catch {
       res.status(500).json({ error: 'Unable to delete note.' });
@@ -513,7 +583,7 @@ export function createWorkspaceRouter(): Router {
         description: z.string().min(10).max(2000),
         format: z.enum(['dinner', 'roundtable', 'summit', 'virtual']).default('roundtable'),
         location: z.string().min(2).max(160),
-        startsAt: z.string(),
+        startsAt: z.string().refine((v) => !Number.isNaN(new Date(v).getTime()), 'Invalid date/time.'),
         capacity: z.number().int().min(4).max(500).default(16),
       });
       const parsed = schema.safeParse(req.body);
@@ -541,14 +611,20 @@ export function createWorkspaceRouter(): Router {
   router.post('/events/:id/rsvp', async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
-      const eventId = String(req.params.id);
+      const paramsSchema = z.object({ id: idParam });
+      const parsedParams = paramsSchema.safeParse(req.params);
+      if (!parsedParams.success) {
+        res.status(400).json({ error: firstFieldMessage(parsedParams.error, 'Invalid RSVP.') });
+        return;
+      }
+      const eventId = parsedParams.data.id;
       const schema = z.object({
         status: z.enum(['attending', 'interested', 'declined']),
         openToBlindMatch: z.boolean().default(true),
       });
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) {
-        res.status(400).json({ error: 'Invalid RSVP.' });
+        res.status(400).json({ error: firstFieldMessage(parsed.error, 'Invalid RSVP.') });
         return;
       }
       const [existing] = await db
@@ -582,10 +658,16 @@ export function createWorkspaceRouter(): Router {
   router.post('/events/:id/create-intent', async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
+      const paramsSchema = z.object({ id: idParam });
+      const parsedParams = paramsSchema.safeParse(req.params);
+      if (!parsedParams.success) {
+        res.status(400).json({ error: firstFieldMessage(parsedParams.error, 'Invalid event.') });
+        return;
+      }
       const [evt] = await db
         .select()
         .from(s.salonEvents)
-        .where(and(eq(s.salonEvents.id, String(req.params.id)), eq(s.salonEvents.organizationId, actor.organizationId)));
+        .where(and(eq(s.salonEvents.id, parsedParams.data.id), eq(s.salonEvents.organizationId, actor.organizationId)));
       if (!evt) {
         res.status(404).json({ error: 'Event not found.' });
         return;
@@ -680,9 +762,15 @@ export function createWorkspaceRouter(): Router {
 
   router.delete('/endorsements/:id', async (req: AuthedRequest, res) => {
     try {
+      const paramsSchema = z.object({ id: idParam });
+      const parsedParams = paramsSchema.safeParse(req.params);
+      if (!parsedParams.success) {
+        res.status(400).json({ error: firstFieldMessage(parsedParams.error, 'Invalid endorsement.') });
+        return;
+      }
       await db
         .delete(s.endorsements)
-        .where(and(eq(s.endorsements.id, String(req.params.id)), eq(s.endorsements.authorUserId, req.actor!.userId)));
+        .where(and(eq(s.endorsements.id, parsedParams.data.id), eq(s.endorsements.authorUserId, req.actor!.userId)));
       res.json({ ok: true });
     } catch {
       res.status(500).json({ error: 'Unable to delete endorsement.' });
@@ -692,8 +780,14 @@ export function createWorkspaceRouter(): Router {
   router.post('/referrals', async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
+      const schema = z.object({ label: z.union([z.string(), z.null()]).optional() });
+      const parsed = schema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: firstFieldMessage(parsed.error, 'Invalid referral link.') });
+        return;
+      }
       if (!(await featureGate(res, actor.organizationId, 'curatedSalonsReferrals'))) return;
-      const label = String((req.body as { label?: string })?.label || 'Personal invite link').trim().slice(0, 120);
+      const label = String(parsed.data.label || 'Personal invite link').trim().slice(0, 120);
       const code = `TSR-${crypto.randomBytes(3).toString('hex').toUpperCase()}-${new Date().getUTCFullYear().toString().slice(-2)}`;
       const [created] = await db
         .insert(s.referralLinks)
@@ -715,7 +809,13 @@ export function createWorkspaceRouter(): Router {
   // --- SAVED VIEWS ---
   router.get('/saved-views', async (req: AuthedRequest, res) => {
     try {
-      const module = String(req.query['module'] || '');
+      const querySchema = z.object({ module: z.enum(['intents', 'matches', 'introductions', 'templates', 'tasks', 'favorites']).optional() });
+      const parsedQuery = querySchema.safeParse(req.query);
+      if (!parsedQuery.success) {
+        res.status(400).json({ error: firstFieldMessage(parsedQuery.error, 'Invalid saved view.') });
+        return;
+      }
+      const module = parsedQuery.data.module;
       const rows = await db
         .select()
         .from(s.savedViews)
@@ -737,7 +837,7 @@ export function createWorkspaceRouter(): Router {
       });
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) {
-        res.status(400).json({ error: 'Invalid saved view.' });
+        res.status(400).json({ error: firstFieldMessage(parsed.error, 'Invalid saved view.') });
         return;
       }
       const [created] = await db
@@ -757,7 +857,13 @@ export function createWorkspaceRouter(): Router {
 
   router.delete('/saved-views/:id', async (req: AuthedRequest, res) => {
     try {
-      await db.delete(s.savedViews).where(and(eq(s.savedViews.id, String(req.params.id)), eq(s.savedViews.userId, req.actor!.userId)));
+      const paramsSchema = z.object({ id: idParam });
+      const parsedParams = paramsSchema.safeParse(req.params);
+      if (!parsedParams.success) {
+        res.status(400).json({ error: firstFieldMessage(parsedParams.error, 'Invalid saved view.') });
+        return;
+      }
+      await db.delete(s.savedViews).where(and(eq(s.savedViews.id, parsedParams.data.id), eq(s.savedViews.userId, req.actor!.userId)));
       res.json({ ok: true });
     } catch {
       res.status(500).json({ error: 'Unable to delete saved view.' });
@@ -776,7 +882,13 @@ export function createWorkspaceRouter(): Router {
 
   router.delete('/notifications/:id', async (req: AuthedRequest, res) => {
     try {
-      await db.delete(s.notifications).where(and(eq(s.notifications.id, String(req.params.id)), eq(s.notifications.userId, req.actor!.userId)));
+      const paramsSchema = z.object({ id: idParam });
+      const parsedParams = paramsSchema.safeParse(req.params);
+      if (!parsedParams.success) {
+        res.status(400).json({ error: firstFieldMessage(parsedParams.error, 'Invalid notification.') });
+        return;
+      }
+      await db.delete(s.notifications).where(and(eq(s.notifications.id, parsedParams.data.id), eq(s.notifications.userId, req.actor!.userId)));
       res.json({ ok: true });
     } catch {
       res.status(500).json({ error: 'Unable to delete notification.' });
@@ -798,10 +910,16 @@ export function createWorkspaceRouter(): Router {
 
   router.delete('/me/sessions/:id', async (req: AuthedRequest, res) => {
     try {
+      const paramsSchema = z.object({ id: idParam });
+      const parsedParams = paramsSchema.safeParse(req.params);
+      if (!parsedParams.success) {
+        res.status(400).json({ error: firstFieldMessage(parsedParams.error, 'Invalid session.') });
+        return;
+      }
       await db
         .update(s.sessions)
         .set({ revoked: true })
-        .where(and(eq(s.sessions.id, String(req.params.id)), eq(s.sessions.userId, req.actor!.userId)));
+        .where(and(eq(s.sessions.id, parsedParams.data.id), eq(s.sessions.userId, req.actor!.userId)));
       res.json({ ok: true });
     } catch {
       res.status(500).json({ error: 'Unable to revoke session.' });
@@ -812,7 +930,6 @@ export function createWorkspaceRouter(): Router {
   router.post('/ai/draft-message', async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
-      if (!(await usageGate(res, actor.organizationId, 'ai_tasks'))) return;
       const schema = z.object({
         kind: z.enum(['double_opt_in', 'connector_ask', 'follow_up', 'decline_note', 'meeting_agenda']).default('double_opt_in'),
         topic: z.string().min(3).max(300),
@@ -821,9 +938,10 @@ export function createWorkspaceRouter(): Router {
       });
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) {
-        res.status(400).json({ error: 'Provide a topic (at least 3 characters).' });
+        res.status(400).json({ error: firstFieldMessage(parsed.error, 'Provide a topic (at least 3 characters).') });
         return;
       }
+      if (!(await usageGate(res, actor.organizationId, 'ai_tasks'))) return;
       const result = await draftMessageWithAi(parsed.data, { organizationId: actor.organizationId, isDemo: actor.isSandbox });
       await incrementUsage(actor.organizationId, 'ai_tasks', 1).catch((e) =>
         console.error('AI task usage increment failed:', e instanceof Error ? e.message : e),
@@ -841,7 +959,6 @@ export function createWorkspaceRouter(): Router {
   router.post('/ai/meeting-prep', async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
-      if (!(await usageGate(res, actor.organizationId, 'ai_tasks'))) return;
       const schema = z.object({
         title: z.string().min(3).max(200),
         attendeeLabel: z.string().min(2).max(200),
@@ -849,9 +966,10 @@ export function createWorkspaceRouter(): Router {
       });
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) {
-        res.status(400).json({ error: 'Provide meeting title and attendee label.' });
+        res.status(400).json({ error: firstFieldMessage(parsed.error, 'Provide meeting title and attendee label.') });
         return;
       }
+      if (!(await usageGate(res, actor.organizationId, 'ai_tasks'))) return;
       const result = await generateMeetingPrepWithAi(parsed.data, { organizationId: actor.organizationId, isDemo: actor.isSandbox });
       await incrementUsage(actor.organizationId, 'ai_tasks', 1).catch((e) =>
         console.error('AI task usage increment failed:', e instanceof Error ? e.message : e),

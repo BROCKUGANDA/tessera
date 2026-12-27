@@ -19,7 +19,13 @@ import pg from 'pg';
 const { Client } = pg;
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const migrationsDir = join(root, 'scripts', 'migrations');
-const dryRun = process.argv.includes('--dry-run');
+const argvFlagsMigrate = process.argv.slice(2);
+const unknownMigrate = argvFlagsMigrate.filter((a) => a !== '--dry-run');
+if (unknownMigrate.length > 0) {
+  console.error(`migrate.mjs: unknown argument(s) ${unknownMigrate.join(', ')}; usage: node scripts/migrate.mjs [--dry-run]`);
+  process.exit(1);
+}
+const dryRun = argvFlagsMigrate.includes('--dry-run');
 const sslMode = (process.env['SQL_SSL'] || '').trim().toLowerCase();
 const ssl =
   sslMode === 'require'

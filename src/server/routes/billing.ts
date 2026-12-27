@@ -69,8 +69,20 @@ async function resolvePromo(code: string | null | undefined): Promise<{
   return { code: row.code, discountPercent: row.discountPercent };
 }
 
-function getAppOrigin(req: Request): string {
+function forwardedProto(req: Request): string {
+  const raw = req.headers['x-forwarded-proto'];
+  const first = Array.isArray(raw) ? raw[0] : raw;
+  const value = typeof first === 'string' ? first.split(',')[0].trim() : '';
+  return /^https?$/.test(value) ? value : '';
+}
+
+function hostHeaderShape(req: Request): string {
   const hostHeader = String(req.headers.host || '').trim();
+  return /^[a-zA-Z0-9.:\[\]-]+$/.test(hostHeader) ? hostHeader : '';
+}
+
+function getAppOrigin(req: Request): string {
+  const hostHeader = hostHeaderShape(req);
   const hostname = hostHeader.split(':')[0].toLowerCase();
   const isLocalDev =
     hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]' || hostname.endsWith('.localhost');
@@ -78,13 +90,13 @@ function getAppOrigin(req: Request): string {
   // journeys (checkout callback, OAuth redirect_uri, invitation links) stay on
   // the booted origin; APP_URL still wins for production hostnames.
   if (isLocalDev && hostHeader) {
-    const proto = (req.headers['x-forwarded-proto'] as string) || req.protocol || 'http';
+    const proto = forwardedProto(req) || req.protocol || 'http';
     return `${proto}://${hostHeader}`;
   }
   const configured = (process.env['APP_URL'] || '').trim().replace(/\/$/, '');
   if (configured && configured.startsWith('http')) return configured;
-  const proto = (req.headers['x-forwarded-proto'] as string) || req.protocol || 'http';
-  const host = req.headers.host || 'localhost:3000';
+  const proto = forwardedProto(req) || req.protocol || 'http';
+  const host = hostHeader || 'localhost:3000';
   return `${proto}://${host}`;
 }
 
@@ -185,8 +197,19 @@ export function createPaystackWebhookHandler() {
     }
     let parsed: { event?: string; data?: Record<string, unknown> } = {};
     try { parsed = JSON.parse(rawBody.toString('utf8')); } catch { res.status(400).json({ error: 'Malformed webhook payload.' }); return; }
-    const eventType = String(parsed.event || 'unknown');
-    const data = (parsed.data || {}) as Record<string, unknown>;
+    const paystackWebhookSchema = z
+      .object({
+        event: z.string().min(1),
+        data: z.record(z.string(), z.unknown()).optional(),
+      })
+      .strict();
+    const webhookParsed = paystackWebhookSchema.safeParse(parsed);
+    if (!webhookParsed.success) {
+      res.status(400).json({ error: firstFieldMessage(webhookParsed.error, 'Malformed webhook payload.') });
+      return;
+    }
+    const eventType = String(webhookParsed.data.event || 'unknown');
+    const data = (webhookParsed.data.data || {}) as Record<string, unknown>;
     const nestedTransaction = (data['transaction'] && typeof data['transaction'] === 'object' ? data['transaction'] : {}) as Record<string, unknown>;
     const reference = webhookString(data['reference']) || webhookString(nestedTransaction['reference']) || (typeof data['transaction'] === 'string' ? data['transaction'] : '');
     const customer = (data['customer'] && typeof data['customer'] === 'object' ? data['customer'] : {}) as Record<string, unknown>;
@@ -443,6 +466,10 @@ async function revokeSubscriptionAfterRefund(organizationId: string, reason: str
     console.error('Refund revocation failed:', err instanceof Error ? err.message : err);
   }
 }
+
+const idParamSchema = z.object({
+  id: z.string().min(1).max(256).refine((v) => !/[\x00-\x1f\x7f]/.test(v), { message: 'Identifier contains invalid characters.' }),
+});
 
 export function createBillingRouter(): Router {
   const router = Router();
@@ -815,7 +842,7 @@ export function createBillingRouter(): Router {
       });
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) {
-        res.status(400).json({ error: 'Provide a valid sandbox checkout reference.' });
+        res.status(400).json({ error: firstFieldMessage(parsed.error, 'Provide a valid sandbox checkout reference.') });
         return;
       }
 
@@ -860,7 +887,12 @@ export function createBillingRouter(): Router {
   router.post('/billing/checkout/verify', requireRole('org_admin', 'platform_admin'), async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
-      const reference = String((req.body as { reference?: string })?.reference || '').trim();
+      const verifyParsed = z.object({ reference: z.string().nullable().optional() }).optional().safeParse(req.body);
+      if (!verifyParsed.success) {
+        res.status(400).json({ error: firstFieldMessage(verifyParsed.error, 'Provide a payment reference to verify.') });
+        return;
+      }
+      const reference = String(verifyParsed.data?.reference ?? '').trim();
       if (!reference) {
         res.status(400).json({ error: 'Provide a payment reference to verify.' });
         return;
@@ -949,7 +981,7 @@ export function createBillingRouter(): Router {
       const schema = z.object({ seats: z.number().int().min(1).max(100) });
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) {
-        res.status(400).json({ error: 'Provide a valid seat count to purchase.' });
+        res.status(400).json({ error: firstFieldMessage(parsed.error, 'Provide a valid seat count to purchase.') });
         return;
       }
       const [sub] = await db.select().from(s.subscriptions).where(eq(s.subscriptions.organizationId, actor.organizationId)).limit(1);
@@ -1035,7 +1067,14 @@ export function createBillingRouter(): Router {
   router.post('/billing/subscription/cancel', requireRole('org_admin', 'platform_admin'), async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
-      const reason = String((req.body as { reason?: string })?.reason || 'Requested by workspace admin').slice(0, 400);
+      const cancelParsed = z.object({ reason: z.string().nullable().optional() }).optional().safeParse(req.body);
+      if (!cancelParsed.success) {
+        res.status(400).json({ error: firstFieldMessage(cancelParsed.error, 'Invalid cancellation reason.') });
+        return;
+      }
+      const reasonRaw = cancelParsed.data?.reason;
+      const reason =
+        typeof reasonRaw === 'string' && reasonRaw ? reasonRaw.slice(0, 400) : 'Requested by workspace admin';
       const [updated] = await db
         .update(s.subscriptions)
         .set({ cancelAtPeriodEnd: true, cancelledReason: reason, updatedAt: new Date() })
@@ -1142,10 +1181,15 @@ export function createBillingRouter(): Router {
   router.get('/billing/invoices/:id', requireRole('org_admin', 'platform_admin'), async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
+      const idParsed = idParamSchema.safeParse(req.params);
+      if (!idParsed.success) {
+        res.status(400).json({ error: firstFieldMessage(idParsed.error, 'Invalid identifier.') });
+        return;
+      }
       const [invoice] = await db
         .select()
         .from(s.invoices)
-        .where(and(eq(s.invoices.id, String(req.params.id)), eq(s.invoices.organizationId, actor.organizationId)));
+        .where(and(eq(s.invoices.id, idParsed.data.id), eq(s.invoices.organizationId, actor.organizationId)));
       if (!invoice) {
         res.status(404).json({ error: 'Invoice not found.' });
         return;

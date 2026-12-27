@@ -1,10 +1,13 @@
 import type { Router } from 'express';
 import { z } from 'zod';
+import { firstFieldMessage } from '../zodFriendly.ts';
 import { and, desc, eq } from 'drizzle-orm';
 import { db } from '../../db/index.ts';
 import * as s from '../../db/schema.ts';
 import type { AuthedRequest } from '../middleware/auth.ts';
 import { createSafeRouter } from '../middleware/safeRouter.ts';
+
+const idParam = z.string().min(1, 'Invalid identifier.').max(256, 'Invalid identifier.').refine((v) => !/[\u0000-\u001f\u007f]/.test(v), 'Invalid identifier.');
 
 export function createCollaborationRouter(): Router {
   const r = createSafeRouter();
@@ -22,7 +25,7 @@ export function createCollaborationRouter(): Router {
       interactionType: z.enum(['meeting', 'call', 'email', 'dinner', 'intro', 'note']).optional(),
     });
     const parsed = schema.safeParse(req.body);
-    if (!parsed.success) return res.status(400).json({ error: 'Invalid payload' });
+    if (!parsed.success) return res.status(400).json({ error: firstFieldMessage(parsed.error, 'Invalid payload') });
     const [rel] = await db
       .select({ id: s.relationships.id })
       .from(s.relationships)
@@ -44,8 +47,14 @@ export function createCollaborationRouter(): Router {
   });
 
   r.delete('/collab/notes/:id', async (req: AuthedRequest, res) => {
+    const paramsSchema = z.object({ id: idParam });
+    const parsedParams = paramsSchema.safeParse(req.params);
+    if (!parsedParams.success) {
+      res.status(400).json({ error: firstFieldMessage(parsedParams.error, 'Invalid note.') });
+      return;
+    }
     await db.delete(s.relationshipNotes).where(and(
-      eq(s.relationshipNotes.id, req.params.id),
+      eq(s.relationshipNotes.id, parsedParams.data.id),
       eq(s.relationshipNotes.ownerUserId, req.actor!.userId),
       eq(s.relationshipNotes.organizationId, req.actor!.organizationId),
     ));
@@ -61,7 +70,7 @@ export function createCollaborationRouter(): Router {
   r.post('/collab/notifications/read', async (req: AuthedRequest, res) => {
     const schema = z.object({ ids: z.array(z.string()).min(1) });
     const parsed = schema.safeParse(req.body);
-    if (!parsed.success) return res.status(400).json({ error: 'Invalid payload' });
+    if (!parsed.success) return res.status(400).json({ error: firstFieldMessage(parsed.error, 'Invalid payload') });
     for (const id of parsed.data.ids) {
       await db
         .update(s.notifications)

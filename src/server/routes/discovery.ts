@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { Router } from 'express';
 import { and, desc, eq } from 'drizzle-orm';
 import { z } from 'zod';
+import { firstFieldMessage } from '../zodFriendly.ts';
 import { db } from '../../db/index.ts';
 import * as s from '../../db/schema.ts';
 import type { AuthedRequest } from '../middleware/auth.ts';
@@ -17,10 +18,21 @@ export function createDiscoveryRouter(): Router {
   router.get('/discover', async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
-      const mode = String(req.query.mode || 'intent');
-      const q = String(req.query.q || '').trim().toLowerCase();
-      const industry = String(req.query.industry || '').trim().toLowerCase();
-      const region = String(req.query.region || '').trim().toLowerCase();
+      const querySchema = z.object({
+        mode: z.preprocess((v) => (v === undefined || v === '' ? undefined : v), z.enum(['intent', 'relationship', 'internal_network', 'federated', 'event_ecosystem', 'serendipity', 'offer_reciprocal']).default('intent')),
+        q: z.string().optional().default(''),
+        industry: z.string().optional().default(''),
+        region: z.string().optional().default(''),
+      });
+      const queryParsed = querySchema.safeParse(req.query);
+      if (!queryParsed.success) {
+        res.status(400).json({ error: firstFieldMessage(queryParsed.error, 'Invalid discovery query.') });
+        return;
+      }
+      const mode = queryParsed.data.mode;
+      const q = queryParsed.data.q.trim().toLowerCase();
+      const industry = queryParsed.data.industry.trim().toLowerCase();
+      const region = queryParsed.data.region.trim().toLowerCase();
 
       const [ppl, cos, rels, runs, blockRows] = await Promise.all([
         db.select().from(s.people).where(eq(s.people.organizationId, actor.organizationId)),
@@ -120,11 +132,11 @@ export function createDiscoveryRouter(): Router {
       if (!(await usageGate(res, actor.organizationId, 'discovery_runs'))) return;
       const schema = z.object({
         intentId: z.string().min(2),
-        mode: z.string().default('intent'),
+        mode: z.enum(['intent', 'relationship', 'internal_network', 'federated', 'event_ecosystem', 'serendipity', 'offer_reciprocal']).default('intent'),
       });
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) {
-        res.status(400).json({ error: 'Select an active intention to run discovery.' });
+        res.status(400).json({ error: firstFieldMessage(parsed.error, 'Select an active intention to run discovery.') });
         return;
       }
 
@@ -351,14 +363,19 @@ export function createDiscoveryRouter(): Router {
   router.post('/matches/:id/feedback', async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
-      const matchId = String(req.params.id);
+      const paramsParsed = z.object({ id: z.string().min(1).max(256).regex(/^[^\x00-\x1F\x7F]+$/) }).safeParse(req.params);
+      if (!paramsParsed.success) {
+        res.status(400).json({ error: firstFieldMessage(paramsParsed.error, 'Invalid match reference.') });
+        return;
+      }
+      const matchId = paramsParsed.data.id;
       const schema = z.object({
         verdict: z.enum(['relevant', 'not_relevant', 'false_positive', 'duplicate', 'exclude_entity']),
         note: z.string().max(600).optional().default(''),
       });
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) {
-        res.status(400).json({ error: 'Invalid feedback verdict.' });
+        res.status(400).json({ error: firstFieldMessage(parsed.error, 'Invalid feedback verdict.') });
         return;
       }
       const [match] = await db
@@ -406,7 +423,12 @@ export function createDiscoveryRouter(): Router {
   router.post('/matches/:id/explain', async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
-      const matchId = String(req.params.id);
+      const paramsParsed = z.object({ id: z.string().min(1).max(256).regex(/^[^\x00-\x1F\x7F]+$/) }).safeParse(req.params);
+      if (!paramsParsed.success) {
+        res.status(400).json({ error: firstFieldMessage(paramsParsed.error, 'Invalid match reference.') });
+        return;
+      }
+      const matchId = paramsParsed.data.id;
       const [match] = await db
         .select()
         .from(s.matchCandidates)
@@ -449,9 +471,19 @@ export function createDiscoveryRouter(): Router {
   router.get('/network', async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
-      const mode = String(req.query.mode || 'individual'); // individual | organizational | team | opportunity | intro_path | development
-      const q = String(req.query.q || '').trim().toLowerCase();
-      const depthRaw = Number(req.query.depth);
+      const querySchema = z.object({
+        mode: z.preprocess((v) => (v === undefined || v === '' ? undefined : v), z.enum(['individual', 'organizational', 'team', 'opportunity', 'intro_path', 'development']).default('individual')),
+        q: z.string().optional().default(''),
+        depth: z.preprocess((v) => (v === undefined ? undefined : Number.isFinite(Number(v)) ? Number(v) : undefined), z.number().optional()),
+      });
+      const queryParsed = querySchema.safeParse(req.query);
+      if (!queryParsed.success) {
+        res.status(400).json({ error: firstFieldMessage(queryParsed.error, 'Invalid network query.') });
+        return;
+      }
+      const mode = queryParsed.data.mode; // individual | organizational | team | opportunity | intro_path | development
+      const q = queryParsed.data.q.trim().toLowerCase();
+      const depthRaw = queryParsed.data.depth ?? NaN;
       const depth = Number.isFinite(depthRaw) ? Math.min(6, Math.max(1, Math.floor(depthRaw))) : 3;
 
       const [ppl, cos, rels] = await Promise.all([
@@ -570,7 +602,12 @@ export function createDiscoveryRouter(): Router {
   router.get('/network/paths/:personId', async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
-      const targetId = String(req.params.personId);
+      const paramsParsed = z.object({ personId: z.string().min(1).max(256).regex(/^[^\x00-\x1F\x7F]+$/) }).safeParse(req.params);
+      if (!paramsParsed.success) {
+        res.status(400).json({ error: firstFieldMessage(paramsParsed.error, 'Invalid person reference.') });
+        return;
+      }
+      const targetId = paramsParsed.data.personId;
       const [ppl, rels] = await Promise.all([
         db.select().from(s.people).where(eq(s.people.organizationId, actor.organizationId)),
         db.select().from(s.relationships).where(eq(s.relationships.organizationId, actor.organizationId)),

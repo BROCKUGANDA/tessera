@@ -10,13 +10,20 @@ import { fireAndForget, sendOpsNotificationEmail, supportOpsEmail } from '../ser
 import type { AuthedRequest } from '../middleware/auth.ts';
 import { createSafeRouter } from '../middleware/safeRouter.ts';
 import { rateLimit } from '../middleware/rateLimit.ts';
+import { firstFieldMessage } from '../zodFriendly.ts';
 
 export function createExtensionsRouter(): Router {
   const r = createSafeRouter();
 
   // 1. Global search across people, companies, intents, introductions
   r.get('/extensions/search', async (req: AuthedRequest, res) => {
-    const q = String(req.query.q || '').trim().slice(0, 120);
+    const querySchema = z.object({ q: z.string().optional().default('') });
+    const parsedQuery = querySchema.safeParse(req.query);
+    if (!parsedQuery.success) {
+      res.status(400).json({ error: firstFieldMessage(parsedQuery.error, 'Invalid search.') });
+      return;
+    }
+    const q = parsedQuery.data.q.trim().slice(0, 120);
     if (!q) return res.json({ results: [] });
     const orgId = req.actor!.organizationId;
     const term = `%${q}%`;
@@ -49,7 +56,7 @@ export function createExtensionsRouter(): Router {
   r.post('/extensions/favorites', async (req: AuthedRequest, res) => {
     const schema = z.object({ entityType: z.string(), entityId: z.string(), label: z.string().optional() });
     const parsed = schema.safeParse(req.body);
-    if (!parsed.success) return res.status(400).json({ error: 'Invalid payload' });
+    if (!parsed.success) return res.status(400).json({ error: firstFieldMessage(parsed.error, 'Invalid payload') });
     const id = `fav_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     await db.insert(s.savedViews).values({
       id, organizationId: req.actor!.organizationId, userId: req.actor!.userId, module: 'favorites', name: parsed.data.label || parsed.data.entityId,
@@ -69,7 +76,7 @@ export function createExtensionsRouter(): Router {
   r.post('/extensions/saved-views', async (req: AuthedRequest, res) => {
     const schema = z.object({ module: z.string(), name: z.string(), filters: z.record(z.string(), z.unknown()).optional() });
     const parsed = schema.safeParse(req.body);
-    if (!parsed.success) return res.status(400).json({ error: 'Invalid payload' });
+    if (!parsed.success) return res.status(400).json({ error: firstFieldMessage(parsed.error, 'Invalid payload') });
     const id = `view_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     await db.insert(s.savedViews).values({
       id, organizationId: req.actor!.organizationId, userId: req.actor!.userId, module: parsed.data.module, name: parsed.data.name,
@@ -99,7 +106,7 @@ export function createExtensionsRouter(): Router {
   r.post('/extensions/feedback', async (req: AuthedRequest, res) => {
     const schema = z.object({ category: z.string(), rating: z.number().min(1).max(5), message: z.string().min(3).max(2000) });
     const parsed = schema.safeParse(req.body);
-    if (!parsed.success) return res.status(400).json({ error: 'Invalid payload' });
+    if (!parsed.success) return res.status(400).json({ error: firstFieldMessage(parsed.error, 'Invalid payload') });
     const id = `fb_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     await db.insert(s.supportCases).values({
       id, organizationId: req.actor!.organizationId, subject: `[${parsed.data.category}] User feedback`,
@@ -135,7 +142,7 @@ export function createExtensionsRouter(): Router {
   r.post('/extensions/batch', rateLimit({ capacity: 30, refillPerSecond: 1 }), async (req: AuthedRequest, res) => {
     const schema = z.object({ action: z.enum(['archive', 'tag', 'export']), entityIds: z.array(z.string()).min(1).max(100) });
     const parsed = schema.safeParse(req.body);
-    if (!parsed.success) return res.status(400).json({ error: 'Invalid payload' });
+    if (!parsed.success) return res.status(400).json({ error: firstFieldMessage(parsed.error, 'Invalid payload') });
     res.json({ ok: true, action: parsed.data.action, count: parsed.data.entityIds.length });
   });
 
@@ -180,7 +187,7 @@ export function createExtensionsRouter(): Router {
     }
     const schema = z.object({ to: z.string().email() });
     const parsed = schema.safeParse(req.body);
-    if (!parsed.success) return res.status(400).json({ error: 'Invalid payload' });
+    if (!parsed.success) return res.status(400).json({ error: firstFieldMessage(parsed.error, 'Invalid payload') });
     const email = await import('../services/email.ts');
     const ok = await email.sendWelcomeEmail(parsed.data.to, 'Test User');
     res.json({ ok, configured: email.isEmailConfigured() });
@@ -253,7 +260,7 @@ export function createExtensionsRouter(): Router {
       soundEnabled: z.boolean().optional(),
     });
     const parsed = schema.safeParse(req.body);
-    if (!parsed.success) return res.status(400).json({ error: 'Invalid payload' });
+    if (!parsed.success) return res.status(400).json({ error: firstFieldMessage(parsed.error, 'Invalid payload') });
     const userId = req.actor!.userId;
     const [existing] = await db
       .select({ id: s.notificationPreferences.id })
@@ -281,7 +288,7 @@ export function createExtensionsRouter(): Router {
   r.post('/extensions/support-case', async (req: AuthedRequest, res) => {
     const schema = z.object({ subject: z.string().min(3), description: z.string().min(3), priority: z.enum(['low', 'medium', 'high']).optional() });
     const parsed = schema.safeParse(req.body);
-    if (!parsed.success) return res.status(400).json({ error: 'Invalid payload' });
+    if (!parsed.success) return res.status(400).json({ error: firstFieldMessage(parsed.error, 'Invalid payload') });
     const id = `sc_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     await db.insert(s.supportCases).values({ id, organizationId: req.actor!.organizationId, subject: parsed.data.subject, description: parsed.data.description, priority: parsed.data.priority || 'medium', status: 'open', isDemo: false });
     res.status(201).json({ ok: true, id });
@@ -295,7 +302,7 @@ export function createExtensionsRouter(): Router {
     }
     const schema = z.object({ key: z.string().min(1).max(80), enabled: z.boolean() });
     const parsed = schema.safeParse(req.body);
-    if (!parsed.success) return res.status(400).json({ error: 'Invalid payload' });
+    if (!parsed.success) return res.status(400).json({ error: firstFieldMessage(parsed.error, 'Invalid payload') });
     const [flag] = await db
       .update(s.featureFlags)
       .set({ enabled: parsed.data.enabled, updatedAt: new Date() })

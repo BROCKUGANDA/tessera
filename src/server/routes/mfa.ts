@@ -2,6 +2,7 @@
 import { Router, type Response } from 'express';
 import { eq } from 'drizzle-orm';
 import { z } from 'zod';
+import { firstFieldMessage } from '../zodFriendly.ts';
 import { db } from '../../db/index.ts';
 import * as s from '../../db/schema.ts';
 import type { AuthedRequest } from '../middleware/auth.ts';
@@ -83,7 +84,7 @@ export function createMfaRouter(): Router {
       }
       const parsed = z.object({ code: z.string().min(6).max(8).regex(/^\d+$/) }).safeParse(req.body);
       if (!parsed.success) {
-        res.status(400).json({ error: 'A numeric authenticator code is required.' });
+        res.status(400).json({ error: firstFieldMessage(parsed.error, 'A numeric authenticator code is required.') });
         return;
       }
       const code = parsed.data.code;
@@ -208,7 +209,7 @@ export function createMfaRouter(): Router {
       }
       const parsed = z.object({ code: z.string().min(6).max(8).regex(/^\d+$/) }).safeParse(req.body);
       if (!parsed.success) {
-        res.status(400).json({ error: 'A numeric authenticator code is required to disable MFA.' });
+        res.status(400).json({ error: firstFieldMessage(parsed.error, 'A numeric authenticator code is required to disable MFA.') });
         return;
       }
       const actor = req.actor!;

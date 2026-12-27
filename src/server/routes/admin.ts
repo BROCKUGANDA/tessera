@@ -24,6 +24,10 @@ import { fireAndForget, sendOpsNotificationEmail, sendSupportCaseEmail, supportO
 import { loadEntitlement, listUsage, seatUsage as seatUsageService, syncUsageLimits } from '../services/entitlements.ts';
 import { scheduledDeletionAt } from '../services/lifecycle.ts';
 
+const idParamSchema = z.object({
+  id: z.string().min(1).max(256).refine((v) => !/[\x00-\x1f\x7f]/.test(v), { message: 'Identifier contains invalid characters.' }),
+});
+
 export function createAdminRouter(): Router {
   const router = Router();
 
@@ -88,7 +92,7 @@ export function createAdminRouter(): Router {
       });
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) {
-        res.status(400).json({ error: 'Provide a valid team name.' });
+        res.status(400).json({ error: firstFieldMessage(parsed.error, 'Provide a valid team name.') });
         return;
       }
       const [created] = await db
@@ -127,7 +131,7 @@ export function createAdminRouter(): Router {
       });
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) {
-        res.status(400).json({ error: 'Invalid policy payload.' });
+        res.status(400).json({ error: firstFieldMessage(parsed.error, 'Invalid policy payload.') });
         return;
       }
       const [existing] = await db.select().from(s.organizations).where(eq(s.organizations.id, actor.organizationId));
@@ -172,8 +176,17 @@ export function createAdminRouter(): Router {
 
   router.get('/org/audit', requireRole('org_admin', 'platform_admin'), async (req: AuthedRequest, res) => {
     try {
-      const rawLimit = req.query['limit'] === undefined || req.query['limit'] === '' ? 100 : Number(req.query['limit']);
-      const rawOffset = req.query['offset'] === undefined || req.query['offset'] === '' ? 0 : Number(req.query['offset']);
+      const auditQuery = z.object({
+        limit: z.preprocess((v) => (v === undefined || v === '' ? undefined : Number(v)), z.union([z.number(), z.nan()]).optional()),
+        offset: z.preprocess((v) => (v === undefined || v === '' ? undefined : Number(v)), z.union([z.number(), z.nan()]).optional()),
+      });
+      const qParsed = auditQuery.safeParse(req.query);
+      if (!qParsed.success) {
+        res.status(400).json({ error: firstFieldMessage(qParsed.error, 'Invalid pagination parameters.') });
+        return;
+      }
+      const rawLimit = qParsed.data.limit ?? 100;
+      const rawOffset = qParsed.data.offset ?? 0;
       const limit = Number.isFinite(rawLimit) ? Math.min(500, Math.max(1, Math.floor(rawLimit))) : 100;
       const offset = Number.isFinite(rawOffset) ? Math.max(0, Math.floor(rawOffset)) : 0;
       const orgId = req.actor!.organizationId;
@@ -227,7 +240,7 @@ export function createAdminRouter(): Router {
       });
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) {
-        res.status(400).json({ error: 'Select a valid commercial plan.' });
+        res.status(400).json({ error: firstFieldMessage(parsed.error, 'Select a valid commercial plan.') });
         return;
       }
       const planDef = BILLING_PLANS[(parsed.data.planKey as PlanKey)];
@@ -371,7 +384,7 @@ export function createAdminRouter(): Router {
       const actor = req.actor!;
       if (actor.isSandbox) { res.status(403).json({ error: 'Organization deletion is disabled in the shared demonstration sandbox.' }); return; }
       const parsed = z.object({ confirmName: z.string().min(2).max(160), reason: z.string().max(500).optional().default('') }).safeParse(req.body);
-      if (!parsed.success) { res.status(400).json({ error: 'Provide the organization name to confirm offboarding.' }); return; }
+      if (!parsed.success) { res.status(400).json({ error: firstFieldMessage(parsed.error, 'Provide the organization name to confirm offboarding.') }); return; }
       const [org] = await db.select().from(s.organizations).where(eq(s.organizations.id, actor.organizationId));
       if (!org) { res.status(404).json({ error: 'Organization not found.' }); return; }
       if (parsed.data.confirmName.trim() !== org.name.trim()) { res.status(400).json({ error: 'Organization name does not match. Offboarding cancelled.' }); return; }
@@ -629,14 +642,19 @@ export function createAdminRouter(): Router {
   router.patch('/platform/support/:id', requireRole('platform_admin'), async (req: AuthedRequest, res) => {
     return await platformQuery(async () => {
     try {
-      const id = String(req.params.id);
+      const idParsed = idParamSchema.safeParse(req.params);
+      if (!idParsed.success) {
+        res.status(400).json({ error: firstFieldMessage(idParsed.error, 'Invalid identifier.') });
+        return;
+      }
+      const id = idParsed.data.id;
       const schema = z.object({
         status: z.enum(['open', 'in_progress', 'resolved']),
         resolutionNote: z.string().max(1000).optional(),
       });
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) {
-        res.status(400).json({ error: 'Invalid status.' });
+        res.status(400).json({ error: firstFieldMessage(parsed.error, 'Invalid status.') });
         return;
       }
       const whereClause = req.actor!.isSandbox
@@ -665,13 +683,22 @@ export function createAdminRouter(): Router {
     return await platformQuery(async () => {
     try {
       const actor = req.actor!;
-      const id = String(req.params.id);
+      const idParsed = idParamSchema.safeParse(req.params);
+      if (!idParsed.success) {
+        res.status(400).json({ error: firstFieldMessage(idParsed.error, 'Invalid identifier.') });
+        return;
+      }
+      const id = idParsed.data.id;
       const schema = z.object({
         status: z.enum(CONTACT_REQUEST_STATUSES).optional(),
         reviewNote: z.string().max(1000).optional(),
       });
       const parsed = schema.safeParse(req.body);
-      if (!parsed.success || (parsed.data.status === undefined && parsed.data.reviewNote === undefined)) {
+      if (!parsed.success) {
+        res.status(400).json({ error: firstFieldMessage(parsed.error, 'Provide a valid status or review note.') });
+        return;
+      }
+      if (parsed.data.status === undefined && parsed.data.reviewNote === undefined) {
         res.status(400).json({ error: 'Provide a valid status or review note.' });
         return;
       }
@@ -722,13 +749,22 @@ export function createAdminRouter(): Router {
     return await platformQuery(async () => {
     try {
       const actor = req.actor!;
-      const id = String(req.params.id);
+      const idParsed = idParamSchema.safeParse(req.params);
+      if (!idParsed.success) {
+        res.status(400).json({ error: firstFieldMessage(idParsed.error, 'Invalid identifier.') });
+        return;
+      }
+      const id = idParsed.data.id;
       const schema = z.object({
         status: z.enum(COMPLIANCE_REQUEST_STATUSES).optional(),
         reviewNote: z.string().max(1000).optional(),
       });
       const parsed = schema.safeParse(req.body);
-      if (!parsed.success || (parsed.data.status === undefined && parsed.data.reviewNote === undefined)) {
+      if (!parsed.success) {
+        res.status(400).json({ error: firstFieldMessage(parsed.error, 'Provide a valid status or review note.') });
+        return;
+      }
+      if (parsed.data.status === undefined && parsed.data.reviewNote === undefined) {
         res.status(400).json({ error: 'Provide a valid status or review note.' });
         return;
       }
@@ -778,8 +814,18 @@ export function createAdminRouter(): Router {
   router.patch('/platform/flags/:id', requireRole('platform_admin'), async (req: AuthedRequest, res) => {
     return await platformQuery(async () => {
     try {
-      const id = String(req.params.id);
-      const enabled = Boolean((req.body as { enabled?: boolean })?.enabled);
+      const idParsed = idParamSchema.safeParse(req.params);
+      if (!idParsed.success) {
+        res.status(400).json({ error: firstFieldMessage(idParsed.error, 'Invalid identifier.') });
+        return;
+      }
+      const id = idParsed.data.id;
+      const flagsParsed = z.object({ enabled: z.boolean().nullable().optional() }).optional().safeParse(req.body);
+      if (!flagsParsed.success) {
+        res.status(400).json({ error: firstFieldMessage(flagsParsed.error, 'Invalid feature flag payload.') });
+        return;
+      }
+      const enabled = Boolean(flagsParsed.data?.enabled ?? false);
       if (req.actor!.isSandbox) {
         const [existing] = await db.select().from(s.featureFlags).where(eq(s.featureFlags.id, id));
         if (!existing) {

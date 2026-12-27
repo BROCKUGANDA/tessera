@@ -1,4 +1,6 @@
 import type { Request, Response } from 'express';
+import { z } from 'zod';
+import { firstFieldMessage } from '../zodFriendly.ts';
 import { verifyResendWebhookRequest } from '../../domain/securityGuards.ts';
 import { recordSecurityEvent } from '../services/audit.ts';
 import { fireAndForget, sendOpsNotificationEmail, supportOpsEmail } from '../services/email.ts';
@@ -56,8 +58,22 @@ export function createResendWebhookHandler() {
       res.status(400).json({ error: 'Invalid JSON payload.' });
       return;
     }
-    const type = typeof payload.type === 'string' ? payload.type : '';
-    const emailId = typeof payload.data?.email_id === 'string' ? payload.data.email_id : '';
+    const resendPayloadSchema = z
+      .object({
+        type: z.string().min(1),
+        data: z.record(z.string(), z.unknown()).optional(),
+        created_at: z.string().optional(),
+        environment: z.string().optional(),
+        webhook_id: z.string().optional(),
+      })
+      .strict();
+    const parsedPayload = resendPayloadSchema.safeParse(payload);
+    if (!parsedPayload.success) {
+      res.status(400).json({ error: firstFieldMessage(parsedPayload.error, 'Invalid webhook payload.') });
+      return;
+    }
+    const type = typeof parsedPayload.data.type === 'string' ? parsedPayload.data.type : '';
+    const emailId = typeof parsedPayload.data.data?.email_id === 'string' ? parsedPayload.data.data.email_id : '';
     if (!type.startsWith('email.')) {
       res.status(200).json({ received: true });
       return;

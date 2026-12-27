@@ -42,7 +42,7 @@ import { buildOpenApiSpec } from './src/server/services/openapi.ts';
 import { isAiConfigured } from './src/server/services/ai.ts';
 import { getPaystackMode, isPaystackConfigured } from './src/server/services/paystack.ts';
 import { ensureWebhookEncryptionKey, webhookEncryptionConfigured } from './src/server/services/webhookSecrets.ts';
-import { founderOpsRoutingAmbiguous, validateProductionConfig } from './src/server/config.ts';
+import { founderOpsRoutingAmbiguous, validateNumericEnv, validateProductionConfig } from './src/server/config.ts';
 import { createLocalAuthRouter } from './src/server/routes/localAuth.ts';
 import { fireAndForget, isEmailConfigured, sendComplianceRequestConfirmationEmail, sendContactConfirmationEmail, sendContactInquiryEmail, sendOpsNotificationEmail, supportOpsEmail } from './src/server/services/email.ts';
 import { getSitemapXml, injectSeoIntoHtml } from './src/seo/site.ts';
@@ -75,6 +75,10 @@ async function start() {
   const configProblems = validateProductionConfig(process.env);
   if (configProblems.length > 0) {
     throw new Error(`Production environment validation failed:\n${configProblems.map((problem) => ` - ${problem}`).join('\n')}`);
+  }
+  const numericProblems = validateNumericEnv(process.env);
+  if (numericProblems.length > 0) {
+    throw new Error(`Numeric environment validation failed:\n${numericProblems.map((problem) => ` - ${problem}`).join('\n')}`);
   }
   ensureWebhookEncryptionKey();
   if (!webhookEncryptionConfigured()) {
@@ -300,7 +304,12 @@ async function start() {
   // Safe public preview of a workspace invitation token (no internal IDs or emails exposed)
   app.get('/api/public/invitations/:token', rateLimit({ capacity: 30, refillPerSecond: 1 }), async (req, res) => {
     try {
-      const hash = hashSecretToken(String(req.params.token || ''));
+      const tokenParam = z.object({ token: z.string().min(1).max(256) }).safeParse(req.params);
+      if (!tokenParam.success) {
+        res.status(400).json({ error: firstFieldMessage(tokenParam.error, 'Invalid invitation token.') });
+        return;
+      }
+      const hash = hashSecretToken(String(tokenParam.data.token || ''));
       // Public pre-auth lookups run least-privilege (no platform_admin bypass): the
       // tenant GUC stays unset and RLS fails closed to zero rows when it must.
       const [inv] = await db
@@ -373,7 +382,12 @@ async function start() {
   // Public referral click tracker
   app.get('/api/public/referral/:code', rateLimit({ capacity: 60, refillPerSecond: 2 }), async (req, res) => {
     try {
-      const code = String(req.params.code || '').trim().toUpperCase().slice(0, 40);
+      const codeParam = z.object({ code: z.string().min(1).max(64) }).safeParse(req.params);
+      if (!codeParam.success) {
+        res.status(400).json({ error: firstFieldMessage(codeParam.error, 'Invalid referral code.') });
+        return;
+      }
+      const code = String(codeParam.data.code || '').trim().toUpperCase().slice(0, 40);
       const [row] = await db
         .select({ id: s.referralLinks.id, label: s.referralLinks.label, code: s.referralLinks.code })
         .from(s.referralLinks)
@@ -405,7 +419,12 @@ async function start() {
     }
     try {
       await withSystemDb(() => seedDemoWorkspace(false));
-      const requested = String((req.body as { persona?: string })?.persona || 'org_admin') as RoleKey;
+      const sandboxBody = z.object({ persona: z.string().max(64).nullable().optional(), tenant: z.string().max(128).nullable().optional() }).safeParse(req.body);
+      if (!sandboxBody.success) {
+        res.status(400).json({ error: firstFieldMessage(sandboxBody.error, 'Invalid sandbox request.') });
+        return;
+      }
+      const requested = String(sandboxBody.data.persona || 'org_admin') as RoleKey;
       const allowed: RoleKey[] = ['member', 'relationship_manager', 'org_admin', 'platform_admin'];
       if (!allowed.includes(requested)) {
         res.status(400).json({
@@ -413,7 +432,7 @@ async function start() {
         });
         return;
       }
-      const requestedTenant = String(((req.body as { tenant?: string })?.tenant) || DEMO_ORG_ID).trim();
+      const requestedTenant = String(sandboxBody.data.tenant || DEMO_ORG_ID).trim();
       if (requestedTenant !== DEMO_ORG_ID && requestedTenant !== DEMO_ORG_SECONDARY_ID) {
         res.status(400).json({
           error: `Tenant "${requestedTenant}" is not available in the demonstration sandbox.`,
@@ -444,7 +463,12 @@ async function start() {
       res.status(403).json({ error: 'Persona switching is available only inside the demonstration sandbox.' });
       return;
     }
-    const requested = String((req.body as { persona?: string })?.persona || 'org_admin') as RoleKey;
+    const roleBody = z.object({ persona: z.string().max(64).nullable().optional() }).safeParse(req.body);
+    if (!roleBody.success) {
+      res.status(400).json({ error: firstFieldMessage(roleBody.error, 'Invalid persona request.') });
+      return;
+    }
+    const requested = String(roleBody.data.persona || 'org_admin') as RoleKey;
     const allowed: RoleKey[] = ['member', 'relationship_manager', 'org_admin', 'platform_admin'];
     if (!allowed.includes(requested)) {
       res.status(400).json({

@@ -20,6 +20,11 @@ import { creditReferralSignup } from '../services/referral.ts';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
+const linkHeaderSchema = z.object({
+  host: z.preprocess((v) => (Array.isArray(v) ? v[0] : v), z.string().max(256).optional()),
+  'x-forwarded-proto': z.preprocess((v) => (Array.isArray(v) ? v[0] : v), z.string().max(32).optional()),
+});
+
 function verificationLink(userId: string, email: string, req?: { headers?: unknown; protocol?: unknown }): string {
   const token = mintEmailVerificationToken(userId, email);
   if (!token) return '';
@@ -62,6 +67,11 @@ export function createLocalAuthRouter(): Router {
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) {
         res.status(400).json({ error: firstFieldMessage(parsed.error, 'Complete all required fields.') });
+        return;
+      }
+      const linkHeaders = linkHeaderSchema.safeParse(req.headers);
+      if (!linkHeaders.success) {
+        res.status(400).json({ error: firstFieldMessage(linkHeaders.error, 'Invalid request headers.') });
         return;
       }
       const email = parsed.data.email.trim().toLowerCase();
@@ -227,7 +237,7 @@ export function createLocalAuthRouter(): Router {
       const schema = z.object({ token: z.string().min(10).max(4000) });
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) {
-        res.status(400).json({ error: 'A verification token is required.' });
+        res.status(400).json({ error: firstFieldMessage(parsed.error, 'A verification token is required.') });
         return;
       }
       const claims = verifyEmailVerificationToken(parsed.data.token);
@@ -278,10 +288,15 @@ export function createLocalAuthRouter(): Router {
   // POST /api/public/auth/forgot-password — generic response, no account enumeration.
   router.post('/forgot-password', rateLimit({ capacity: 8, refillPerSecond: 0.2 }), async (req, res) => {
     try {
-      const schema = z.object({ email: z.string().max(160).regex(EMAIL_RE) });
+      const schema = z.object({ email: z.string().max(160).regex(EMAIL_RE, 'Enter a valid email address.') });
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) {
-        res.status(400).json({ error: 'Enter a valid email address.' });
+        res.status(400).json({ error: firstFieldMessage(parsed.error, 'Enter a valid email address.') });
+        return;
+      }
+      const linkHeaders = linkHeaderSchema.safeParse(req.headers);
+      if (!linkHeaders.success) {
+        res.status(400).json({ error: firstFieldMessage(linkHeaders.error, 'Invalid request headers.') });
         return;
       }
       const email = parsed.data.email.trim().toLowerCase();

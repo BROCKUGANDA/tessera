@@ -69,6 +69,10 @@ const createOpportunitySchema = z.object({
   linkedIntroductionId: z.string().nullable().optional(),
 });
 
+const idParamSchema = z.object({
+  id: z.string().min(1).max(256).refine((v) => !/[\x00-\x1f\x7f]/.test(v), { message: 'Identifier contains invalid characters.' }),
+});
+
 export function createCoreRouter(): Router {
   const router = Router();
 
@@ -220,17 +224,23 @@ export function createCoreRouter(): Router {
   router.post('/me/onboarding', async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
-      const body = req.body as {
-        fullName?: string;
-        title?: string;
-        currentOrganization?: string;
-        industries?: string[];
-        regions?: string[];
-        autonomyLevel?: number;
-        firstIntentTitle?: string;
-        firstIntentCategory?: string;
-        firstIntentOutcome?: string;
-      };
+      const onboardingSchema = z.object({
+        fullName: z.string().optional(),
+        title: z.string().optional(),
+        currentOrganization: z.string().optional(),
+        industries: z.array(z.string()).optional(),
+        regions: z.array(z.string()).optional(),
+        autonomyLevel: z.number().optional(),
+        firstIntentTitle: z.string().optional(),
+        firstIntentCategory: z.string().optional(),
+        firstIntentOutcome: z.string().optional(),
+      });
+      const parsed = onboardingSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: firstFieldMessage(parsed.error, 'Invalid onboarding payload.') });
+        return;
+      }
+      const body = parsed.data;
 
       if (body.fullName || body.title || body.currentOrganization || body.industries || body.regions) {
         await db
@@ -417,8 +427,17 @@ export function createCoreRouter(): Router {
   router.get('/intents', async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
-      const rawLimit = req.query['limit'] === undefined || req.query['limit'] === '' ? 500 : Number(req.query['limit']);
-      const rawOffset = req.query['offset'] === undefined || req.query['offset'] === '' ? 0 : Number(req.query['offset']);
+      const intentsQuery = z.object({
+        limit: z.preprocess((v) => (v === undefined || v === '' ? undefined : Number(v)), z.union([z.number(), z.nan()]).optional()),
+        offset: z.preprocess((v) => (v === undefined || v === '' ? undefined : Number(v)), z.union([z.number(), z.nan()]).optional()),
+      });
+      const qParsed = intentsQuery.safeParse(req.query);
+      if (!qParsed.success) {
+        res.status(400).json({ error: firstFieldMessage(qParsed.error, 'Invalid pagination parameters.') });
+        return;
+      }
+      const rawLimit = qParsed.data.limit ?? 500;
+      const rawOffset = qParsed.data.offset ?? 0;
       const limit = Number.isFinite(rawLimit) ? Math.min(1000, Math.max(1, Math.floor(rawLimit))) : 500;
       const offset = Number.isFinite(rawOffset) ? Math.max(0, Math.floor(rawOffset)) : 0;
       const rows = await db
@@ -459,7 +478,12 @@ export function createCoreRouter(): Router {
     try {
       const actor = req.actor!;
       if (!(await usageGate(res, actor.organizationId, 'ai_tasks'))) return;
-      const prompt = String((req.body as { prompt?: string })?.prompt ?? '').trim();
+      const extractParsed = z.object({ prompt: z.string().nullable().optional() }).optional().safeParse(req.body);
+      if (!extractParsed.success) {
+        res.status(400).json({ error: firstFieldMessage(extractParsed.error, 'Invalid intent prompt.') });
+        return;
+      }
+      const prompt = String(extractParsed.data?.prompt ?? '').trim();
       if (prompt.length < 10) {
         res.status(400).json({ error: 'Please enter at least 10 characters describing the relationship you seek.' });
         return;
@@ -594,7 +618,14 @@ export function createCoreRouter(): Router {
   router.patch('/intents/:id', async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
-      const id = String(req.params.id);
+      const idParsed = z
+        .object({ id: z.string().min(1).max(256).refine((v) => !/[\x00-\x1f\x7f]/.test(v), { message: 'Identifier contains invalid characters.' }) })
+        .safeParse(req.params);
+      if (!idParsed.success) {
+        res.status(400).json({ error: firstFieldMessage(idParsed.error, 'Invalid identifier.') });
+        return;
+      }
+      const id = idParsed.data.id;
       const schema = z.object({
         status: z.enum(['draft', 'active', 'paused', 'expired', 'archived']).optional(),
         priority: z.enum(['high', 'medium', 'low']).optional(),
@@ -604,7 +635,7 @@ export function createCoreRouter(): Router {
       });
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) {
-        res.status(400).json({ error: 'Invalid update payload.' });
+        res.status(400).json({ error: firstFieldMessage(parsed.error, 'Invalid update payload.') });
         return;
       }
       const [beforeIntent] = await db
@@ -646,7 +677,12 @@ export function createCoreRouter(): Router {
   router.delete('/intents/:id', async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
-      const id = String(req.params.id);
+      const idParsed = idParamSchema.safeParse(req.params);
+      if (!idParsed.success) {
+        res.status(400).json({ error: firstFieldMessage(idParsed.error, 'Invalid identifier.') });
+        return;
+      }
+      const id = idParsed.data.id;
       const [deleted] = await db
         .delete(s.intents)
         .where(and(eq(s.intents.id, id), eq(s.intents.organizationId, actor.organizationId)))
@@ -714,9 +750,14 @@ export function createCoreRouter(): Router {
   router.delete('/offers/:id', async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
+      const idParsed = idParamSchema.safeParse(req.params);
+      if (!idParsed.success) {
+        res.status(400).json({ error: firstFieldMessage(idParsed.error, 'Invalid identifier.') });
+        return;
+      }
       await db
         .delete(s.offers)
-        .where(and(eq(s.offers.id, String(req.params.id)), eq(s.offers.organizationId, actor.organizationId)));
+        .where(and(eq(s.offers.id, idParsed.data.id), eq(s.offers.organizationId, actor.organizationId)));
       res.json({ ok: true });
     } catch {
       res.status(500).json({ error: 'Unable to delete offer.' });
@@ -769,6 +810,11 @@ export function createCoreRouter(): Router {
   router.patch('/opportunities/:id', async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
+      const idParsed = idParamSchema.safeParse(req.params);
+      if (!idParsed.success) {
+        res.status(400).json({ error: firstFieldMessage(idParsed.error, 'Invalid identifier.') });
+        return;
+      }
       const schema = z.object({
         title: z.string().min(3).max(160).optional(),
         category: z.enum(['investor', 'partnership', 'recruiting', 'research', 'advisory']).optional(),
@@ -783,7 +829,7 @@ export function createCoreRouter(): Router {
       });
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) {
-        res.status(400).json({ error: 'Invalid update.' });
+        res.status(400).json({ error: firstFieldMessage(parsed.error, 'Invalid update.') });
         return;
       }
       const { followUpDate, ...rest } = parsed.data;
@@ -795,7 +841,7 @@ export function createCoreRouter(): Router {
       const [updated] = await db
         .update(s.opportunities)
         .set(updatePayload)
-        .where(and(eq(s.opportunities.id, String(req.params.id)), eq(s.opportunities.organizationId, actor.organizationId)))
+        .where(and(eq(s.opportunities.id, idParsed.data.id), eq(s.opportunities.organizationId, actor.organizationId)))
         .returning();
       if (!updated) {
         res.status(404).json({ error: 'Opportunity not found.' });
@@ -810,9 +856,14 @@ export function createCoreRouter(): Router {
   router.delete('/opportunities/:id', async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
+      const idParsed = idParamSchema.safeParse(req.params);
+      if (!idParsed.success) {
+        res.status(400).json({ error: firstFieldMessage(idParsed.error, 'Invalid identifier.') });
+        return;
+      }
       const [deleted] = await db
         .delete(s.opportunities)
-        .where(and(eq(s.opportunities.id, String(req.params.id)), eq(s.opportunities.organizationId, actor.organizationId)))
+        .where(and(eq(s.opportunities.id, idParsed.data.id), eq(s.opportunities.organizationId, actor.organizationId)))
         .returning({ id: s.opportunities.id });
       if (!deleted) {
         res.status(404).json({ error: 'Opportunity not found.' });
@@ -858,6 +909,11 @@ export function createCoreRouter(): Router {
   router.patch('/relationships/:id', async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
+      const idParsed = idParamSchema.safeParse(req.params);
+      if (!idParsed.success) {
+        res.status(400).json({ error: firstFieldMessage(idParsed.error, 'Invalid identifier.') });
+        return;
+      }
       const schema = z.object({
         status: z.enum(['active', 'paused', 'archived']).optional(),
         privateNote: z.string().max(1500).optional(),
@@ -865,13 +921,13 @@ export function createCoreRouter(): Router {
       });
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) {
-        res.status(400).json({ error: 'Invalid relationship update.' });
+        res.status(400).json({ error: firstFieldMessage(parsed.error, 'Invalid relationship update.') });
         return;
       }
       const [updated] = await db
         .update(s.relationships)
         .set({ ...parsed.data, lastConfirmedAt: new Date() })
-        .where(and(eq(s.relationships.id, String(req.params.id)), eq(s.relationships.organizationId, actor.organizationId)))
+        .where(and(eq(s.relationships.id, idParsed.data.id), eq(s.relationships.organizationId, actor.organizationId)))
         .returning();
       if (!updated) {
         res.status(404).json({ error: 'Relationship not found.' });
@@ -899,10 +955,15 @@ export function createCoreRouter(): Router {
 
   router.post('/notifications/:id/read', async (req: AuthedRequest, res) => {
     try {
+      const idParsed = idParamSchema.safeParse(req.params);
+      if (!idParsed.success) {
+        res.status(400).json({ error: firstFieldMessage(idParsed.error, 'Invalid identifier.') });
+        return;
+      }
       await db
         .update(s.notifications)
         .set({ read: true })
-        .where(and(eq(s.notifications.id, String(req.params.id)), eq(s.notifications.userId, req.actor!.userId)));
+        .where(and(eq(s.notifications.id, idParsed.data.id), eq(s.notifications.userId, req.actor!.userId)));
       res.json({ ok: true });
     } catch {
       res.status(500).json({ error: 'Unable to update notification.' });
@@ -922,7 +983,7 @@ export function createCoreRouter(): Router {
       });
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) {
-        res.status(400).json({ error: 'Invalid preferences.' });
+        res.status(400).json({ error: firstFieldMessage(parsed.error, 'Invalid preferences.') });
         return;
       }
       const [updated] = await db

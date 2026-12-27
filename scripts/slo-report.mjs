@@ -1,7 +1,8 @@
 import 'dotenv/config';
 import pg from 'pg';
 
-const days = Math.max(1, Math.min(90, Number(process.env['SLO_REPORT_DAYS'] || 30)));
+const rawDaysSlo = Number(process.env['SLO_REPORT_DAYS'] || 30);
+const days = Number.isFinite(rawDaysSlo) ? Math.max(1, Math.min(90, Math.floor(rawDaysSlo))) : 30;
 const client = new pg.Client({
   host: process.env['SQL_HOST'],
   port: Number(process.env['SQL_PORT'] || process.env['PGPORT'] || 5432),

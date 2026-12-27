@@ -3,9 +3,27 @@
 // Usage: node scripts/smoke-views.mjs --base=http://127.0.0.1:3218 --prod
 // Boot the server with ALLOW_SANDBOX=true to exercise the sandbox persona flows;
 // without it (default off) the suite asserts the disabled DEMO_DISABLED responses.
-const baseArg = process.argv.find((a) => a.startsWith('--base='));
-const base = (baseArg ? baseArg.slice('--base='.length) : process.env.SMOKE_BASE_URL || 'http://127.0.0.1:3000').replace(/\/$/, '');
-const prod = process.argv.includes('--prod');
+const argvFlags = process.argv.slice(2);
+const positional = argvFlags.filter((a) => !a.startsWith('--'));
+if (positional.length > 0) {
+  console.error(`smoke-views.mjs: unexpected argument(s) ${positional.join(', ')}; usage: node scripts/smoke-views.mjs [--base=<url>] [--prod]`);
+  process.exit(1);
+}
+const unknownFlags = argvFlags.filter((a) => a.startsWith('--') && a !== '--prod' && !a.startsWith('--base='));
+if (unknownFlags.length > 0) {
+  console.error(`smoke-views.mjs: unknown flag(s) ${unknownFlags.join(', ')}; usage: node scripts/smoke-views.mjs [--base=<url>] [--prod]`);
+  process.exit(1);
+}
+const baseArg = argvFlags.find((a) => a.startsWith('--base='));
+let base = (baseArg ? baseArg.slice('--base='.length) : process.env.SMOKE_BASE_URL || 'http://127.0.0.1:3000').replace(/\/$/, '');
+try {
+  const parsedBase = new URL(base);
+  if (!parsedBase.protocol.startsWith('http')) throw new Error('protocol');
+} catch {
+  console.error(`smoke-views.mjs: --base must be a valid http(s) URL (got "${base.slice(0, 80)}").`);
+  process.exit(1);
+}
+const prod = argvFlags.includes('--prod');
 
 const publicViews = [
   '/', '/product', '/how-it-works', '/for-investors', '/for-founders', '/for-enterprise',

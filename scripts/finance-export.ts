@@ -6,6 +6,15 @@ function argValue(prefix: string): string | undefined {
   return match ? match.slice(prefix.length + 1) : undefined;
 }
 
+const argvFlagsFinance = process.argv.slice(2);
+const unknownFinance = argvFlagsFinance.filter(
+  (a) => !a.startsWith('--from=') && !a.startsWith('--to=') && a !== '--summary',
+);
+if (unknownFinance.length > 0) {
+  console.error(`finance-export.ts: unknown argument(s) ${unknownFinance.join(', ')}; usage: npm run finance:export -- [--from=YYYY-MM-DD] [--to=YYYY-MM-DD] [--summary]`);
+  process.exit(1);
+}
+
 function parseWindow(): { from: Date; to: Date } {
   const to = argValue('--to') || process.env['EXPORT_TO'];
   const from = argValue('--from') || process.env['EXPORT_FROM'];

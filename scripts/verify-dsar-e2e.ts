@@ -23,6 +23,12 @@ function argValue(prefix: string): string | undefined {
   return match ? match.slice(prefix.length + 1) : undefined;
 }
 
+const argvFlagsDsar = process.argv.slice(2);
+const unknownDsar = argvFlagsDsar.filter((a) => !a.startsWith('--base='));
+if (unknownDsar.length > 0) {
+  console.error(`verify-dsar-e2e.ts: unknown argument(s) ${unknownDsar.join(', ')}; usage: npm run verify:dsar-e2e -- --base=http://127.0.0.1:3300`);
+  process.exit(1);
+}
 const base = (argValue('--base') || process.env['DSAR_BASE_URL'] || 'http://127.0.0.1:3000').replace(/\/$/, '');
 const sqlHost = (process.env['SQL_HOST'] || '').trim().toLowerCase();
 const localHosts: readonly string[] = ['localhost', '127.0.0.1', '::1'];

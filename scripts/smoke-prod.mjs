@@ -1,4 +1,12 @@
-const base = (process.env['PROD_BASE_URL'] || 'https://tessera.aiazimara.com').replace(/\/$/, '');
+const baseRaw = (process.env['PROD_BASE_URL'] || 'https://tessera.aiazimara.com').replace(/\/$/, '');
+let base = baseRaw;
+try {
+  const u = new URL(base);
+  if (!u.protocol.startsWith('http')) throw new Error('protocol');
+} catch {
+  console.error(`smoke-prod.mjs: PROD_BASE_URL must be a valid http(s) URL (got "${baseRaw.slice(0, 80)}").`);
+  process.exit(1);
+}
 const results = [];
 
 async function check(name, fn) {

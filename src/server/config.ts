@@ -67,12 +67,30 @@ export function founderOpsRoutingAmbiguous(env: Environment): boolean {
   return founder.length > 0 && ops.length > 0 && founder !== ops;
 }
 
+function portProblems(env: Environment, keys: string[]): string[] {
+  const problems: string[] = [];
+  for (const key of keys) {
+    const raw = (env[key] || '').trim();
+    if (!raw) continue;
+    if (!/^\d+$/.test(raw) || Number(raw) < 1 || Number(raw) > 65535) {
+      problems.push(`${key} must be an integer port between 1 and 65535 (got "${raw.slice(0, 20)}").`);
+    }
+  }
+  return problems;
+}
+
+/** Numeric settings read at boot (ports and millisecond windows) must be integers in range when set. */
+export function validateNumericEnv(env: Environment): string[] {
+  return portProblems(env, ['PORT', 'SQL_PORT', 'PGPORT']);
+}
+
 export function validateProductionConfig(env: Environment): string[] {
   if (env['NODE_ENV'] !== 'production') return [];
 
   const problems: string[] = [];
   const missing = REQUIRED_PRODUCTION_SETTINGS.filter((key) => !(env[key] || '').trim());
   if (missing.length > 0) problems.push(`Missing required production configuration: ${missing.join(', ')}`);
+  problems.push(...portProblems(env, ['PORT', 'SQL_PORT', 'PGPORT']));
   if (founderOpsRoutingAmbiguous(env)) {
     problems.push('FOUNDER_EMAIL and SUPPORT_OPS_EMAIL are both set to different addresses: founder/ops routing is ambiguous (SUPPORT_OPS_EMAIL is ignored while FOUNDER_EMAIL is set).');
   }

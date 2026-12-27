@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import { Router } from 'express';
 import { and, desc, eq, inArray, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
+import { firstFieldMessage } from '../zodFriendly.ts';
 import { db } from '../../db/index.ts';
 import * as s from '../../db/schema.ts';
 import type { AuthedRequest } from '../middleware/auth.ts';
@@ -18,6 +19,8 @@ import { MCP_TOOL_CATALOG, executeMcpTool } from '../services/mcpLayer.ts';
 
 export function createAgentsRouter(): Router {
   const router = Router();
+
+  const idField = z.string().min(1).max(256).regex(/^[^\x00-\x1F\x7F]+$/);
 
   // AGENTS
   router.get('/agents', async (req: AuthedRequest, res) => {
@@ -60,16 +63,21 @@ export function createAgentsRouter(): Router {
   router.patch('/agents/:id', async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
-      const id = String(req.params.id);
+      const paramsParsed = z.object({ id: idField }).safeParse(req.params);
+      if (!paramsParsed.success) {
+        res.status(400).json({ error: firstFieldMessage(paramsParsed.error, 'Invalid agent reference.') });
+        return;
+      }
+      const id = paramsParsed.data.id;
       const schema = z.object({
-        autonomyLevel: z.number().int().min(0).max(3).optional(),
+        autonomyLevel: z.number().int().min(0, 'Autonomy level must be strictly 0 through 3.').max(3, 'Autonomy level must be strictly 0 through 3.').optional(),
         status: z.enum(['active', 'paused', 'disabled']).optional(),
         schedulingPolicy: z.string().max(120).optional(),
         monthlyTaskBudget: z.number().int().min(10).max(50000).optional(),
       });
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) {
-        res.status(400).json({ error: 'Autonomy level must be strictly 0 through 3.' });
+        res.status(400).json({ error: firstFieldMessage(parsed.error, 'Autonomy level must be strictly 0 through 3.') });
         return;
       }
       const [existingAgent] = await db
@@ -128,8 +136,18 @@ export function createAgentsRouter(): Router {
   router.patch('/agents/authorizations/:authId', async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
-      const authId = String(req.params.authId);
-      const allowed = Boolean((req.body as { allowed?: boolean })?.allowed);
+      const paramsParsed = z.object({ authId: idField }).safeParse(req.params);
+      if (!paramsParsed.success) {
+        res.status(400).json({ error: firstFieldMessage(paramsParsed.error, 'Invalid authorization reference.') });
+        return;
+      }
+      const authId = paramsParsed.data.authId;
+      const bodyParsed = z.object({ allowed: z.boolean().optional() }).safeParse(req.body);
+      if (!bodyParsed.success) {
+        res.status(400).json({ error: firstFieldMessage(bodyParsed.error, 'Invalid permission change.') });
+        return;
+      }
+      const allowed = Boolean(bodyParsed.data.allowed);
       const [row] = await db.select().from(s.agentAuthorizations).where(eq(s.agentAuthorizations.id, authId));
       if (!row) {
         res.status(404).json({ error: 'Authorization scope not found.' });
@@ -174,7 +192,12 @@ export function createAgentsRouter(): Router {
   router.get('/agents/memories/:id', async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
-      const id = String(req.params.id);
+      const paramsParsed = z.object({ id: idField }).safeParse(req.params);
+      if (!paramsParsed.success) {
+        res.status(400).json({ error: firstFieldMessage(paramsParsed.error, 'Invalid memory reference.') });
+        return;
+      }
+      const id = paramsParsed.data.id;
       const [row] = await db
         .select()
         .from(s.agentMemories)
@@ -198,7 +221,12 @@ export function createAgentsRouter(): Router {
   router.delete('/agents/memories/:id', async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
-      const id = String(req.params.id);
+      const paramsParsed = z.object({ id: idField }).safeParse(req.params);
+      if (!paramsParsed.success) {
+        res.status(400).json({ error: firstFieldMessage(paramsParsed.error, 'Invalid memory reference.') });
+        return;
+      }
+      const id = paramsParsed.data.id;
       const [deleted] = await db
         .delete(s.agentMemories)
         .where(
@@ -267,7 +295,7 @@ export function createAgentsRouter(): Router {
       });
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) {
-        res.status(400).json({ error: 'Provide valid remote agent details and HTTPS URLs.' });
+        res.status(400).json({ error: firstFieldMessage(parsed.error, 'Provide valid remote agent details and HTTPS URLs.') });
         return;
       }
       const check = validateExternalUrl(parsed.data.endpointUrl);
@@ -331,7 +359,7 @@ export function createAgentsRouter(): Router {
       });
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) {
-        res.status(400).json({ error: 'Provide the remote agent ID, sector, and region.' });
+        res.status(400).json({ error: firstFieldMessage(parsed.error, 'Provide the remote agent ID, sector, and region.') });
         return;
       }
 
@@ -380,7 +408,12 @@ export function createAgentsRouter(): Router {
   router.post('/agents/tasks/:id/cancel', async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
-      const id = String(req.params.id);
+      const paramsParsed = z.object({ id: idField }).safeParse(req.params);
+      if (!paramsParsed.success) {
+        res.status(400).json({ error: firstFieldMessage(paramsParsed.error, 'Invalid agent task reference.') });
+        return;
+      }
+      const id = paramsParsed.data.id;
       const [updated] = await db
         .update(s.agentTasks)
         .set({ status: 'cancelled' })
@@ -442,10 +475,11 @@ export function createAgentsRouter(): Router {
         agentId: z.string().min(2),
         toolKey: z.string().min(2),
         query: z.string().max(200).optional().default(''),
+        humanApproved: z.boolean().optional(),
       });
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) {
-        res.status(400).json({ error: 'Invalid MCP tool call.' });
+        res.status(400).json({ error: firstFieldMessage(parsed.error, 'Invalid MCP tool call.') });
         return;
       }
       const result = await executeMcpTool({
@@ -456,7 +490,7 @@ export function createAgentsRouter(): Router {
         agentId: parsed.data.agentId,
         toolKey: parsed.data.toolKey,
         query: parsed.data.query,
-        humanApproved: Boolean((req.body as { humanApproved?: boolean })?.humanApproved),
+        humanApproved: Boolean(parsed.data.humanApproved),
         correlationId: req.correlationId,
         isDemo: actor.isSandbox,
       });
@@ -511,8 +545,17 @@ export function createAgentsRouter(): Router {
   router.post('/integrations/:providerKey/configure', async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
-      const providerKey = String(req.params.providerKey);
-      const body = req.body as { metadataOnly?: boolean; accountLabel?: string };
+      const paramsParsed = z.object({ providerKey: idField }).safeParse(req.params);
+      if (!paramsParsed.success) {
+        res.status(400).json({ error: firstFieldMessage(paramsParsed.error, 'Invalid integration provider.') });
+        return;
+      }
+      const providerKey = paramsParsed.data.providerKey;
+      const bodyParsed = z.object({ metadataOnly: z.boolean().optional(), accountLabel: z.string().optional() }).safeParse(req.body);
+      if (!bodyParsed.success) {
+        res.status(400).json({ error: firstFieldMessage(bodyParsed.error, 'Invalid integration configuration.') });
+        return;
+      }
       const [ig] = await db
         .select()
         .from(s.connectedIntegrations)
@@ -530,8 +573,8 @@ export function createAgentsRouter(): Router {
       const [updated] = await db
         .update(s.connectedIntegrations)
         .set({
-          metadataOnly: body.metadataOnly ?? true,
-          connectedAccount: body.accountLabel?.trim() || ig.connectedAccount || 'Pending OAuth / API credentials',
+          metadataOnly: bodyParsed.data.metadataOnly ?? true,
+          connectedAccount: bodyParsed.data.accountLabel?.trim() || ig.connectedAccount || 'Pending OAuth / API credentials',
           updatedAt: new Date(),
         })
         .where(eq(s.connectedIntegrations.id, ig.id))
@@ -564,7 +607,12 @@ export function createAgentsRouter(): Router {
   router.post('/integrations/:providerKey/sync', async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
-      const providerKey = String(req.params.providerKey);
+      const paramsParsed = z.object({ providerKey: idField }).safeParse(req.params);
+      if (!paramsParsed.success) {
+        res.status(400).json({ error: firstFieldMessage(paramsParsed.error, 'Invalid integration provider.') });
+        return;
+      }
+      const providerKey = paramsParsed.data.providerKey;
       const [ig] = await db
         .select()
         .from(s.connectedIntegrations)
@@ -608,7 +656,12 @@ export function createAgentsRouter(): Router {
   router.delete('/integrations/:providerKey', async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
-      const providerKey = String(req.params.providerKey);
+      const paramsParsed = z.object({ providerKey: idField }).safeParse(req.params);
+      if (!paramsParsed.success) {
+        res.status(400).json({ error: firstFieldMessage(paramsParsed.error, 'Invalid integration provider.') });
+        return;
+      }
+      const providerKey = paramsParsed.data.providerKey;
       const [updated] = await db
         .update(s.connectedIntegrations)
         .set({ status: 'disconnected', connectedAccount: null, updatedAt: new Date() })
@@ -680,7 +733,17 @@ export function createAgentsRouter(): Router {
   router.post('/privacy/consents/:id/revoke', async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
-      const id = String(req.params.id);
+      const paramsParsed = z.object({ id: idField }).safeParse(req.params);
+      if (!paramsParsed.success) {
+        res.status(400).json({ error: firstFieldMessage(paramsParsed.error, 'Invalid consent reference.') });
+        return;
+      }
+      const id = paramsParsed.data.id;
+      const bodyParsed = z.object({ reason: z.string().optional() }).safeParse(req.body);
+      if (!bodyParsed.success) {
+        res.status(400).json({ error: firstFieldMessage(bodyParsed.error, 'Invalid revocation request.') });
+        return;
+      }
       const [row] = await db
         .select()
         .from(s.consentRecords)
@@ -697,7 +760,7 @@ export function createAgentsRouter(): Router {
         id: `crev_${crypto.randomBytes(6).toString('hex')}`,
         consentRecordId: id,
         revokedByUserId: actor.userId,
-        reason: String((req.body as { reason?: string })?.reason || 'Revoked via Privacy Center'),
+        reason: bodyParsed.data.reason || 'Revoked via Privacy Center',
       });
       await appendAuditEvent({
         organizationId: actor.organizationId,
@@ -726,7 +789,7 @@ export function createAgentsRouter(): Router {
       });
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) {
-        res.status(400).json({ error: 'Provide a valid block target.' });
+        res.status(400).json({ error: firstFieldMessage(parsed.error, 'Provide a valid block target.') });
         return;
       }
       const [created] = await db
@@ -759,9 +822,14 @@ export function createAgentsRouter(): Router {
   router.delete('/privacy/blocks/:id', async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
+      const paramsParsed = z.object({ id: idField }).safeParse(req.params);
+      if (!paramsParsed.success) {
+        res.status(400).json({ error: firstFieldMessage(paramsParsed.error, 'Invalid block reference.') });
+        return;
+      }
       await db
         .delete(s.blocks)
-        .where(and(eq(s.blocks.id, String(req.params.id)), eq(s.blocks.userId, actor.userId)));
+        .where(and(eq(s.blocks.id, paramsParsed.data.id), eq(s.blocks.userId, actor.userId)));
       res.json({ ok: true });
     } catch {
       res.status(500).json({ error: 'Unable to remove block.' });
@@ -771,8 +839,13 @@ export function createAgentsRouter(): Router {
   router.post('/privacy/account/deletion-request', async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
+      const bodyParsed = z.object({ reason: z.string().optional() }).safeParse(req.body);
+      if (!bodyParsed.success) {
+        res.status(400).json({ error: firstFieldMessage(bodyParsed.error, 'Invalid deletion request.') });
+        return;
+      }
       if (actor.isSandbox) { res.status(403).json({ error: 'Account deletion is disabled in the shared demonstration sandbox.' }); return; }
-      const reason = String((req.body as { reason?: string })?.reason || '').slice(0, 400);
+      const reason = (bodyParsed.data.reason ?? '').slice(0, 400);
       const now = new Date();
       const scheduledFor = scheduledDeletionAt(now);
       const [updated] = await db.update(s.users).set({ status: 'pending_deletion', updatedAt: now }).where(and(eq(s.users.id, actor.userId), eq(s.users.status, 'active'))).returning({ id: s.users.id, email: s.users.email, displayName: s.users.displayName });
@@ -795,7 +868,7 @@ export function createAgentsRouter(): Router {
               ['Email', updated.email],
               ['Scheduled for', scheduledFor.toISOString()],
             ],
-            String((req.body as { reason?: string })?.reason || '') || undefined,
+            bodyParsed.data.reason || undefined,
           ),
         );
       }

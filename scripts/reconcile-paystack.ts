@@ -9,6 +9,13 @@ function argValue(prefix: string): string | undefined {
   return match ? match.slice(prefix.length + 1) : undefined;
 }
 
+const argvFlagsReconcile = process.argv.slice(2);
+const unknownReconcile = argvFlagsReconcile.filter((a) => !a.startsWith('--from=') && !a.startsWith('--to='));
+if (unknownReconcile.length > 0) {
+  console.error(`reconcile-paystack.ts: unknown argument(s) ${unknownReconcile.join(', ')}; usage: npm run finance:reconcile -- [--from=YYYY-MM-DD] [--to=YYYY-MM-DD]`);
+  process.exit(1);
+}
+
 function parseWindow(): { from: Date; to: Date } {
   const to = argValue('--to') || process.env['RECONCILE_TO'];
   const from = argValue('--from') || process.env['RECONCILE_FROM'];

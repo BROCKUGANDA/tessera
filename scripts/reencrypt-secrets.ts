@@ -25,7 +25,13 @@ import {
   webhookSecretNeedsReencrypt,
 } from '../src/server/services/webhookSecrets.ts';
 
-const apply = process.argv.includes('--apply');
+const argvFlagsReencrypt = process.argv.slice(2);
+const unknownReencrypt = argvFlagsReencrypt.filter((a) => a !== '--apply');
+if (unknownReencrypt.length > 0) {
+  console.error(`reencrypt-secrets.ts: unknown argument(s) ${unknownReencrypt.join(', ')}; usage: npm run secrets:reencrypt [--apply]`);
+  process.exit(1);
+}
+const apply = argvFlagsReencrypt.includes('--apply');
 
 const sslMode = (process.env['SQL_SSL'] || '').trim().toLowerCase();
 const ssl =

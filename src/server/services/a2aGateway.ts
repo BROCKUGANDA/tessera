@@ -1,4 +1,5 @@
 import { friendlyReason } from '../routes/introductions.ts';
+import { firstFieldMessage } from '../zodFriendly.ts';
 import crypto from 'node:crypto';
 import { Router } from 'express';
 import { eq, sql } from 'drizzle-orm';
@@ -24,13 +25,15 @@ import {
 const A2A_INTERNAL_SECRET =
   process.env['A2A_TEST_AGENT_SECRET'] || crypto.randomBytes(32).toString('hex');
 
-const a2aTaskSchema = z.object({
-  taskId: z.string().min(4).max(80),
-  purpose: z.string().min(3).max(200),
-  sector: z.string().min(2).max(120),
-  region: z.string().min(2).max(120),
-  requestedScope: z.array(z.string()).max(6),
-});
+const a2aTaskSchema = z
+  .object({
+    taskId: z.string().min(4).max(80),
+    purpose: z.string().min(3).max(200),
+    sector: z.string().min(2).max(120),
+    region: z.string().min(2).max(120),
+    requestedScope: z.array(z.string()).max(6),
+  })
+  .strict();
 
 /**
  * Independently operated local A2A test remote agent ("Helios Research Discovery Agent").
@@ -78,7 +81,7 @@ export function createRemoteTestAgentRouter(): Router {
     }
     const parsed = a2aTaskSchema.safeParse(inbound);
     if (!parsed.success) {
-      res.status(400).json({ status: 'rejected', error: 'Invalid A2A task schema.' });
+      res.status(400).json({ status: 'rejected', error: firstFieldMessage(parsed.error, 'Invalid A2A task schema.') });
       return;
     }
 
