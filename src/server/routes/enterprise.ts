@@ -1,3 +1,4 @@
+import { friendlyReason } from './introductions.ts';
 import crypto from 'node:crypto';
 import { Router, type Request, type Response } from 'express';
 import { and, asc, desc, eq, gte, inArray, sql } from 'drizzle-orm';
@@ -111,14 +112,14 @@ export function createScimRouter(): Router {
   // different tenant scope. iat/nbf are enforced: future-dated tokens reject.
   function verifyScimJwt(raw: string, tenantId: string): { ok: boolean; reason?: string; tenantId?: string } {
     const parts = raw.split('.');
-    if (parts.length !== 3) return { ok: false, reason: 'Malformed JWT.' };
+    if (parts.length !== 3) return { ok: false, reason: 'The provisioning token is malformed.' };
     let header: { alg?: string };
     let payload: Record<string, unknown>;
     try {
       header = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf8'));
       payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
     } catch {
-      return { ok: false, reason: 'Malformed JWT segments.' };
+      return { ok: false, reason: 'The provisioning token segments are malformed.' };
     }
     if (typeof payload.exp !== 'number' || payload.exp <= 0) return { ok: false, reason: 'Token missing expiry.' };
     if (payload.exp * 1000 < Date.now()) return { ok: false, reason: 'Token expired.' };
@@ -131,7 +132,7 @@ export function createScimRouter(): Router {
       value === tenantId || (Array.isArray(value) && value.includes(tenantId));
     for (const name of ['iss', 'aud', 'sub', 'tenant_id'] as const) {
       if (!tenantMatches(payload[name])) {
-        return { ok: false, reason: `Token ${name} claim does not match the configured SCIM tenant.` };
+        return { ok: false, reason: 'The token does not match the configured SCIM tenant.' };
       }
     }
     const signingInput = Buffer.from(`${parts[0]}.${parts[1]}`);
@@ -140,7 +141,7 @@ export function createScimRouter(): Router {
     try {
       if (alg.startsWith('HS')) {
         const secret = (process.env['SCIM_JWT_SECRET'] || '').trim();
-        if (!secret) return { ok: false, reason: 'SCIM_JWT_SECRET not configured.' };
+        if (!secret) return { ok: false, reason: 'The SCIM signing secret is not configured.' };
         const expected = crypto.createHmac(alg === 'HS384' ? 'sha384' : alg === 'HS512' ? 'sha512' : 'sha256', secret).update(signingInput).digest();
         if (expected.length !== signature.length || !crypto.timingSafeEqual(expected, signature)) {
           return { ok: false, reason: 'Invalid signature.' };
@@ -149,12 +150,12 @@ export function createScimRouter(): Router {
       }
       if (alg.startsWith('RS')) {
         const publicKey = scimPublicKeyPem();
-        if (!publicKey) return { ok: false, reason: 'SCIM_JWT_PUBLIC_KEY not configured.' };
+        if (!publicKey) return { ok: false, reason: 'The SCIM public key is not configured.' };
         const hash = alg === 'RS384' ? 'sha384' : alg === 'RS512' ? 'sha512' : 'sha256';
         if (!crypto.verify(hash, signingInput, publicKey, signature)) return { ok: false, reason: 'Invalid signature.' };
         return { ok: true, tenantId: String(payload.tenant_id) };
       }
-      return { ok: false, reason: `Unsupported alg ${alg}.` };
+      return { ok: false, reason: 'The token signing algorithm is not supported.' };
     } catch {
       return { ok: false, reason: 'Signature verification failed.' };
     }
@@ -184,7 +185,7 @@ export function createScimRouter(): Router {
       // pinned to SCIM_JWT_TENANT_ID before the token scopes anything.
       const tenantId = (process.env['SCIM_JWT_TENANT_ID'] || '').trim();
       if (!tenantId) {
-        res.status(500).json({ schemas: ['urn:ietf:params:scim:api:messages:2.0:Error'], detail: 'SCIM_JWT_TENANT_ID not configured.', status: '500' });
+        res.status(500).json({ schemas: ['urn:ietf:params:scim:api:messages:2.0:Error'], detail: 'The SCIM tenant ID is not configured.', status: '500' });
         return null;
       }
       const jwt = verifyScimJwt(raw, tenantId);
@@ -247,7 +248,7 @@ export function createScimRouter(): Router {
         const quoted = /^userName\s+eq\s+"([^"]*)"$/i.exec(filter);
         const bare = /^userName\s+eq\s+(\S+)$/i.exec(filter);
         if (!quoted && !bare) {
-          res.status(400).json({ schemas: ['urn:ietf:params:scim:api:messages:2.0:Error'], detail: 'Unsupported SCIM filter; only userName eq is supported.', status: '400' });
+          res.status(400).json({ schemas: ['urn:ietf:params:scim:api:messages:2.0:Error'], detail: 'This SCIM filter is not supported; only simple user name lookups work.', status: '400' });
           return;
         }
         userNameEq = (quoted ? quoted[1] : bare![1]).trim();
@@ -316,7 +317,7 @@ export function createScimRouter(): Router {
       const email = String(body.userName || '').trim().toLowerCase();
       const displayName = String(body.displayName || email.split('@')[0] || 'Provisioned User').trim().slice(0, 120);
       if (!email || !email.includes('@')) {
-        res.status(400).json({ schemas: ['urn:ietf:params:scim:api:messages:2.0:Error'], detail: 'Valid userName (email) required.', status: '400' });
+        res.status(400).json({ schemas: ['urn:ietf:params:scim:api:messages:2.0:Error'], detail: 'A valid user name (email) is required.', status: '400' });
         return;
       }
       // Re-provisioning guard: users.email is unique, so an existing row for this
@@ -596,7 +597,7 @@ export function createScimRouter(): Router {
         method: 'PATCH',
         resourcePath: `/api/scim/v2/Users/${targetUserId}`,
         statusCode: 200,
-        summary: `Updated user ${targetUserId} status to ${updated.status}.`,
+        summary: `Updated user ${targetUserId} status to ${String(updated.status).replace(/_/g, ' ')}.`,
         isDemo: tok.isDemo,
       });
       res.setHeader('Content-Type', 'application/scim+json').json({
@@ -856,7 +857,7 @@ export function createEnterpriseRouter(): Router {
         action: 'org.member_updated',
         resourceType: 'organization_member',
         resourceId: updated.id,
-        summary: `Updated member ${updated.id} (role=${updated.roleKey}, status=${updated.status}).`,
+        summary: `Updated member ${updated.id} (role=${String(updated.roleKey).replace(/_/g, ' ')}, status=${String(updated.status).replace(/_/g, ' ')}).`,
         correlationId: req.correlationId,
         isDemo: actor.isSandbox,
       });
@@ -1562,7 +1563,7 @@ export function createEnterpriseRouter(): Router {
       }
       const check = validateExternalUrl(parsed.data.url);
       if (!check.ok) {
-        res.status(400).json({ error: check.reason || 'Webhook URL must be a public HTTPS endpoint.' });
+        res.status(400).json({ error: friendlyReason(check.reason) || 'Webhook URL must be a public HTTPS endpoint.' });
         return;
       }
       const sec = generatePrefixedToken('whsec_');
@@ -1691,7 +1692,7 @@ export function createEnterpriseRouter(): Router {
 
       const check = validateExternalUrl(ep.url);
       if (!check.ok) {
-        res.status(400).json({ error: check.reason });
+        res.status(400).json({ error: friendlyReason(check.reason) });
         return;
       }
       const safeCheck = await assertSafeOutboundUrl(ep.url);
@@ -1837,7 +1838,7 @@ export function createEnterpriseRouter(): Router {
         requiredEnvVars: [def.clientIdEnv, def.clientSecretEnv],
         redirectUri,
         scopes: def.scopes,
-        message: `Configure ${def.clientIdEnv} and ${def.clientSecretEnv} in server environment secrets to launch live OAuth.`,
+        message: 'Configure the provider client ID and client secret in server environment secrets to launch live OAuth.',
       });
       return;
     }

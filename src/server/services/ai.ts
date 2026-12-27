@@ -34,7 +34,7 @@ async function runStructuredJson<T>(
   const ai = getClient();
   if (!ai) {
     throw new AiUnavailableError(
-      'AI orchestration is unavailable because GEMINI_API_KEY is not configured in this environment. You may continue using the structured manual controls.',
+      'AI orchestration is unavailable right now because the AI service is not configured in this environment. You may continue using the structured manual controls.',
       503,
     );
   }

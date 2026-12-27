@@ -9,7 +9,7 @@ import * as s from '../../db/schema.ts';
 import type { AuthedRequest } from '../middleware/auth.ts';
 import { validateIntentDraft } from '../../domain/intentValidator.ts';
 import { clampAutonomyLevel } from '../../domain/policyEngine.ts';
-import { subscriptionKeepsAccess, trialExpired } from '../../domain/subscriptionAccess.ts';
+import { subscriptionKeepsAccess, trialExpired, trialWindowEndsAt } from '../../domain/subscriptionAccess.ts';
 import { tenantSubscriptionRow } from '../services/subscriptionGate.ts';
 import { appendAuditEvent } from '../services/audit.ts';
 import { fireAndForget, sendVerificationEmail } from '../services/email.ts';
@@ -117,7 +117,7 @@ export function createCoreRouter(): Router {
           : await tenantSubscriptionRow(actor.organizationId);
       const keepsAccess =
         actor.platformRole === 'platform_admin' || actor.isSandbox ? true : subscriptionKeepsAccess(subRow);
-      const trialEndsAt = subRow?.trialEndsAt instanceof Date ? subRow.trialEndsAt.toISOString() : null;
+      const trialEndsAt = trialWindowEndsAt(subRow)?.toISOString() ?? null;
       const subscriptionStatus = String(subRow?.status || 'none');
 
       res.json({

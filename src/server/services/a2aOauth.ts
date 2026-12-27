@@ -250,7 +250,7 @@ async function discoverPeerTokenEndpoint(tokenEndpoint: string, agentCardUrl: st
     if (card.ok) collectTokenEndpoints(card.json, candidates);
   }
   if (candidates.length > 0) return { ok: true, tokenEndpoints: candidates };
-  return { ok: false, tokenEndpoints: [], reason: doc.ok ? 'discovery document has no token_endpoint' : `discovery document unavailable (HTTP ${doc.status})` };
+  return { ok: false, tokenEndpoints: [], reason: doc.ok ? 'discovery document lists no token endpoint' : 'discovery document unavailable' };
 }
 
 export async function fetchA2aOauthToken(opts: FetchA2aOauthTokenOptions): Promise<OauthTokenResult> {
@@ -262,7 +262,7 @@ export async function fetchA2aOauthToken(opts: FetchA2aOauthTokenOptions): Promi
   if (!config.clientSecretStored) missing.push('oauth_client_secret');
   if (!config.tokenEndpoint) missing.push('oauth_token_endpoint');
   if (missing.length > 0) {
-    return { ok: false, status: 400, error: `OAuth client config incomplete for remote agent "${remoteName}" (missing ${missing.join(', ')}).` };
+    return { ok: false, status: 400, error: `OAuth client configuration for remote agent "${remoteName}" is incomplete.` };
   }
 
   const clientSecret = decryptOauthClientSecret(config.clientSecretStored!);
@@ -368,9 +368,9 @@ export async function fetchA2aOauthToken(opts: FetchA2aOauthTokenOptions): Promi
     data = {};
   }
   if (!res.ok) {
-    const detail = data && typeof data.error === 'string' ? data.error : `HTTP ${res.status}`;
-    await audit({ organizationId, actorUserId: userId ?? null, actorLabel, action: 'oauth.token_exchanged', resourceType: 'remote_agent', resourceId: remoteAgentId, outcome: 'error', summary: `OAuth token exchange for remote agent "${remoteName}" rejected (${res.status}): ${detail}.`, correlationId, isDemo });
-    return { ok: false, status: res.status, error: `OAuth token endpoint rejected the request (${res.status}).` };
+    const detail = data && typeof data.error === 'string' ? data.error : 'The token endpoint rejected the request.';
+    await audit({ organizationId, actorUserId: userId ?? null, actorLabel, action: 'oauth.token_exchanged', resourceType: 'remote_agent', resourceId: remoteAgentId, outcome: 'error', summary: `OAuth token exchange for remote agent "${remoteName}" rejected: ${detail}.`, correlationId, isDemo });
+    return { ok: false, status: res.status, error: 'OAuth token endpoint rejected the request.' };
   }
 
   const accessToken = typeof data.access_token === 'string' && data.access_token.length > 0 ? data.access_token : undefined;
@@ -388,7 +388,7 @@ export async function fetchA2aOauthToken(opts: FetchA2aOauthTokenOptions): Promi
       summary: `OAuth token exchange for remote agent "${remoteName}" issued unsupported token_type "${tokenType}".`,
       correlationId, isDemo,
     });
-    return { ok: false, status: 502, error: `OAuth token endpoint issued unsupported token_type "${tokenType}".` };
+    return { ok: false, status: 502, error: 'OAuth token endpoint issued an unsupported token type.' };
   }
   const rawTtl = ttlMsFromExpiresIn(data.expires_in);
   const ttl = Math.max(rawTtl - EXPIRY_SAFETY_MS, 1000);

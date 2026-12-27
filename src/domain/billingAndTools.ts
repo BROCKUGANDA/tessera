@@ -7,7 +7,8 @@ export interface BillingPlanDef {
   key: PlanKey;
   name: string;
   tagline: string;
-  monthlyUsd: number;
+  /** Self-serve monthly USD price. `null` = custom-quote only plan (Enterprise): no self-serve price, no checkout. */
+  monthlyUsd: number | null;
   includedSeats: number;
   extraSeatMonthlyUsd: number;
   maxExtraSeats: number;
@@ -57,7 +58,11 @@ export const BILLING_PLANS: Record<PlanKey, BillingPlanDef> = {
     key: 'enterprise',
     name: 'Enterprise',
     tagline: 'Dedicated governance, SAML/SCIM readiness, and retention.',
-    monthlyUsd: 4200,
+    // Custom-quote only: no self-serve monthly price, no checkout, no Paystack
+    // plan code in the self-serve catalog. Buyers contact sales for a custom
+    // quote (pricing page 'Contact sales - custom'). The plan key stays first
+    // class internally for feature gating (SAML/SCIM ranks enterprise).
+    monthlyUsd: null,
     includedSeats: 250,
     extraSeatMonthlyUsd: 18,
     maxExtraSeats: 750,
@@ -155,6 +160,13 @@ export interface BillingQuote {
 
 export function calculateBillingQuote(input: QuoteInput): BillingQuote {
   const plan = BILLING_PLANS[input.planKey];
+  if (!plan || plan.monthlyUsd == null) {
+    throw new Error(
+      plan
+        ? `The ${plan.name} plan is custom-quote only - contact sales for a custom quote (founder@aiazimara.com).`
+        : 'Unknown plan.',
+    );
+  }
   const cur = CURRENCIES[input.currency] ?? CURRENCIES.USD;
   const extraSeats = Math.max(0, Math.min(plan.maxExtraSeats, Math.floor(input.extraSeats ?? 0)));
   const validAddons = BILLING_ADDONS.filter((a) => (input.addonKeys ?? []).includes(a.key));

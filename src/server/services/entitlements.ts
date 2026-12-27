@@ -42,17 +42,18 @@ export async function loadEntitlement(organizationId: string): Promise<Entitleme
     .from(s.subscriptions)
     .where(eq(s.subscriptions.organizationId, organizationId));
   if (sub) {
-    // Active trial: full platform unlocked through the virtual enterprise plan
-    // (highest feature rank, lenient seat/usage numerics). trialActive() itself
-    // checks the stored trial window; an expired trial keeps its real planKey so
+    // Active trial: Professional-plan-equivalent entitlements only, through the
+    // virtual professional plan (1 included seat, professional seat/usage/
+    // retention caps, no enterprise features). trialActive() itself checks the
+    // clamped two-day trial window; an expired trial keeps its real planKey so
     // entitlement gates stay strict until the tenant upgrades.
     if (sub.status === 'trial' && trialActive(sub)) {
-      const trialPlan = BILLING_PLANS.enterprise;
+      const trialPlan = BILLING_PLANS.professional;
       return {
-        planKey: 'enterprise',
-        planName: 'Trial - full platform',
+        planKey: 'professional',
+        planName: 'Trial - Professional',
         seatLimit: trialPlan.includedSeats,
-        extraSeats: trialPlan.maxExtraSeats,
+        extraSeats: 0,
         subscriptionStatus: sub.status,
         addons: Array.isArray(sub.addons) ? (sub.addons as string[]) : [],
       };
@@ -99,7 +100,7 @@ export async function requireFeature(organizationId: string, feature: PlanFeatur
     return {
       ok: false,
       status: 402,
-      message: `Subscription is ${ent.subscriptionStatus}; this feature requires an active subscription. Renew or upgrade to continue.`,
+      message: 'Your subscription is not active right now; this feature requires an active subscription. Renew or upgrade to continue.',
     };
   }
   if (!planFeatureAvailable(ent.planKey, feature)) {
@@ -165,7 +166,7 @@ export async function seatRoom(res: JsonRes, organizationId: string, seatsNeeded
   );
   if (!subscriptionKeepsAccess(subRow ?? null)) {
     res.status(402).json({
-      error: `Subscription is ${ent?.subscriptionStatus ?? 'none'}; seat changes require an active subscription. Renew or upgrade to continue.`,
+      error: 'Your subscription is not active right now; seat changes require an active subscription. Renew or upgrade to continue.',
     });
     return false;
   }
@@ -258,7 +259,7 @@ export async function usageGate(res: JsonRes, organizationId: string, metricKey:
   );
   if (!subscriptionKeepsAccess(subRow ?? null)) {
     res.status(402).json({
-      error: `Subscription is ${ent?.subscriptionStatus ?? 'none'}; paid usage meters require an active subscription. Renew or upgrade to continue.`,
+      error: 'Your subscription is not active right now; paid usage meters require an active subscription. Renew or upgrade to continue.',
       code: 'SUBSCRIPTION_INACTIVE',
       metricKey,
     });

@@ -1,3 +1,4 @@
+import { friendlyReason } from './introductions.ts';
 import crypto from 'node:crypto';
 import { Router } from 'express';
 import { and, asc, eq, sql } from 'drizzle-orm';
@@ -202,7 +203,7 @@ export function createLocalAuthRouter(): Router {
       if (user.mfaEnabled) {
         const outcome = await verifyMfaStepUpCode(user.id, user.mfaSecret, parsed.data.code);
         if (!outcome.ok) {
-          res.status(401).json({ error: outcome.reason || 'Authenticator code required.', mfaRequired: true });
+          res.status(401).json({ error: friendlyReason(outcome.reason) || 'Authenticator code required.', mfaRequired: true });
           return;
         }
       }

@@ -4,6 +4,12 @@ import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../../db/index.ts';
 import * as s from '../../db/schema.ts';
+
+export function friendlyReason(raw: unknown): string {
+  const text = typeof raw === 'string' ? raw : String(raw ?? '');
+  return text.replace(/_+/g, ' ').replace(/\s+/g, ' ').trim() || 'Action not allowed.';
+}
+
 import type { AuthedRequest } from '../middleware/auth.ts';
 import {
   evaluateApprovalAction,
@@ -210,7 +216,7 @@ export function createIntroductionsRouter(): Router {
       });
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) {
-        res.status(400).json({ error: 'Provide a valid matchId or personId.' });
+        res.status(400).json({ error: 'Provide a valid match or person.' });
         return;
       }
 
@@ -306,11 +312,11 @@ export function createIntroductionsRouter(): Router {
           resourceType: 'person',
           resourceId: person.id,
           outcome: 'denied',
-          summary: decision.reason,
+          summary: friendlyReason(decision.reason),
           correlationId: req.correlationId,
           isDemo: actor.isSandbox,
         });
-        res.status(403).json({ error: decision.reason });
+        res.status(403).json({ error: friendlyReason(decision.reason) });
         return;
       }
 
@@ -510,7 +516,7 @@ export function createIntroductionsRouter(): Router {
             organizationId: actor.organizationId,
             severity: 'medium',
             eventType: 'consent_replay_or_version_mismatch',
-            summary: `Rejected approval (${evalResult.code}) on proposal ${proposalId}: ${evalResult.reason}`,
+            summary: `Rejected approval on proposal ${proposalId}: ${friendlyReason(evalResult.reason)}`,
             isDemo: actor.isSandbox,
           });
         }
@@ -523,7 +529,7 @@ export function createIntroductionsRouter(): Router {
             notifyParticipants('proposal-expired', proposalId, (email) => sendExpirationEmail(email, proposal.title));
           }
         }
-        res.status(409).json({ error: evalResult.reason, code: evalResult.code });
+        res.status(409).json({ error: friendlyReason(evalResult.reason), code: evalResult.code });
         return;
       }
 
@@ -763,7 +769,7 @@ export function createIntroductionsRouter(): Router {
         participants: partRows.map(toParticipantRecord),
       });
       if (!amendment.ok) {
-        res.status(409).json({ error: amendment.reason, code: amendment.code });
+        res.status(409).json({ error: friendlyReason(amendment.reason), code: amendment.code });
         return;
       }
       const oldVersion = proposal.version;
@@ -851,7 +857,7 @@ export function createIntroductionsRouter(): Router {
         return;
       }
       if (TERMINAL_STATES.has(proposal.state as IntroductionState) || isRevealedState(proposal.state as IntroductionState)) {
-        res.status(409).json({ error: `Proposal cannot be declined from state "${proposal.state}".` });
+        res.status(409).json({ error: 'This proposal cannot be declined in its current state.' });
         return;
       }
 
@@ -962,7 +968,7 @@ export function createIntroductionsRouter(): Router {
         participants: [],
       });
       if (!check.ok) {
-        res.status(409).json({ error: check.reason });
+        res.status(409).json({ error: friendlyReason(check.reason) });
         return;
       }
 

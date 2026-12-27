@@ -44,7 +44,7 @@ const quoteSchema = z.object({
     ctx.addIssue({
       code: 'custom',
       path: ['addonKeys'],
-      message: `Unknown add-on key(s): ${unknownAddons.join(', ')}. Choose from ${BILLING_ADDONS.map((a) => a.key).join(', ')}.`,
+      message: 'One or more add-on keys are not recognized. Choose from the available add-ons.',
     });
   }
 });
@@ -508,6 +508,13 @@ export function createBillingRouter(): Router {
         return;
       }
       const d = parsed.data;
+      if (d.planKey === 'enterprise') {
+        res.status(400).json({
+          error: 'Enterprise is custom-quote only - contact sales for a custom quote (founder@aiazimara.com).',
+          code: 'ENTERPRISE_CUSTOM_QUOTE',
+        });
+        return;
+      }
       const promo = await resolvePromo(d.promoCode);
       const [sub] = await db
         .select()
@@ -616,6 +623,13 @@ export function createBillingRouter(): Router {
         return;
       }
       const d = parsed.data;
+      if (d.planKey === 'enterprise') {
+        res.status(400).json({
+          error: 'Enterprise is custom-quote only - contact sales for a custom quote (founder@aiazimara.com).',
+          code: 'ENTERPRISE_CUSTOM_QUOTE',
+        });
+        return;
+      }
       const promo = await resolvePromo(d.promoCode);
       if (d.promoCode && promo.error) {
         res.status(400).json({ error: promo.error });
@@ -692,7 +706,7 @@ export function createBillingRouter(): Router {
       // Path B: Live tenant requires server-side PAYSTACK_SECRET_KEY
       if (!isPaystackConfigured()) {
         res.status(503).json({
-          error: 'Live Paystack billing requires PAYSTACK_SECRET_KEY to be configured in server environment secrets. No payment was initialized.',
+          error: 'Live Paystack billing is not configured in this environment, so no payment was initialized.',
           code: 'PAYSTACK_NOT_CONFIGURED',
           requiredEnvVars: ['PAYSTACK_SECRET_KEY', 'PAYSTACK_WEBHOOK_SECRET'],
         });
@@ -702,7 +716,7 @@ export function createBillingRouter(): Router {
       // real charge needs PAYSTACK_FORCE_LIVE=true (production NODE_ENV aside).
       if (getPaystackSecret().startsWith('sk_live_') && !livePaystackInitializationAllowed()) {
         res.status(503).json({
-          error: 'Live Paystack initialization is refused outside production without PAYSTACK_FORCE_LIVE=true. Point PAYSTACK_SECRET_KEY at a test secret (PAYSTACK_MODE=test) for local checkout; no payment was initialized.',
+          error: 'Live Paystack initialization is only allowed in production. Point the Paystack secret at a test secret for local checkout; no payment was initialized.',
           code: 'PAYSTACK_LIVE_REFUSED',
         });
         return;
@@ -785,7 +799,7 @@ export function createBillingRouter(): Router {
     } catch (err) {
       console.error('Checkout initialize failed:', err instanceof Error ? err.message : err);
       res.status(502).json({
-        error: err instanceof Error ? err.message : 'Unable to initialize Paystack checkout.',
+        error: 'Unable to initialize Paystack checkout.',
       });
     }
   });
@@ -882,7 +896,7 @@ export function createBillingRouter(): Router {
       }
 
       if (!isPaystackConfigured()) {
-        res.status(503).json({ error: 'Paystack verification requires PAYSTACK_SECRET_KEY.' });
+        res.status(503).json({ error: 'Paystack verification requires the Paystack secret key to be configured.' });
         return;
       }
 
@@ -916,7 +930,7 @@ export function createBillingRouter(): Router {
       res.json({ verified: false, status: verified.status, message: verified.gatewayResponse || 'Payment not yet settled.' });
     } catch (err) {
       console.error('Checkout verify failed:', err instanceof Error ? err.message : err);
-      res.status(502).json({ error: err instanceof Error ? err.message : 'Verification failed.' });
+      res.status(502).json({ error: 'Unable to verify the payment right now.' });
     }
   });
 
@@ -939,7 +953,7 @@ export function createBillingRouter(): Router {
         return;
       }
       if (!subscriptionKeepsAccess(sub)) {
-        res.status(402).json({ error: `Subscription is ${sub.status}; extra seats require an active subscription. Renew or upgrade to continue.` });
+        res.status(402).json({ error: 'Your subscription is not active right now; extra seats require an active subscription. Renew or upgrade to continue.' });
         return;
       }
       const planDef = BILLING_PLANS[(sub.planKey as PlanKey)] ?? BILLING_PLANS.professional;
@@ -964,11 +978,11 @@ export function createBillingRouter(): Router {
       const settlementCur = CURRENCIES[settlementCurrency];
       const amountMinor = settlementCurrency === cur.code ? Math.round(proratedUsd * cur.rateFromUsd * cur.minorFactor) : Math.round(proratedUsd * 100);
       if (!isPaystackConfigured()) {
-        res.status(503).json({ error: 'Live Paystack billing requires PAYSTACK_SECRET_KEY.', code: 'PAYSTACK_NOT_CONFIGURED' });
+        res.status(503).json({ error: 'Live Paystack billing requires the Paystack secret key to be configured.', code: 'PAYSTACK_NOT_CONFIGURED' });
         return;
       }
       if (getPaystackSecret().startsWith('sk_live_') && !livePaystackInitializationAllowed()) {
-        res.status(503).json({ error: 'Live Paystack initialization is refused outside production without PAYSTACK_FORCE_LIVE=true; no charge was initialized.', code: 'PAYSTACK_LIVE_REFUSED' });
+        res.status(503).json({ error: 'Live Paystack initialization is only allowed in production; no charge was initialized.', code: 'PAYSTACK_LIVE_REFUSED' });
         return;
       }
       const ym = new Date().toISOString().slice(0, 7).replace('-', '');

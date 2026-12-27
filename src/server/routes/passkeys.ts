@@ -1,4 +1,5 @@
 
+import { friendlyReason } from './introductions.ts';
 import crypto from 'node:crypto';
 import { Router, type Response, type NextFunction } from 'express';
 import { and, asc, eq, lt } from 'drizzle-orm';
@@ -229,7 +230,7 @@ export function createPasskeysRouter(): Router {
       const actor = req.actor!;
       const body = req.body as { attestationResponse?: RegistrationResponseJSON; deviceLabel?: string };
       if (!body.attestationResponse) {
-        res.status(400).json({ error: 'attestationResponse is required.' });
+        res.status(400).json({ error: 'Authenticator response is required.' });
         return;
       }
       const stored = await readChallenge(`reg:${actor.userId}`);
@@ -246,7 +247,7 @@ export function createPasskeysRouter(): Router {
           expectedRPID: RP_ID,
         });
       } catch (err) {
-        res.status(400).json({ verified: false, error: err instanceof Error ? err.message : 'Registration verification failed.' });
+        res.status(400).json({ verified: false, error: 'Registration verification failed.' });
         return;
       }
       if (!verified.verified || !verified.registrationInfo) {
@@ -349,7 +350,7 @@ export function createPasskeysRouter(): Router {
       const body = req.body as { email?: string; assertion?: AuthenticationResponseJSON };
       const email = String(body.email || '').trim().toLowerCase();
       if (!email || !body.assertion) {
-        res.status(400).json({ error: 'email and assertion are required.' });
+        res.status(400).json({ error: 'Provide your email and passkey response to sign in.' });
         return;
       }
       const stored = await readChallenge(`login:${email}`);
@@ -401,7 +402,7 @@ export function createPasskeysRouter(): Router {
           credential,
         });
       } catch (err) {
-        res.status(401).json({ verified: false, error: err instanceof Error ? err.message : 'Assertion verification failed.' });
+        res.status(401).json({ verified: false, error: 'Assertion verification failed.' });
         return;
       }
       if (!verified.verified || !verified.authenticationInfo) {
@@ -431,7 +432,7 @@ export function createPasskeysRouter(): Router {
       if (user.mfaEnabled) {
         const outcome = await verifyMfaStepUpCode(user.id, user.mfaSecret, (body as { code?: string }).code);
         if (!outcome.ok) {
-          res.status(401).json({ error: outcome.reason || 'Authenticator code required.', mfaRequired: true });
+          res.status(401).json({ error: friendlyReason(outcome.reason) || 'Authenticator code required.', mfaRequired: true });
           return;
         }
       }
@@ -445,7 +446,7 @@ export function createPasskeysRouter(): Router {
           email: user.email,
         });
       } catch (err) {
-        res.status(503).json({ configured: false, error: err instanceof Error ? err.message : 'Session signing unavailable.' });
+        res.status(503).json({ configured: false, error: 'Session signing is unavailable right now.' });
         return;
       }
       await appendAuditEvent({

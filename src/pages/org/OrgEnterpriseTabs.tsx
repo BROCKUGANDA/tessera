@@ -511,7 +511,7 @@ export function DevelopersTab() {
     setBusyWh(id);
     try {
       const res = await apiJson<{ delivery: WebhookDeliveryRow }>(`/api/v1/org/webhooks/${id}/test`, { method: 'POST' });
-      pushToast(`Test ping delivered (HTTP ${res.delivery.statusCode}).`, res.delivery.success ? 'ok' : 'danger');
+      pushToast('Test ping delivered.', res.delivery.success ? 'ok' : 'danger');
       await load();
     } catch (err) {
       pushToast(err instanceof Error ? err.message : 'Test ping failed.', 'danger');
@@ -1024,8 +1024,8 @@ export function SecuritySsoTab({
             <div className="space-y-3">
               <Alert tone={sso.oidcSecretConfigured ? 'ok' : 'warn'}>
                 {sso.oidcSecretConfigured
-                  ? 'OIDC_CLIENT_SECRET is present in server environment secrets.'
-                  : 'OIDC client secrets are never entered in the browser. Set OIDC_CLIENT_SECRET in server environment secrets to activate live handshakes.'}
+                  ? 'The OIDC client secret is present in server environment secrets.'
+                  : 'OIDC client secrets are never entered in the browser. Set the client secret in server environment secrets to activate live handshakes.'}
               </Alert>
               <div className="grid gap-3 sm:grid-cols-2">
                 <Field label="OIDC Issuer URL (HTTPS)">
@@ -1125,7 +1125,7 @@ export function SecuritySsoTab({
         <Surface className="space-y-3">
           <h2 className="text-sm font-semibold text-ink">SCIM 2.0 directory provisioning</h2>
           <Alert tone="info">
-            SCIM 2.0 directory provisioning is included in the Enterprise plan. Upgrade from the Billing tab to issue SCIM bearer tokens and sync users from Okta or Microsoft Entra ID.
+            SCIM 2.0 directory provisioning is included in the Enterprise plan (custom quote only). Contact sales from the Billing tab checkout for a custom quote to issue SCIM bearer tokens and sync users from Okta or Microsoft Entra ID.
           </Alert>
         </Surface>
       )}

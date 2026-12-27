@@ -25,7 +25,7 @@ function b64url(input: Buffer | string): string {
 
 export function mintSessionJwt(claims: Omit<SessionClaims, 'iat' | 'exp' | 'iss'>, ttlSeconds = 60 * 60 * 24 * 7): string {
   const secret = (process.env['SESSION_SECRET'] || '').trim();
-  if (!secret) throw new Error('SESSION_SECRET not configured.');
+  if (!secret) throw new Error('Session signing secret is not configured.');
   const now = Math.floor(Date.now() / 1000);
   const header = b64url(JSON.stringify({ alg: 'HS256', typ: 'JWT' }));
   const payload = b64url(JSON.stringify({ ...claims, iss: SESSION_ISSUER, iat: now, exp: now + ttlSeconds }));

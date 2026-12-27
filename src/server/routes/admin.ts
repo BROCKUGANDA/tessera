@@ -230,6 +230,14 @@ export function createAdminRouter(): Router {
         return;
       }
       const planDef = BILLING_PLANS[(parsed.data.planKey as PlanKey)];
+      // Enterprise is custom-quote only: no self-serve price, no retier price.
+      if (planDef.monthlyUsd == null) {
+        res.status(400).json({
+          error: 'Enterprise is custom-quote only - contact sales for a custom quote (founder@aiazimara.com).',
+          code: 'ENTERPRISE_CUSTOM_QUOTE',
+        });
+        return;
+      }
       const catalog = {
         name: planDef.name,
         seats: planDef.includedSeats,
@@ -265,6 +273,10 @@ export function createAdminRouter(): Router {
           extraSeats: keptExtraSeats,
           monthlyPriceUsd,
           status: 'active',
+          // Retiering to a paid plan activates the subscription: clear any trial
+          // window so no trial columns outlive activation.
+          trialStartAt: null,
+          trialEndsAt: null,
           updatedAt: new Date(),
         })
         .where(eq(s.subscriptions.organizationId, actor.organizationId))
@@ -507,7 +519,7 @@ export function createAdminRouter(): Router {
         : eq(s.supportCases.id, id);
       const [updated] = await db.update(s.supportCases).set({ ...parsed.data, updatedAt: new Date() }).where(whereClause).returning();
       if (!updated) { res.status(404).json({ error: 'Support case not found.' }); return; }
-      await appendAuditEvent({ organizationId: updated.organizationId, actorUserId: req.actor!.userId, actorLabel: req.actor!.displayName, action: 'platform.support_case_updated', resourceType: 'support_case', resourceId: updated.id, summary: `Support case "${updated.subject}" moved to ${updated.status}.` });
+      await appendAuditEvent({ organizationId: updated.organizationId, actorUserId: req.actor!.userId, actorLabel: req.actor!.displayName, action: 'platform.support_case_updated', resourceType: 'support_case', resourceId: updated.id, summary: `Support case "${updated.subject}" moved to ${String(updated.status).replace(/_/g, ' ')}.` });
       res.json({ supportCase: updated, sla: supportSla(updated) });
     } catch {
       res.status(500).json({ error: 'Unable to update support case.' });
@@ -551,7 +563,7 @@ export function createAdminRouter(): Router {
         action: 'platform.contact_request_updated',
         resourceType: 'contact_request',
         resourceId: updated.id,
-        summary: `Updated ${updated.requestType} inquiry from ${updated.fullName} to "${updated.status}".`,
+        summary: `Updated ${updated.requestType} inquiry from ${updated.fullName} to "${String(updated.status).replace(/_/g, ' ')}".`,
         correlationId: req.correlationId,
         isDemo: actor.isSandbox,
       });
@@ -598,7 +610,7 @@ export function createAdminRouter(): Router {
         action: 'platform.compliance_request_updated',
         resourceType: 'compliance_request',
         resourceId: updated.id,
-        summary: `Updated ${updated.requestType} request from ${updated.requesterName} to "${updated.status}".`,
+        summary: `Updated ${updated.requestType} request from ${updated.requesterName} to "${String(updated.status).replace(/_/g, ' ')}".`,
         correlationId: req.correlationId,
         isDemo: actor.isSandbox,
       });

@@ -3,6 +3,7 @@ import { eq, sql } from 'drizzle-orm';
 import { db } from './index.ts';
 import * as s from './schema.ts';
 import { computeAuditEventHash, internalTestAgentBaseUrl } from '../domain/securityGuards.ts';
+import { clampTrialEndsAt } from '../domain/subscriptionAccess.ts';
 import {
   ensureExpansionDemoSeed,
   ensurePromoCodes,
@@ -1130,6 +1131,7 @@ export async function provisionRealUserWorkspace(
     userId,
   }).onConflictDoNothing();
 
+  const trialStart = new Date();
   await db.insert(s.subscriptions).values({
     id: `sub_${orgId}`,
     organizationId: orgId,
@@ -1141,8 +1143,10 @@ export async function provisionRealUserWorkspace(
     monthlyPriceUsd: 0,
     status: 'trial',
     renewsAt: daysFromNow(2),
-    trialStartAt: new Date(),
-    trialEndsAt: daysFromNow(2),
+    trialStartAt: trialStart,
+    // Clamped trial window: exactly two days from the trial start
+    // (trial_ends_at = min(renews_at, trialStart + 2 days)); never longer.
+    trialEndsAt: clampTrialEndsAt(trialStart, daysFromNow(2)),
     isDemo: false,
   }).onConflictDoNothing();
 

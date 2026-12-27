@@ -22,7 +22,7 @@ cp .env.example .env        # fill in SQL_*, SESSION_SECRET, and provider keys a
 npm run dev                 # http://localhost:3000
 ```
 
-The app runs without optional AI/email/billing keys — those features report "not configured" instead of failing. Sign up for the **two-day free trial** (full platform, then upgrade to keep access). The demonstration sandbox preview is off by default; operators re-enable it with `ALLOW_SANDBOX=true`.
+The app runs without optional AI/email/billing keys — those features report "not configured" instead of failing. Sign up for the **two-day free trial** (Professional-plan-equivalent entitlements, then upgrade to keep access). The demonstration sandbox preview is off by default; operators re-enable it with `ALLOW_SANDBOX=true`.
 
 ### Database / RLS
 

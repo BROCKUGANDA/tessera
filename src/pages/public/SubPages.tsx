@@ -16,6 +16,7 @@ import {
   type CurrencyCode,
 } from '../../domain/billingAndTools';
 import { PLAN_USAGE_LIMITS, USAGE_METRIC_LABELS, USAGE_METRIC_KEYS, formatUsageLimit } from '../../domain/entitlements';
+import { FOUNDER_EMAIL } from '../../seo/site';
 
 function EditorialHero({
   eyebrow,
@@ -415,7 +416,7 @@ export function SecurityPage() {
   const controls = [
     ['Identity & Sessions', 'Production accounts authenticate through first-party email and password sign-in with salted scrypt password hashing, signed short-lived sessions, role-based access control and passkeys. Demonstration sandbox sessions use isolated, in-memory-only signed tokens pinned strictly to synthetic demo data.'],
     ['Tenant Isolation', 'Every organization-scoped API query applies an explicit verified organizationId constraint. Platform operations views return aggregate tenant metadata only and never private agent memories or messages.'],
-    ['Consent Replay & Version Lock', 'Approvals bind to an exact proposal version number. Replayed approvals, stale versions, expired proposals, and post-reveal withdrawals are rejected with HTTP 409 and recorded as security events.'],
+    ['Consent Replay & Version Lock', 'Approvals bind to an exact proposal version number. Replayed approvals, stale versions, expired proposals, and post-reveal withdrawals are rejected and recorded as security events.'],
     ['A2A Gateway Defense', 'Outbound and inbound A2A discovery requests require HMAC-SHA256 signatures, 5-minute timestamp freshness windows, PostgreSQL single-use nonce replay rejection, and strict outbound URL validation blocking private/loopback ranges.'],
     ['Tamper-Evident Audit Chain', 'Each audit event stores a SHA-256 hash linking to its predecessor inside the organization ledger. Administrators can run chain verification on demand.'],
     ['Prompt-Injection & Data Hygiene', 'Untrusted external text is sanitized before matching and kept separated from system prompts. AI features run strictly server-side without exposing API credentials to the browser.'],
@@ -497,9 +498,11 @@ export function PricingPage() {
     [
       'Extra seat pricing',
       ...plans.map((p) =>
-        billingCycle === 'annual'
-          ? `$${Math.round(p.extraSeatMonthlyUsd * 0.8)} / mo (annual)`
-          : `$${p.extraSeatMonthlyUsd} / mo`,
+        p.monthlyUsd == null
+          ? 'Custom quote'
+          : billingCycle === 'annual'
+            ? `$${Math.round(p.extraSeatMonthlyUsd * 0.8)} / mo (annual)`
+            : `$${p.extraSeatMonthlyUsd} / mo`,
       ),
     ],
     ['Active standing intentions', '5', '40', '150', 'Unlimited'],
@@ -573,7 +576,8 @@ export function PricingPage() {
 
           <div className="grid gap-5 md:grid-cols-2 lg:grid-cols-4">
             {plans.map((p) => {
-              const effectiveMonthlyUsd = billingCycle === 'annual' ? Math.round(p.monthlyUsd * 0.8) : p.monthlyUsd;
+              const customQuote = p.monthlyUsd == null;
+              const effectiveMonthlyUsd = customQuote ? 0 : billingCycle === 'annual' ? Math.round(p.monthlyUsd! * 0.8) : p.monthlyUsd!;
               const isFeatured = p.key === 'team';
               return (
                 <div
@@ -596,11 +600,15 @@ export function PricingPage() {
                     </div>
                     <div className="space-y-0.5">
                       <p className="font-mono text-2xl font-semibold tabular-nums">
-                        {formatCurrencyMajorFromUsd(effectiveMonthlyUsd, currency)}
-                        <span className={`text-xs font-normal ${isFeatured ? 'text-salon-blush/80' : 'text-[#614E53]'}`}> / mo</span>
+                        {customQuote ? 'Custom' : formatCurrencyMajorFromUsd(effectiveMonthlyUsd, currency)}
+                        {customQuote ? (
+                          <span className={`text-xs font-normal ${isFeatured ? 'text-salon-blush/80' : 'text-[#614E53]'}`}> · quote</span>
+                        ) : (
+                          <span className={`text-xs font-normal ${isFeatured ? 'text-salon-blush/80' : 'text-[#614E53]'}`}> / mo</span>
+                        )}
                       </p>
                       <p className={`text-[11px] ${isFeatured ? 'text-salon-blush/75' : 'text-[#614E53]'}`}>
-                        {billingCycle === 'annual' ? 'Billed annually · 20% off' : 'Billed monthly'}
+                        {customQuote ? 'Contact sales for pricing' : billingCycle === 'annual' ? 'Billed annually · 20% off' : 'Billed monthly'}
                       </p>
                     </div>
                     <ul className={`space-y-2 border-t pt-4 text-xs ${isFeatured ? 'border-salon-ivory/15 text-salon-blush' : 'border-[#E5D9CD] text-[#4E3D41]'}`}>
@@ -612,12 +620,24 @@ export function PricingPage() {
                       ))}
                     </ul>
                   </div>
-                  <Link to={`/checkout?plan=${p.key}&cycle=${billingCycle}&currency=${currency}`}>
-                    <Button variant={isFeatured ? 'champagne' : 'primary'} size="sm" className="w-full">
-                      <span>Start Checkout</span>
-                      <ArrowRight className="h-3.5 w-3.5" />
-                    </Button>
-                  </Link>
+                  {p.monthlyUsd == null ? (
+                    <a
+                      href={`mailto:${FOUNDER_EMAIL}?subject=Enterprise%20custom%20quote%20%E2%80%94%20Tessera`}
+                      className="w-full"
+                    >
+                      <Button variant={isFeatured ? 'champagne' : 'primary'} size="sm" className="w-full">
+                        <span>Contact sales - custom</span>
+                        <ArrowRight className="h-3.5 w-3.5" />
+                      </Button>
+                    </a>
+                  ) : (
+                    <Link to={`/checkout?plan=${p.key}&cycle=${billingCycle}&currency=${currency}`}>
+                      <Button variant={isFeatured ? 'champagne' : 'primary'} size="sm" className="w-full">
+                        <span>Start Checkout</span>
+                        <ArrowRight className="h-3.5 w-3.5" />
+                      </Button>
+                    </Link>
+                  )}
                 </div>
               );
             })}
@@ -629,12 +649,13 @@ export function PricingPage() {
                 <tr>
                   <th className="px-5 py-4 font-semibold text-[#211B1D]">Capability</th>
                   {plans.map((p) => {
-                    const eff = billingCycle === 'annual' ? Math.round(p.monthlyUsd * 0.8) : p.monthlyUsd;
+                    const customQuote = p.monthlyUsd == null;
+                    const eff = customQuote ? 0 : billingCycle === 'annual' ? Math.round(p.monthlyUsd! * 0.8) : p.monthlyUsd!;
                     return (
                       <th key={p.key} className="px-5 py-4 font-semibold text-[#211B1D]">
                         {p.name}
                         <div className="font-mono text-xs font-normal tabular-nums text-[#8E623B]">
-                          {formatCurrencyMajorFromUsd(eff, currency)} / mo
+                          {customQuote ? 'Custom quote' : `${formatCurrencyMajorFromUsd(eff, currency)} / mo`}
                         </div>
                       </th>
                     );
@@ -660,7 +681,7 @@ export function PricingPage() {
             tasks) are enforced server-side, reset each calendar month and update automatically when you
             change plans. Commercial checkout runs through Paystack (Card, Bank Transfer, USSD, Mobile Money, and
             Direct Bank). NGN, USD, GHS, KES, and ZAR settle directly; {!curDef.paystackSupported ? `${curDef.code} quotes are indicative and settle in USD. ` : 'GBP and EUR display indicative conversions settled in USD. '}
-            Live Paystack charges require server-side PAYSTACK_SECRET_KEY configuration. Questions about
+            Live Paystack charges require server-side Paystack secret key configuration. Questions about
             procurement or Enterprise? Write to{' '}
             <a href="mailto:founder@aiazimara.com" className="font-medium text-[#4B303B] underline">
               founder@aiazimara.com

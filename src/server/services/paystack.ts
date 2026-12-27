@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import { and, eq } from 'drizzle-orm';
 import { db } from '../../db/index.ts';
 import * as s from '../../db/schema.ts';
-import { BILLING_PLANS, CURRENCIES, calculateBillingQuote, type CurrencyCode, type PlanKey } from '../../domain/billingAndTools.ts';
+import { BILLING_ADDONS, BILLING_PLANS, CURRENCIES, calculateBillingQuote, type CurrencyCode, type PlanKey } from '../../domain/billingAndTools.ts';
 import { appendAuditEvent } from './audit.ts';
 import { emitWebhookEvent } from './webhookDispatcher.ts';
 import { fireAndForget, sendBillingReceiptEmail, sendFounderBillingEventEmail } from './email.ts';
@@ -79,14 +79,14 @@ export function parsePaystackPlanName(name: string | null | undefined): { organi
   return { organizationId: parts[1], planKey: parts[2], billingCycle: parts[3], totalSeats };
 }
 export async function ensurePaystackPlan(input: { name: string; interval: 'monthly' | 'annually'; amountMinor: number; currency: string }): Promise<string> {
-  const secret = getPaystackSecret(); if (secret.length < 10) throw new Error('PAYSTACK_NOT_CONFIGURED');
+  const secret = getPaystackSecret(); if (secret.length < 10) throw new Error('Paystack billing is not configured.');
   // Revalidate the requested recurring amount on every charge: a cached or
   // same-named plan is only trusted when its amount matches the current quote.
   const existing = await lookupPaystackPlanByAmount(input.name, Math.round(input.amountMinor), secret);
   if (existing) { paystackPlanCache.set(input.name, existing); return existing; }
   const resp = await fetch(`${PAYSTACK_API_BASE}/plan`, { method: 'POST', headers: { Authorization: `Bearer ${secret}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ name: input.name, interval: input.interval, amount: Math.round(input.amountMinor), currency: input.currency.toUpperCase(), send_invoices: true, send_sms: false }), signal: AbortSignal.timeout(12_000) });
   const json = (await resp.json().catch(() => ({}))) as { status?: boolean; message?: string; data?: { plan_code?: string } };
-  if (!resp.ok || !json.status || !json.data?.plan_code) throw new Error(json.message || `Paystack plan creation failed (${resp.status}).`);
+  if (!resp.ok || !json.status || !json.data?.plan_code) throw new Error(json.message || 'Paystack plan creation failed.');
   paystackPlanCache.set(input.name, json.data.plan_code); return json.data.plan_code;
 }
 
@@ -97,7 +97,7 @@ async function lookupPaystackPlanByAmount(name: string, amountMinor: number, sec
   for (;;) {
     const resp = await fetch(`${PAYSTACK_API_BASE}/plan?perPage=100&page=${page}`, { headers: { Authorization: `Bearer ${secret}` }, signal: AbortSignal.timeout(12_000) });
     const json = (await resp.json().catch(() => ({}))) as { status?: boolean; message?: string; data?: PaystackPlanRow[]; meta?: { pageCount?: number } };
-    if (!resp.ok || !json.status) throw new Error(json.message || `Paystack plan lookup failed (${resp.status}).`);
+    if (!resp.ok || !json.status) throw new Error(json.message || 'Paystack plan lookup failed.');
     const rows = json.data || [];
     const match = rows.find((p) => p.name === name && p.plan_code && (typeof p.amount !== 'number' || Math.round(p.amount) === amountMinor));
     if (match?.plan_code) return match.plan_code;
@@ -114,11 +114,11 @@ export function splitPaystackSubscriptionCode(raw: string | null | undefined): {
 }
 
 export async function disablePaystackSubscription(input: { code: string; emailToken?: string | null }): Promise<{ disabled: boolean; message?: string }> {
-  if (!isPaystackConfigured()) return { disabled: false, message: 'PAYSTACK_NOT_CONFIGURED' };
+  if (!isPaystackConfigured()) return { disabled: false, message: 'Paystack billing is not configured.' };
   const body: Record<string, string> = { code: input.code }; if (input.emailToken) body['token'] = input.emailToken;
   const resp = await fetch(`${PAYSTACK_API_BASE}/subscription/disable`, { method: 'POST', headers: { Authorization: `Bearer ${getPaystackSecret()}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(12_000) });
   const json = (await resp.json().catch(() => ({}))) as { status?: boolean; message?: string };
-  return resp.ok && json.status ? { disabled: true } : { disabled: false, message: json.message || `Paystack disable failed (${resp.status}).` };
+  return resp.ok && json.status ? { disabled: true } : { disabled: false, message: json.message || 'Paystack disable failed.' };
 }
 /** Converts a charged minor amount back to USD for ledger/invoice records. */
 export function chargedUsdFromMinor(amountMinor: number, currency: string): number {
@@ -127,10 +127,28 @@ export function chargedUsdFromMinor(amountMinor: number, currency: string): numb
   return Math.round((amountMinor / cur.minorFactor) / cur.rateFromUsd);
 }
 
-export function expectedRenewalCharge(subscription: { planKey: string; billingCycle: string; currency: string; extraSeats: number; addons: string[] | null }) {
+export function expectedRenewalCharge(subscription: { planKey: string; billingCycle: string; currency: string; extraSeats: number; addons: string[] | null; monthlyPriceUsd?: number | null }) {
   const plan = BILLING_PLANS[(subscription.planKey as PlanKey)] ?? BILLING_PLANS.professional;
   const cycle = subscription.billingCycle === 'monthly' ? 'monthly' : 'annual';
   const currency = ((subscription.currency || 'USD').toUpperCase() in CURRENCIES ? (subscription.currency || 'USD').toUpperCase() : 'USD') as CurrencyCode;
+  // Custom-quote plans (Enterprise) have no catalog self-serve price: the
+  // renewal expectation is the quoted amount already on the subscription row.
+  if (plan.monthlyUsd == null) {
+    const base = Math.max(0, Math.floor(Number(subscription.monthlyPriceUsd) || 0));
+    const cur = CURRENCIES[currency];
+    const extras = Math.max(0, subscription.extraSeats || 0) * (plan.extraSeatMonthlyUsd || 0);
+    const addons = (Array.isArray(subscription.addons) ? subscription.addons : []).reduce((sum, k) => {
+      const a = BILLING_ADDONS.find((x) => x.key === k);
+      return sum + (a ? a.monthlyUsd : 0);
+    }, 0);
+    const months = cycle === 'annual' ? 12 : 1;
+    const subtotal = (base + extras + addons) * months;
+    const discount = cycle === 'annual' ? Math.round(subtotal * 0.2) : 0;
+    const total = Math.max(1, subtotal - discount);
+    const settle = cur.paystackSupported ? currency : 'USD';
+    const minor = cur.paystackSupported ? Math.round(total * cur.rateFromUsd * cur.minorFactor) : total * 100;
+    return { currency: settle, amountMinor: Math.round(minor), amountUsd: Math.round(total) };
+  }
   const quote = calculateBillingQuote({ planKey: plan.key, billingCycle: cycle, currency, extraSeats: Math.max(0, subscription.extraSeats || 0), addonKeys: Array.isArray(subscription.addons) ? subscription.addons : [] });
   const cur = CURRENCIES[quote.currency];
   return { currency: cur.paystackSupported ? quote.currency : 'USD', amountMinor: cur.paystackSupported ? quote.totalMinor : quote.totalUsd * 100, amountUsd: quote.totalUsd };
@@ -147,7 +165,7 @@ export async function initializePaystackTransaction(
 ): Promise<PaystackInitResult> {
   const secret = getPaystackSecret();
   if (!secret || secret.length < 10) {
-    throw new Error('PAYSTACK_NOT_CONFIGURED');
+    throw new Error('Paystack billing is not configured.');
   }
 
   const controller = new AbortController();
@@ -177,7 +195,7 @@ export async function initializePaystackTransaction(
       data?: { authorization_url?: string; access_code?: string; reference?: string };
     };
     if (!resp.ok || !json.status || !json.data?.authorization_url) {
-      throw new Error(json.message || `Paystack initialization failed (${resp.status}).`);
+      throw new Error(json.message || 'Paystack initialization failed.');
     }
     return {
       authorizationUrl: json.data.authorization_url,
@@ -205,7 +223,7 @@ export interface PaystackVerifyResult {
 export async function verifyPaystackTransaction(reference: string): Promise<PaystackVerifyResult> {
   const secret = getPaystackSecret();
   if (!secret || secret.length < 10) {
-    throw new Error('PAYSTACK_NOT_CONFIGURED');
+    throw new Error('Paystack billing is not configured.');
   }
 
   const controller = new AbortController();
@@ -236,7 +254,7 @@ export async function verifyPaystackTransaction(reference: string): Promise<Pays
       };
     };
     if (!resp.ok || !json.status || !json.data) {
-      throw new Error(json.message || `Paystack verification failed (${resp.status}).`);
+      throw new Error(json.message || 'Paystack verification failed.');
     }
     return {
       status: json.data.status || 'failed',
@@ -292,7 +310,7 @@ export async function activateSubscriptionFromTransaction(txId: string, meta: { 
     const totalSeats = plan.includedSeats + Math.max(0, tx.extraSeats || 0);
     const monthlyPriceUsd = tx.billingCycle === 'annual' ? Math.max(1, Math.round(tx.amountUsd / 12)) : tx.amountUsd;
     const [existingSub] = await txDb.select().from(s.subscriptions).where(eq(s.subscriptions.organizationId, tx.organizationId)).for('update');
-    if (existingSub && existingSub.status === 'cancelled') throw new Error('Subscription is cancelled; settlement refused (terminal).');
+    if (existingSub && existingSub.status === 'cancelled') throw new Error('This subscription is cancelled, so settlement was refused.');
     // Period-aligned renewal: keep the subscription's own schedule when this is
     // a like-for-like renewal, otherwise settle the new period from today.
     let renewsAt: Date;

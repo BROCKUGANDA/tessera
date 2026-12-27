@@ -18,7 +18,7 @@ const MFA_WINDOW_STEPS = 1;
 function mfaUnconfigured(res: Response): void {
   res.status(503).json({
     configured: false,
-    error: 'MFA secret encryption key (MFA_SECRET_ENCRYPTION_KEY) is not configured.',
+    error: 'MFA is unavailable because its secret encryption key is not configured.',
   });
 }
 
@@ -191,7 +191,7 @@ export function createMfaRouter(): Router {
         res.json({ mfaEnabled: true, valid: true });
         return;
       }
-      res.status(400).json({ error: 'No pending enrollment. Start with POST /me/mfa/enroll.' });
+      res.status(400).json({ error: 'No pending enrollment. Start a new enrollment to continue.' });
     } catch (err) {
       console.error('POST /me/mfa/verify failed:', err instanceof Error ? err.message : err);
       res.status(500).json({ error: 'Unable to verify authenticator code.' });

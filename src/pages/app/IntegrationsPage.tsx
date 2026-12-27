@@ -457,16 +457,6 @@ export function IntegrationsPage() {
                 <Alert tone="warn" title="Environment variables not yet configured">
                   {oauthDialog.data.message}
                 </Alert>
-                <div className="space-y-2">
-                  <p className="font-semibold text-ink">Required server secrets</p>
-                  <div className="flex flex-wrap gap-2">
-                    {(oauthDialog.data.requiredEnvVars || []).map((v) => (
-                      <code key={v} className="rounded-[3px] border border-line bg-surface-muted px-2 py-1 font-mono text-[11px] text-ink">
-                        {v}
-                      </code>
-                    ))}
-                  </div>
-                </div>
               </>
             )}
             <div className="space-y-1 border-t border-line pt-3">

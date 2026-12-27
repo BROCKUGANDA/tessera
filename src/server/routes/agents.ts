@@ -1,3 +1,4 @@
+import { friendlyReason } from './introductions.ts';
 import crypto from 'node:crypto';
 import { Router } from 'express';
 import { and, desc, eq, inArray, or, sql } from 'drizzle-orm';
@@ -114,7 +115,7 @@ export function createAgentsRouter(): Router {
         action: 'agent.updated',
         resourceType: 'agent',
         resourceId: id,
-        summary: `Updated agent "${updated.name}" (autonomy=${updated.autonomyLevel}, status=${updated.status}).`,
+        summary: `Updated agent "${updated.name}" (autonomy=${updated.autonomyLevel}, status=${String(updated.status).replace(/_/g, ' ')}).`,
         correlationId: req.correlationId,
         isDemo: actor.isSandbox,
       });
@@ -271,7 +272,7 @@ export function createAgentsRouter(): Router {
       }
       const check = validateExternalUrl(parsed.data.endpointUrl);
       if (!check.ok) {
-        res.status(400).json({ error: check.reason });
+        res.status(400).json({ error: friendlyReason(check.reason) });
         return;
       }
       if (parsed.data.oauthTokenEndpoint) {
@@ -282,7 +283,7 @@ export function createAgentsRouter(): Router {
         }
       }
       if (parsed.data.isOAuth && (!parsed.data.oauthClientId || !parsed.data.oauthClientSecret || !parsed.data.oauthTokenEndpoint)) {
-        res.status(400).json({ error: 'isOAuth requires oauthClientId, oauthClientSecret, and oauthTokenEndpoint.' });
+        res.status(400).json({ error: 'OAuth sign-in requires the client ID, client secret, and token endpoint.' });
         return;
       }
       const storedSecret = parsed.data.oauthClientSecret
@@ -330,7 +331,7 @@ export function createAgentsRouter(): Router {
       });
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) {
-        res.status(400).json({ error: 'Provide remoteAgentId, sector, and region.' });
+        res.status(400).json({ error: 'Provide the remote agent ID, sector, and region.' });
         return;
       }
 
@@ -349,7 +350,7 @@ export function createAgentsRouter(): Router {
         autonomyLevel: autonomy,
       });
       if (!decision.allowed) {
-        res.status(403).json({ error: decision.reason });
+        res.status(403).json({ error: friendlyReason(decision.reason) });
         return;
       }
 
@@ -705,7 +706,7 @@ export function createAgentsRouter(): Router {
         action: 'consent.revoked',
         resourceType: 'consent_record',
         resourceId: id,
-        summary: `Revoked consent "${row.requestedAction}" for ${row.intendedRecipient}.`,
+        summary: `Revoked consent "${String(row.requestedAction).replace(/_/g, ' ')}" for ${row.intendedRecipient}.`,
         correlationId: req.correlationId,
         isDemo: actor.isSandbox,
       });

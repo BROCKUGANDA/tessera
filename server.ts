@@ -408,7 +408,7 @@ async function start() {
       const allowed: RoleKey[] = ['member', 'relationship_manager', 'org_admin', 'platform_admin'];
       if (!allowed.includes(requested)) {
         res.status(400).json({
-          error: `Persona "${requested}" is not available in the demonstration sandbox. Choose one of: ${allowed.join(', ')}.`,
+          error: `Persona "${requested}" is not available in the demonstration sandbox.`,
         });
         return;
       }
@@ -439,7 +439,7 @@ async function start() {
     const allowed: RoleKey[] = ['member', 'relationship_manager', 'org_admin', 'platform_admin'];
     if (!allowed.includes(requested)) {
       res.status(400).json({
-        error: `Persona "${requested}" is not available in the demonstration sandbox. Choose one of: ${allowed.join(', ')}.`,
+        error: `Persona "${requested}" is not available in the demonstration sandbox.`,
       });
       return;
     }
@@ -512,7 +512,7 @@ async function start() {
         .limit(1);
       if (org && tenantLocked(org.status)) {
         res.status(423).json({
-          error: `Workspace is ${String(org.status).replace(/_/g, ' ')}. Write operations are disabled while data remains available for export.`,
+          error: 'This workspace is locked for writes while its data remains available for export.',
           code: 'TENANT_LOCKED',
         });
         return;

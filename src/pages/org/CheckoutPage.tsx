@@ -16,6 +16,7 @@ import {
   Tag,
 } from 'lucide-react';
 import { apiJson } from '../../lib/firebase';
+import { FOUNDER_EMAIL } from '../../seo/site';
 import {
   BILLING_ADDONS,
   BILLING_PLANS,
@@ -84,7 +85,10 @@ export function CheckoutPage() {
   const [params] = useSearchParams();
   const { pushToast } = useToast();
 
-  const initialPlan = (['professional', 'team', 'network', 'enterprise'].includes(params.get('plan') || '')
+  // Self-serve checkout tiers: Enterprise is custom-quote only (no price, no
+  // checkout) and is refused server-side; an enterprise link falls back to Team.
+  const selfServePlans = (Object.values(BILLING_PLANS).filter((p) => p.monthlyUsd != null).map((p) => p.key) as string[]);
+  const initialPlan = (selfServePlans.includes(params.get('plan') || '')
     ? params.get('plan')
     : 'team') as PlanKey;
   const initialCycle = (params.get('cycle') === 'monthly' ? 'monthly' : 'annual') as BillingCycle;
@@ -390,8 +394,7 @@ export function CheckoutPage() {
       {overview && !overview.isSandbox && !overview.paystackConfigured && (
         <Alert tone="warn" title="Paystack environment key required for live charges">
           You can configure plans, add-ons, and server-calculated quotes below. To initialize live
-          Paystack transactions, configure <code className="font-mono">PAYSTACK_SECRET_KEY</code> and{' '}
-          <code className="font-mono">PAYSTACK_WEBHOOK_SECRET</code> in server environment secrets.
+          Paystack transactions, configure the Paystack secret key and webhook secret in server environment secrets.
         </Alert>
       )}
 
@@ -454,10 +457,10 @@ export function CheckoutPage() {
               </div>
 
               <div className="grid gap-3 sm:grid-cols-2">
-                {(Object.values(BILLING_PLANS)).map((p) => {
+                {(Object.values(BILLING_PLANS).filter((p) => p.monthlyUsd != null)).map((p) => {
                   const selected = p.key === planKey;
                   const cur = CURRENCIES[currency];
-                  const monthlyDisplay = Math.round(p.monthlyUsd * (billingCycle === 'annual' ? 0.8 : 1) * cur.rateFromUsd * 100);
+                  const monthlyDisplay = Math.round(p.monthlyUsd! * (billingCycle === 'annual' ? 0.8 : 1) * cur.rateFromUsd * 100);
                   return (
                     <button
                       key={p.key}
@@ -491,6 +494,16 @@ export function CheckoutPage() {
                     </button>
                   );
                 })}
+              </div>
+              <div className="mt-3 rounded-[5px] border border-line bg-surface p-4 text-left">
+                <p className="text-xs font-semibold text-ink">Enterprise</p>
+                <p className="text-xs text-ink-muted">Custom quote only — dedicated governance, SAML/SCIM readiness, and retention.</p>
+                <a
+                  href={`mailto:${FOUNDER_EMAIL}?subject=Enterprise%20custom%20quote%20%E2%80%94%20Tessera`}
+                  className="mt-2 inline-flex items-center gap-1.5 text-xs font-medium text-accent underline"
+                >
+                  Contact sales for a custom quote
+                </a>
               </div>
             </Surface>
 

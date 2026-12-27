@@ -117,7 +117,7 @@ export const PUBLIC_ROUTES: Record<string, RouteSeoEntry> = {
   '/pricing': {
     title: 'Pricing & Editions — Professional, Team, Network, Enterprise | Tessera',
     description:
-      'Transparent Tessera pricing: Professional $95/mo, Team $490/mo, Network $1,400/mo and Enterprise $4,200/mo. Compare seats, active standing intentions, retention, SSO/SCIM and usage allowances. Never paid introduction priority.',
+      'Transparent Tessera pricing: Professional $95/mo, Team $490/mo, Network $1,400/mo. Enterprise is custom-quote only - contact sales. Compare seats, active standing intentions, retention, SSO/SCIM and usage allowances. Never paid introduction priority.',
     keywords:
       'Tessera pricing, relationship intelligence pricing, private network software pricing, consent platform plans, enterprise SSO plans',
     priority: 0.9,
@@ -241,7 +241,7 @@ function faqJsonLd() {
         name: 'How much does Tessera cost?',
         acceptedAnswer: {
           '@type': 'Answer',
-          text: 'Tessera offers Professional at $95 per month (1 seat), Team at $490 per month (15 seats), Network at $1,400 per month (50 seats) and Enterprise at $4,200 per month (250 seats). Annual billing saves 20%. Tessera never sells introduction priority or ranking boosts.',
+          text: 'Tessera offers Professional at $95 per month (1 seat), Team at $490 per month (15 seats), Network at $1,400 per month (50 seats). Enterprise is custom-quote only - contact sales for a custom quote at founder@aiazimara.com. Annual billing saves 20%. Tessera never sells introduction priority or ranking boosts.',
         },
       },
       {
@@ -289,10 +289,10 @@ function softwareJsonLd() {
     offers: Object.values(BILLING_PLANS).map((plan) => ({
       '@type': 'Offer',
       name: `${plan.name} plan`,
-      price: plan.monthlyUsd,
+      price: plan.monthlyUsd == null ? 'Contact sales - custom quote' : plan.monthlyUsd,
       priceCurrency: 'USD',
       url: `${SITE_ORIGIN}/pricing`,
-      description: `${plan.tagline} Includes ${plan.includedSeats} seats, ${plan.activeIntentsLimit}, ${plan.retentionLabel}.`,
+      description: `${plan.tagline} Includes ${plan.includedSeats} seats, ${plan.activeIntentsLimit}, ${plan.retentionLabel}.${plan.monthlyUsd == null ? ' Custom quote only - contact sales.' : ''}`,
     })),
   };
 }
@@ -330,7 +330,7 @@ function pricingJsonLd() {
     offers: Object.values(BILLING_PLANS).map((plan) => ({
       '@type': 'Offer',
       name: `${plan.name} — ${plan.includedSeats} ${plan.includedSeats === 1 ? 'seat' : 'seats'}`,
-      price: plan.monthlyUsd,
+      price: plan.monthlyUsd == null ? 'Contact sales - custom quote' : plan.monthlyUsd,
       priceCurrency: 'USD',
       availability: 'https://schema.org/InStock',
       url: `${SITE_ORIGIN}/pricing`,

@@ -1,3 +1,4 @@
+import { friendlyReason } from '../routes/introductions.ts';
 import crypto from 'node:crypto';
 import { Router } from 'express';
 import { eq, sql } from 'drizzle-orm';
@@ -64,7 +65,7 @@ export function createRemoteTestAgentRouter(): Router {
 
     const verified = verifySignedPayload(A2A_INTERNAL_SECRET, timestamp, nonce, rawBody, signature);
     if (!verified.ok) {
-      res.status(401).json({ status: 'rejected', error: verified.reason });
+      res.status(401).json({ status: 'rejected', error: friendlyReason(verified.reason) });
       return;
     }
 
@@ -75,7 +76,7 @@ export function createRemoteTestAgentRouter(): Router {
         res.status(409).json({
           status: 'rejected',
           code: 'REPLAY_DETECTED',
-          error: 'Nonce has already been used. Replayed A2A request rejected.',
+          error: 'This request repeats an earlier one and was rejected.',
         });
         return;
       }
@@ -93,12 +94,12 @@ export function createRemoteTestAgentRouter(): Router {
         res.status(409).json({
           status: 'rejected',
           code: 'REPLAY_DETECTED',
-          error: 'Nonce has already been used. Replayed A2A request rejected.',
+          error: 'This request repeats an earlier one and was rejected.',
         });
         return;
       }
       console.error('A2A nonce check failed:', err instanceof Error ? err.message : err);
-      res.status(500).json({ error: 'Nonce verification failed.' });
+      res.status(500).json({ error: 'Request verification failed.' });
       return;
     }
 
@@ -122,7 +123,7 @@ export function createRemoteTestAgentRouter(): Router {
     if (forbidden.length > 0) {
       res.status(403).json({
         status: 'denied',
-        error: `Remote policy forbids requested scopes: ${forbidden.join(', ')}`,
+        error: 'Remote policy forbids the requested scopes.',
       });
       return;
     }
@@ -200,11 +201,11 @@ export async function dispatchA2ADiscovery(params: {
       resourceType: 'remote_agent',
       resourceId: remote.id,
       outcome: 'denied',
-      summary: `Blocked outbound A2A task to untrusted remote agent "${remote.name}" (status: ${remote.trustStatus}).`,
+      summary: `Blocked outbound A2A task to untrusted remote agent "${remote.name}" (status: ${String(remote.trustStatus).replace(/_/g, ' ')}).`,
       correlationId: params.correlationId,
       isDemo: params.isDemo,
     });
-    return { ok: false, status: 403, error: `Remote agent "${remote.name}" is not in trusted status (${remote.trustStatus}).` };
+    return { ok: false, status: 403, error: `Remote agent "${remote.name}" is not trusted for live dispatch.` };
   }
 
   const urlCheck = validateExternalUrl(remote.endpointUrl, {
@@ -239,7 +240,7 @@ export async function dispatchA2ADiscovery(params: {
     return {
       ok: false,
       status: 501,
-      error: `External peer "${remote.name}" requires customer-configured OAuth/mTLS credentials before live dispatch.`,
+      error: `External peer "${remote.name}" requires customer-configured sign-in credentials before live dispatch.`,
     };
   }
   const oauthConfig: OauthClientConfig = {
@@ -359,7 +360,7 @@ export async function dispatchA2ADiscovery(params: {
       };
     }
     if (!outcome) {
-      return { ok: false, status: 504, error: `A2A request to remote agent "${remote.name}" (${params.remoteAgentId}) failed.`, nonce, latencyMs: Date.now() - started };
+      return { ok: false, status: 504, error: `A2A request to remote agent "${remote.name}" failed.`, nonce, latencyMs: Date.now() - started };
     }
     const res = outcome;
     const data = res.data;
@@ -375,7 +376,7 @@ export async function dispatchA2ADiscovery(params: {
       outcome: res.ok ? 'allowed' : 'denied',
       summary: res.ok
         ? `A2A scoped discovery to ${remote.name} returned ${(data as { overlapsFound?: number }).overlapsFound ?? 0} anonymized overlap(s) (nonce ${nonce}).`
-        : `A2A request to ${remote.name} rejected (${res.status}): ${(data as { error?: string }).error ?? 'error'}.`,
+        : `A2A request to ${remote.name} rejected: ${(data as { error?: string }).error ?? 'error'}.`,
       correlationId: params.correlationId,
       isDemo: params.isDemo,
     });

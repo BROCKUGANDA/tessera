@@ -171,9 +171,9 @@ export function AgentControlPage() {
       setA2aResult({ status: res.status, nonce: body.nonce, latencyMs: body.latencyMs, body });
       if (body.nonce) setLastNonce(body.nonce);
       if (res.ok) pushToast('Signed A2A discovery completed with anonymized response.');
-      else if (res.status === 409) pushToast('Replay nonce rejected (HTTP 409) as expected.', 'info');
-      else if (res.status === 403) pushToast('Forbidden scope or untrusted peer denied (HTTP 403).', 'info');
-      else pushToast(`A2A gateway returned HTTP ${res.status}.`, 'danger');
+      else if (res.status === 409) pushToast('Replay nonce rejected as expected.', 'info');
+      else if (res.status === 403) pushToast('Forbidden scope or untrusted peer denied.', 'info');
+      else pushToast('The A2A gateway request failed.', 'danger');
     } catch (err) {
       pushToast(err instanceof Error ? err.message : 'A2A gateway request failed.', 'danger');
     } finally {
@@ -222,7 +222,7 @@ export function AgentControlPage() {
       const body = await res.json().catch(() => ({}));
       setMcpResult({ toolKey, status: res.status, body });
       if (res.ok) pushToast(`MCP tool "${toolKey}" executed cleanly.`);
-      else pushToast(`MCP tool "${toolKey}" denied (HTTP ${res.status}).`, 'info');
+      else pushToast(`MCP tool "${toolKey}" denied.`, 'info');
       await load();
     } catch (err) {
       pushToast(err instanceof Error ? err.message : 'MCP tool request failed.', 'danger');
@@ -429,7 +429,7 @@ export function AgentControlPage() {
                 onClick={() => runA2A()}
               >
                 <RefreshCw className="h-3.5 w-3.5" />
-                <span>Test nonce replay (expect 409)</span>
+                <span>Test nonce replay (expect rejection)</span>
               </Button>
               <Button
                 size="sm"
@@ -438,7 +438,7 @@ export function AgentControlPage() {
                 onClick={() => runA2A({ forbidden: true })}
               >
                 <ShieldAlert className="h-3.5 w-3.5" />
-                <span>Test forbidden scope (expect 403)</span>
+                <span>Test forbidden scope (expect denial)</span>
               </Button>
             </div>
 
@@ -463,7 +463,7 @@ export function AgentControlPage() {
         <div className="space-y-6">
           <p className="max-w-2xl text-xs leading-relaxed text-ink-muted">
             MCP governs your own agent’s internal access to authorized tools and records—strictly
-            separate from A2A. Denied tools return HTTP 403 and record a policy check entry in your
+            separate from A2A. Denied tools are rejected and record a policy check entry in your
             activity chronicle.
           </p>
 

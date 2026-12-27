@@ -16,7 +16,7 @@ Gates: `npm test` 24 pass / 0 fail before and after; `npx tsc --noEmit` clean be
 | 7 | `PATCH /org/policies` let any plan set retention up to 3650d and configure `maxAgentAutonomy` 0–3 | med | retention clamped to plan cap (90/365/730/3650); autonomy ceiling fixed Levels 0–3 for non-Enterprise, configurable 0–3 Enterprise only (pricing row) |
 | 8 | No planKey feature gating anywhere server-side (pricing exclusions were enforced nowhere) | high | gates below return 403 "Feature not included in your X plan (requires Y)" |
 
-Copy that already matched entitlements (verified, no change): HomePage PLANS prices/seats ($95/1, $490/15, $1,400/50, $4,200/250) equal BILLING_PLANS monthlyUsd/includedSeats; PricingPage rows equal includedSeats / extraSeatMonthlyUsd / activeIntentsLimit / retentionLabel / highlights; schema `subscriptions` defaults (network, 50 seats, $1400) equal Network pricing; `admin.ts` plan-change catalog seats equal pricing; "Paid introduction priority Never" holds (no paid-boost endpoint exists).
+Copy that already matched entitlements (verified, no change; Enterprise is now custom-quote only - no self-serve price): HomePage PLANS prices/seats ($95/1, $490/15, $1,400/50, Enterprise custom) equal BILLING_PLANS monthlyUsd/includedSeats; PricingPage rows equal includedSeats / extraSeatMonthlyUsd / activeIntentsLimit / retentionLabel / highlights; schema `subscriptions` defaults (network, 50 seats, $1400) equal Network pricing; `admin.ts` plan-change catalog seats equal pricing; "Paid introduction priority Never" holds (no paid-boost endpoint exists).
 
 ## 2. SeatLimit enforcement (member invites and seat-taking writes) — 402 Payment Required
 

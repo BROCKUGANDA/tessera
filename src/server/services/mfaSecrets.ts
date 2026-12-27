@@ -36,7 +36,7 @@ export function mfaEncryptionConfigured(): boolean {
 
 export function encryptMfaSecret(plaintext: string): string {
   const key = deriveKey();
-  if (!key) throw new Error('MFA_SECRET_ENCRYPTION_KEY is not configured.');
+  if (!key) throw new Error('MFA encryption key is not configured.');
   const iv = crypto.randomBytes(12);
   const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
   const enc = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
@@ -56,7 +56,7 @@ function decryptWithKey(blob: Buffer, key: Buffer): string {
 export function decryptMfaSecret(stored: string): string {
   if (!stored.startsWith(ENVELOPE_PREFIX)) throw new Error('MFA secret envelope malformed.');
   const key = deriveKey();
-  if (!key) throw new Error('MFA_SECRET_ENCRYPTION_KEY is not configured.');
+  if (!key) throw new Error('MFA encryption key is not configured.');
   const blob = Buffer.from(stored.slice(ENVELOPE_PREFIX.length), 'base64');
   if (blob.length < 28) throw new Error('MFA secret envelope truncated.');
   try {

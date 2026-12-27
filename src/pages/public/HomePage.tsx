@@ -31,7 +31,7 @@ const HOME_FAQS = [
   },
   {
     q: 'How much does Tessera cost?',
-    a: 'Professional is $95/month (1 seat), Team $490/month (15 seats), Network $1,400/month (50 seats) and Enterprise $4,200/month (250 seats). Annual billing saves 20%. Every plan includes clear monthly usage allowances and Tessera never sells introduction priority.',
+    a: 'Professional is $95/month (1 seat), Team $490/month (15 seats), Network $1,400/month (50 seats). Enterprise is custom-quote only - contact sales for a custom quote. Annual billing saves 20%. Every plan includes clear monthly usage allowances and Tessera never sells introduction priority.',
   },
   {
     q: 'How do I contact the founder?',
@@ -104,7 +104,7 @@ const PLANS = [
   { name: 'Professional', price: '$95', unit: '/ month', seats: '1 seat', note: 'For independent founders, advisors, and principals.' },
   { name: 'Team', price: '$490', unit: '/ month', seats: 'Up to 15 seats', note: 'Shared org graph with private-by-default boundaries.' },
   { name: 'Network', price: '$1,400', unit: '/ month', seats: 'Up to 50 seats', note: 'For funds, accelerators, and curated member guilds.' },
-  { name: 'Enterprise', price: '$4,200', unit: '/ month', seats: 'Up to 250 seats', note: 'Dedicated governance, SSO/SCIM readiness, and retention controls.' },
+  { name: 'Enterprise', price: 'Custom', unit: 'quote', seats: 'Up to 250 seats', note: 'Dedicated governance, SSO/SCIM readiness, and retention controls - contact sales.' },
 ];
 
 export function HomePage() {

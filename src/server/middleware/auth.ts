@@ -341,7 +341,7 @@ export function requireRole(...allowed: RoleKey[]) {
       !((req.originalUrl || req.path || '').split('?')[0].includes('/platform/'))
     ) {
       res.status(403).json({
-        error: `Access denied. Required role: ${allowed.join(' or ')}.`,
+        error: "You don't have permission for this area.",
       });
       return;
     }
@@ -356,7 +356,7 @@ export function requireRole(...allowed: RoleKey[]) {
       return;
     }
     res.status(403).json({
-      error: `Access denied. Required role: ${allowed.join(' or ')}.`,
+      error: "You don't have permission for this area.",
     });
   };
 }

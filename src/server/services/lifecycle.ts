@@ -9,6 +9,7 @@ import { syncSeatsUsed } from './entitlements.ts';
 import { planRetentionCapDays } from '../../domain/entitlements.ts';
 import type { PlanKey } from '../../domain/billingAndTools.ts';
 import { computeAuditEventHash } from '../../domain/securityGuards.ts';
+import { trialWindowEndsAt } from '../../domain/subscriptionAccess.ts';
 
 function positiveDays(raw: string | undefined, fallback: number): number {
   const value = Number(raw || fallback);
@@ -272,7 +273,7 @@ export async function runLifecycleJobs(now: Date = new Date(), purgesEnabled: bo
           result.billingTransitions += 1;
           continue;
         }
-        const trialEnd = sub.trialEndsAt instanceof Date ? sub.trialEndsAt : renewsAt;
+        const trialEnd = trialWindowEndsAt(sub) ?? renewsAt;
         if (sub.status === 'trial' && trialEnd.getTime() <= now.getTime()) {
           // Trial ended without a paid plan: cancel (never past_due) so the tenant
           // loses platform access immediately - no free fallback retry window.

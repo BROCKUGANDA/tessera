@@ -25,7 +25,7 @@ Verified live (local dev, sandbox personas minted with a pinned `SANDBOX_SESSION
 | request | result |
 |---|---|
 | `GET /api/v1/platform/metrics`, no auth | **401** `{"error":"Authentication required. Please sign in."}` |
-| `GET /api/v1/platform/metrics`, `member` persona bearer | **403** `Access denied. Required role: platform_admin.` |
+| `GET /api/v1/platform/metrics`, `member` persona bearer | **403** `You don't have permission for this area.` |
 | `GET /api/v1/platform/metrics`, `platform_admin` persona bearer | **200** Prometheus text, `Content-Type: text/plain; charset=utf-8; version=0.0.4`, `Cache-Control: no-store` |
 
 Workspace API-key auth resolves role `member` / `platformRole 'user'`, so key-authenticated scrapes
