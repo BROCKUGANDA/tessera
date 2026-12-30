@@ -61,6 +61,31 @@ const idParamSchema = z.object({
   id: z.string().min(1).max(256).refine((v) => !/[\x00-\x1f\x7f]/.test(v), { message: 'Identifier contains invalid characters.' }),
 });
 
+/** The actor's own participant role on a proposal (null when not a participant). Sandbox previews return null. */
+async function participantRoleFor(
+  actor: AuthedRequest['actor'],
+  proposalId: string,
+): Promise<'requester' | 'counterparty' | 'connector' | null> {
+  if (!actor || actor.isSandbox) return null;
+  const [row] = await db
+    .select({ role: s.introductionParticipants.role })
+    .from(s.introductionParticipants)
+    .where(
+      and(
+        eq(s.introductionParticipants.proposalId, proposalId),
+        or(
+          eq(s.introductionParticipants.userId, actor.userId),
+          and(
+            isNull(s.introductionParticipants.userId),
+            eq(sql`lower(${s.introductionParticipants.email})`, String(actor.email || '').toLowerCase()),
+          ),
+        ),
+      ),
+    )
+    .limit(1);
+  return row ? (row.role as 'requester' | 'counterparty' | 'connector') : null;
+}
+
 export function createIntroductionsRouter(): Router {
   const router = Router();
 
@@ -1388,11 +1413,19 @@ export function createIntroductionsRouter(): Router {
         res.status(409).json({ error: 'Contact sharing can only be changed after mutual identity reveal.' });
         return;
       }
+      // Consent is per participant: only a participant may flip their OWN contact-sharing
+      // flag (sandbox previews keep acting as the requester) (R3-F-02).
+      const myRole = await participantRoleFor(actor, proposalId);
+      if (!actor.isSandbox && !myRole) {
+        res.status(403).json({ error: 'Only a participant of this introduction may change contact sharing.' });
+        return;
+      }
+      const shareRole = myRole || 'requester';
 
       await db
         .update(s.introductionParticipants)
         .set({ contactShared: share })
-        .where(and(eq(s.introductionParticipants.proposalId, proposalId), eq(s.introductionParticipants.role, 'requester')));
+        .where(and(eq(s.introductionParticipants.proposalId, proposalId), eq(s.introductionParticipants.role, shareRole)));
 
       await appendAuditEvent({
         organizationId: actor.organizationId,
@@ -1441,13 +1474,18 @@ export function createIntroductionsRouter(): Router {
         res.status(404).json({ error: 'Introduction room is not open yet.' });
         return;
       }
+      const myRole = await participantRoleFor(actor, proposalId);
+      if (!actor.isSandbox && !myRole) {
+        res.status(403).json({ error: 'Only a participant of this introduction may post in its room.' });
+        return;
+      }
 
       const [msg] = await db
         .insert(s.introductionMessages)
         .values({
           id: `msg_${crypto.randomBytes(6).toString('hex')}`,
           roomId: room.id,
-          senderRole: 'requester',
+          senderRole: myRole || 'requester',
           senderName: actor.displayName,
           body,
         })
@@ -1483,8 +1521,15 @@ export function createIntroductionsRouter(): Router {
         .select()
         .from(s.introductionProposals)
         .where(and(eq(s.introductionProposals.id, proposalId), eq(s.introductionProposals.organizationId, actor.organizationId)));
-      if (!proposal || !isRevealedState(proposal.state as IntroductionState)) {
+      // Only an active (or already-scheduled) introduction may be scheduled: a completed
+      // one must never re-enter meeting_scheduled (R3-F-04).
+      if (!proposal || !(proposal.state === 'introduction_active' || proposal.state === 'meeting_scheduled')) {
         res.status(409).json({ error: 'Introduction must be active before scheduling.' });
+        return;
+      }
+      const myRole = await participantRoleFor(actor, proposalId);
+      if (!actor.isSandbox && !myRole) {
+        res.status(403).json({ error: 'Only a participant of this introduction may schedule it.' });
         return;
       }
       await db
@@ -1534,10 +1579,16 @@ export function createIntroductionsRouter(): Router {
         res.status(409).json({ error: 'Feedback is only available for active introductions.' });
         return;
       }
+      // Only a participant may write feedback, and only on their own participant row (R3-F-05).
+      const myRole = await participantRoleFor(actor, proposalId);
+      if (!actor.isSandbox && !myRole) {
+        res.status(403).json({ error: 'Only a participant of this introduction may leave feedback.' });
+        return;
+      }
       await db
         .update(s.introductionParticipants)
         .set({ feedbackRating: parsed.data.rating, feedbackNote: parsed.data.note })
-        .where(and(eq(s.introductionParticipants.proposalId, proposalId), eq(s.introductionParticipants.role, 'requester')));
+        .where(and(eq(s.introductionParticipants.proposalId, proposalId), eq(s.introductionParticipants.role, myRole || 'requester')));
       if (parsed.data.markCompleted) {
         await db
           .update(s.introductionProposals)
@@ -1565,6 +1616,11 @@ export function createIntroductionsRouter(): Router {
       const projected = await loadProjectedProposal(proposalId, actor.organizationId, actor);
       if (!projected || !projected.isRevealed) {
         res.status(409).json({ error: 'Introduction brief can only be generated after mutual reveal.' });
+        return;
+      }
+      const myRole = await participantRoleFor(actor, proposalId);
+      if (!actor.isSandbox && !myRole) {
+        res.status(403).json({ error: 'Only a participant of this introduction may generate its brief.' });
         return;
       }
       const result = await draftIntroBriefWithAi({

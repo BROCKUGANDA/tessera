@@ -54,6 +54,8 @@ export interface AuthActor {
   isSandbox: boolean;
   sandboxPersona?: RoleKey;
   accountStatus?: 'active' | 'deactivated' | 'pending_deletion';
+  /** Session row id of the presented session JWT (kept alive on account deletion-request). */
+  sessionId?: string;
 }
 
 export interface AuthedRequest extends Request {
@@ -347,6 +349,7 @@ export async function requireAuth(
           platformRole: isAdmin ? 'platform_admin' : 'user',
           isSandbox: false,
           accountStatus: (userRow.status as AuthActor['accountStatus']) || 'active',
+          sessionId: typeof sessionClaims.sid === 'string' ? sessionClaims.sid : undefined,
         };
         next();
         return;

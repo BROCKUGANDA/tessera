@@ -25,6 +25,7 @@ const EXEMPT_PREFIXES = [
   '/api/v1/me',
   '/api/v1/billing',
   '/api/v1/platform',
+  '/api/v1/privacy',
   '/auth/',
 ];
 

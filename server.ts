@@ -544,11 +544,17 @@ async function start() {
         .where(eq(s.organizations.id, actor.organizationId))
         .limit(1);
       if (org && tenantLocked(org.status)) {
-        res.status(423).json({
-          error: 'This workspace is locked for writes while its data remains available for export.',
-          code: 'TENANT_LOCKED',
-        });
-        return;
+        // The offboarding request locks writes, but cancelling that same request must
+        // stay reachable for the org admin - otherwise the workspace is purged after
+        // the grace period with no way back (R3-F-01 / R3-D-03).
+        const allowedWhileLocked = req.path.startsWith('/org/deletion/cancel');
+        if (!allowedWhileLocked) {
+          res.status(423).json({
+            error: 'This workspace is locked for writes while its data remains available for export.',
+            code: 'TENANT_LOCKED',
+          });
+          return;
+        }
       }
       next();
     } catch (err) {

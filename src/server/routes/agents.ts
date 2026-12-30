@@ -1,7 +1,7 @@
 import { friendlyReason } from './introductions.ts';
 import crypto from 'node:crypto';
 import { Router } from 'express';
-import { and, desc, eq, inArray, or, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, ne, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { firstFieldMessage } from '../zodFriendly.ts';
 import { db } from '../../db/index.ts';
@@ -756,6 +756,31 @@ export function createAgentsRouter(): Router {
         .update(s.consentRecords)
         .set({ revocationState: 'revoked' })
         .where(eq(s.consentRecords.id, id));
+      // Revoking an approval consent must withdraw the linked participant approval:
+      // otherwise the state machine still counts the participant as approved and can
+      // reveal identities on consent the user already revoked (R3-D-04). After a
+      // reveal the disclosure cannot be recalled, so the approval is left intact.
+      const approveMatch = /^approve_(requester|counterparty|connector)_v(\d+)$/.exec(String(row.requestedAction || ''));
+      if (approveMatch && row.proposalId) {
+        const [proposalRow] = await db
+          .select({ state: s.introductionProposals.state })
+          .from(s.introductionProposals)
+          .where(eq(s.introductionProposals.id, row.proposalId))
+          .limit(1);
+        const revealedStates = ['introduction_active', 'meeting_scheduled', 'completed'];
+        if (proposalRow && !revealedStates.includes(String(proposalRow.state))) {
+          await db
+            .update(s.introductionParticipants)
+            .set({ approvalStatus: 'pending', approvedVersion: null })
+            .where(
+              and(
+                eq(s.introductionParticipants.proposalId, row.proposalId),
+                eq(s.introductionParticipants.role, approveMatch[1]),
+                eq(s.introductionParticipants.approvedVersion, Number(approveMatch[2])),
+              ),
+            );
+        }
+      }
       await db.insert(s.consentRevocations).values({
         id: `crev_${crypto.randomBytes(6).toString('hex')}`,
         consentRecordId: id,
@@ -850,7 +875,13 @@ export function createAgentsRouter(): Router {
       const scheduledFor = scheduledDeletionAt(now);
       const [updated] = await db.update(s.users).set({ status: 'pending_deletion', updatedAt: now }).where(and(eq(s.users.id, actor.userId), eq(s.users.status, 'active'))).returning({ id: s.users.id, email: s.users.email, displayName: s.users.displayName });
       if (!updated) { res.status(409).json({ error: 'Account deletion request could not be filed (account not active).' }); return; }
-      await db.update(s.sessions).set({ revoked: true }).where(eq(s.sessions.userId, actor.userId));
+      // Keep the caller's current session alive so the grace-period cancel stays
+      // reachable (R3-D-02): revoking every session plus sign-in rejecting
+      // pending_deletion made deletion-cancel impossible. Other sessions die now.
+      await db
+        .update(s.sessions)
+        .set({ revoked: true })
+        .where(actor.sessionId ? and(eq(s.sessions.userId, actor.userId), ne(s.sessions.id, actor.sessionId)) : eq(s.sessions.userId, actor.userId));
       await db.update(s.consentRecords).set({ revocationState: 'revoked' }).where(and(eq(s.consentRecords.userId, actor.userId), eq(s.consentRecords.revocationState, 'active')));
       await db.update(s.suppressionRules).set({ active: false }).where(and(eq(s.suppressionRules.organizationId, actor.organizationId), eq(s.suppressionRules.subjectKey, actor.userId)));
       await appendAuditEvent({ organizationId: actor.organizationId, actorUserId: actor.userId, actorLabel: actor.displayName, action: 'privacy.account_deletion_requested', resourceType: 'user', resourceId: actor.userId, outcome: 'allowed', summary: `Account deletion requested; writes disabled immediately, purge scheduled for ${scheduledFor.toISOString()}.${reason ? ` Reason: ${reason}` : ''}`, correlationId: req.correlationId, isDemo: false });

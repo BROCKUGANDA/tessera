@@ -420,8 +420,16 @@ export function createAdminRouter(): Router {
       const actor = req.actor!;
       const [updated] = await db.update(s.organizations).set({ status: 'active', updatedAt: new Date() }).where(and(eq(s.organizations.id, actor.organizationId), eq(s.organizations.status, 'pending_deletion'))).returning();
       if (!updated) { res.status(409).json({ error: 'No pending offboarding request exists for this organization.' }); return; }
-      await appendAuditEvent({ organizationId: actor.organizationId, actorUserId: actor.userId, actorLabel: actor.displayName, action: 'organization.offboarding_cancelled', resourceType: 'organization', resourceId: actor.organizationId, summary: 'Cancelled pending organization offboarding before purge.', correlationId: req.correlationId });
-      res.json({ organization: updated });
+      // Reverse what the request changed where possible (R3-F-10): re-activate webhook
+      // endpoints. Revoked API keys and invitations are hashed/revoked irreversibly -
+      // admins must reissue and re-invite; the response says so instead of pretending.
+      const restoredWebhooks = await db
+        .update(s.webhookEndpoints)
+        .set({ active: true })
+        .where(and(eq(s.webhookEndpoints.organizationId, actor.organizationId), eq(s.webhookEndpoints.active, false)))
+        .returning({ id: s.webhookEndpoints.id });
+      await appendAuditEvent({ organizationId: actor.organizationId, actorUserId: actor.userId, actorLabel: actor.displayName, action: 'organization.offboarding_cancelled', resourceType: 'organization', resourceId: actor.organizationId, summary: `Cancelled pending organization offboarding before purge. Restored ${restoredWebhooks.length} webhook endpoint(s); revoked API keys and invitations remain revoked and must be reissued.`, correlationId: req.correlationId });
+      res.json({ organization: updated, restoredWebhooks: restoredWebhooks.length, note: 'Revoked API keys and invitations are not restorable; reissue them after cancelling.' });
     } catch { res.status(500).json({ error: 'Unable to cancel organization offboarding.' }); }
   });
 
