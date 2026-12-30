@@ -16,6 +16,7 @@ import {
   Tag,
 } from 'lucide-react';
 import { apiJson } from '../../lib/firebase';
+import { useAuth } from '../../lib/auth';
 import { founderContactEmail } from '../../seo/site';
 import {
   formatCurrencyMinor,
@@ -87,6 +88,7 @@ const CHANNELS: Array<{ key: PaystackChannel; label: string; desc: string; icon:
 export function CheckoutPage() {
   const [params] = useSearchParams();
   const { pushToast } = useToast();
+  const { refreshMe } = useAuth();
 
   // Self-serve checkout tiers come from the database catalog; Free has no
   // checkout and Enterprise is custom-quote only.
@@ -240,6 +242,9 @@ export function CheckoutPage() {
           setLiveSession(null);
           pushToast('Payment verified.', 'ok');
           await loadOverview();
+          // G-02: refresh the auth `/me` snapshot so the locked-out banner and
+          // upgrade gate clear without a full page reload.
+          await refreshMe().catch(() => null);
         } else {
           pushToast(res.message || 'Payment not yet settled.', 'info');
         }
@@ -359,6 +364,8 @@ export function CheckoutPage() {
       });
       pushToast(`Sandbox invoice ${res.invoice.invoiceNumber} settled.`, 'ok');
       await loadOverview();
+      // G-02: same auth refresh after sandbox settlement.
+      await refreshMe().catch(() => null);
     } catch (err) {
       setCheckoutError(err instanceof Error ? err.message : 'Sandbox completion failed.');
     } finally {
