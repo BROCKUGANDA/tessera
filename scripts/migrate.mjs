@@ -73,6 +73,17 @@ async function main() {
   const BASELINE = '20261219_000000_baseline_schema.sql';
   const applied = [];
   const sha256OfFile = (file) => createHash('sha256').update(readFileSync(join(migrationsDir, file))).digest('hex');
+  for (const row of ledger) {
+    if (!files.includes(row.name)) continue;
+    const sha = sha256OfFile(row.name);
+    if (!row.file_sha256) {
+      // R3-A-11 / R3-I-02: backfill checksum rows written by the old runner, then
+      // every subsequent run can verify the ledger is an unbroken chain.
+      await client.query('UPDATE public.schema_migrations SET file_sha256 = $2 WHERE name = $1', [row.name, sha]);
+    } else if (row.file_sha256 !== sha) {
+      throw new Error(`Migration checksum mismatch for ${row.name}: ledger ${row.file_sha256} != file ${sha}`);
+    }
+  }
   for (const file of files) {
     if (already.has(file)) continue;
     const sqlText = readFileSync(join(migrationsDir, file), 'utf8');
