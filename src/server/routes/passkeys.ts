@@ -398,24 +398,13 @@ export function createPasskeysRouter(): Router {
         return;
       }
       const user = await findUserByEmail(email);
-      let allowCredentials: { id: string; transports?: string[] }[] = [];
-      let orgId: string | null = null;
-      let userId: string | null = null;
-      if (user) {
-        userId = user.id;
-        orgId = user.activeOrganizationId ?? null;
-        if (orgId) {
-          await scopeRequestTenant(orgId);
-          const rows = await db
-            .select({ credentialId: s.webauthnCredentials.credentialId, transports: s.webauthnCredentials.transports })
-            .from(s.webauthnCredentials)
-            .where(and(eq(s.webauthnCredentials.userId, user.id), eq(s.webauthnCredentials.organizationId, orgId)));
-          allowCredentials = rows.map((r) => ({ id: r.credentialId, transports: (r.transports as string[]) ?? [] }));
-        }
-      }
+      const orgId: string | null = user ? (user.activeOrganizationId ?? null) : null;
+      const userId: string | null = user ? user.id : null;
+      // B-06: never reveal whether this email has a passkey. Returning per-user
+      // allowCredentials before authentication is an account-enumeration oracle;
+      // authenticators discover resident credentials by RP ID instead.
       const options = await generateAuthenticationOptions({
         rpID: RP_ID,
-        allowCredentials: allowCredentials.length > 0 ? allowCredentials : undefined,
         userVerification: 'preferred',
         timeout: 60000,
       });
