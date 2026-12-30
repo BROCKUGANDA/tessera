@@ -1795,3 +1795,71 @@ export const serviceHealthSamples = pgTable(
   },
   (t) => [index('idx_service_health_sampled_at').on(t.sampledAt)],
 );
+
+// CR-012 shared security state (global; no organization_id / no RLS).
+export const rateLimitBuckets = pgTable(
+  'rate_limit_buckets',
+  {
+    bucketKey: text('bucket_key').primaryKey(),
+    capacity: doublePrecision('capacity').notNull(),
+    refillPerSecond: doublePrecision('refill_per_second').notNull(),
+    tokens: doublePrecision('tokens').notNull(),
+    lastRefill: timestamp('last_refill', { withTimezone: true }).notNull().defaultNow(),
+    lastUsed: timestamp('last_used', { withTimezone: true }).notNull().defaultNow(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  },
+  (t) => [index('idx_rate_limit_buckets_expires').on(t.expiresAt)],
+);
+
+export const authLockoutRecords = pgTable('auth_lockout_records', {
+  keyHash: text('key_hash').primaryKey(),
+  failures: integer('failures').notNull().default(0),
+  windowStartedAt: timestamp('window_started_at', { withTimezone: true }).notNull(),
+  lockedUntil: timestamp('locked_until', { withTimezone: true }),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const totpStepWatermarks = pgTable('totp_step_watermarks', {
+  userId: text('user_id')
+    .primaryKey()
+    .references(() => users.id, { onDelete: 'cascade' }),
+  lastStep: bigint('last_step', { mode: 'number' }).notNull(),
+  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const mfaChallengeConsumed = pgTable(
+  'mfa_challenge_consumed',
+  {
+    jti: text('jti').primaryKey(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  },
+  (t) => [index('idx_mfa_challenge_consumed_expires').on(t.expiresAt)],
+);
+
+// CR-015 durable email outbox (global worker table).
+export const emailOutbox = pgTable(
+  'email_outbox',
+  {
+    id: text('id').primaryKey(),
+    label: text('label').notNull(),
+    recipient: text('recipient').notNull(),
+    subject: text('subject').notNull(),
+    htmlBody: text('html_body').notNull(),
+    textBody: text('text_body'),
+    status: text('status').notNull().default('pending'),
+    attempts: integer('attempts').notNull().default(0),
+    maxAttempts: integer('max_attempts').notNull().default(5),
+    nextAttemptAt: timestamp('next_attempt_at', { withTimezone: true }).notNull().defaultNow(),
+    lockedUntil: timestamp('locked_until', { withTimezone: true }),
+    lastError: text('last_error'),
+    providerMessageId: text('provider_message_id'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    sentAt: timestamp('sent_at', { withTimezone: true }),
+    deadLetteredAt: timestamp('dead_lettered_at', { withTimezone: true }),
+  },
+  (t) => [
+    index('idx_email_outbox_due').on(t.status, t.nextAttemptAt),
+    index('idx_email_outbox_created').on(t.createdAt),
+  ],
+);
