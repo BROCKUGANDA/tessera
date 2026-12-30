@@ -16,3 +16,8 @@ test('administrator bootstrap rejects an unverified or mismatched email', () => 
 test('administrator bootstrap normalizes an explicitly configured verified email', () => {
   assert.equal(shouldBootstrapPlatformAdmin(' OWNER@EXAMPLE.COM ', true, 'owner@example.com'), true);
 });
+
+test('administrator bootstrap only applies while no platform admin exists (R3-B-09)', () => {
+  assert.equal(shouldBootstrapPlatformAdmin('owner@example.com', true, 'owner@example.com', false), false);
+  assert.equal(shouldBootstrapPlatformAdmin('owner@example.com', true, 'owner@example.com', true), true);
+});

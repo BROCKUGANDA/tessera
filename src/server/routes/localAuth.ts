@@ -324,10 +324,17 @@ export function createLocalAuthRouter(): Router {
         return;
       }
       await db.update(s.users).set({ emailVerified: true, updatedAt: new Date() }).where(eq(s.users.id, userRow.id));
-      // Verified email granted platform-admin only when creating a new account:
-      // promote exactly once, and never re-promote an account that already holds
-      // (or held) the platform role.
-      const promoted = shouldBootstrapPlatformAdmin(userRow.email, true) && userRow.platformRole === 'user';
+      // Verified email granted platform-admin only when creating the first admin
+      // account; once any platform admin exists, a matching email is never
+      // silently promoted (R3-B-09).
+      const [existingAdmin] = await db
+        .select({ id: s.users.id })
+        .from(s.users)
+        .where(eq(s.users.platformRole, 'platform_admin'))
+        .limit(1);
+      const promoted =
+        shouldBootstrapPlatformAdmin(userRow.email, true, process.env['PLATFORM_ADMIN_EMAIL'], !existingAdmin) &&
+        userRow.platformRole === 'user';
       if (promoted) {
         await db.update(s.users).set({ platformRole: 'platform_admin' }).where(eq(s.users.id, userRow.id));
       }
