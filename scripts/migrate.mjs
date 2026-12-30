@@ -70,11 +70,27 @@ async function main() {
   const files = readdirSync(migrationsDir)
     .filter((f) => f.endsWith('.sql'))
     .sort();
+  const BASELINE = '20261219_000000_baseline_schema.sql';
   const applied = [];
   const sha256OfFile = (file) => createHash('sha256').update(readFileSync(join(migrationsDir, file))).digest('hex');
   for (const file of files) {
     if (already.has(file)) continue;
     const sqlText = readFileSync(join(migrationsDir, file), 'utf8');
+    if (file === BASELINE && !dryRun) {
+      // R3-I-01: databases provisioned before the baseline ledger existed already
+      // contain the schema. Record the baseline as applied instead of re-running
+      // 127 CREATE TABLE statements; a genuinely fresh database has no organizations
+      // table and executes the baseline normally.
+      const existing = await client.query("SELECT to_regclass('public.organizations') AS name");
+      if (existing.rows[0]?.name) {
+        await client.query(
+          'INSERT INTO public.schema_migrations (name, file_sha256) VALUES ($1, $2) ON CONFLICT (name) DO NOTHING',
+          [file, sha256OfFile(file)],
+        );
+        applied.push({ file, applied: false, reason: 'existing schema; baseline marked applied' });
+        continue;
+      }
+    }
     if (dryRun) {
       applied.push({ file, dryRun: true });
       continue;
@@ -82,7 +98,10 @@ async function main() {
     await client.query('BEGIN');
     try {
       await client.query(sqlText);
-      await client.query('INSERT INTO public.schema_migrations (name) VALUES ($1) ON CONFLICT DO NOTHING', [file]);
+      await client.query(
+        'INSERT INTO public.schema_migrations (name, file_sha256) VALUES ($1, $2) ON CONFLICT (name) DO NOTHING',
+        [file, sha256OfFile(file)],
+      );
       await client.query('COMMIT');
       applied.push({ file, applied: true });
     } catch (err) {
