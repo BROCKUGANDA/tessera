@@ -36,8 +36,12 @@ export function reconcilePaystackSettlements(
   localRecords: readonly SettlementRecord[],
   remoteRecords: readonly SettlementRecord[],
 ): ReconciliationSummary {
-  const localSettled = localRecords.filter((r) => r.status === 'success');
-  const remoteSettled = remoteRecords.filter((r) => r.status === 'success');
+  // R3-C-10: a refunded local transaction still corresponds to a settled Paystack
+  // charge (refund is a separate adjustment row). Excluding it made every refund
+  // look like a missing_in_ledger mismatch.
+  const settledStatuses = new Set(['success', 'refunded', 'partially_refunded']);
+  const localSettled = localRecords.filter((r) => settledStatuses.has(r.status));
+  const remoteSettled = remoteRecords.filter((r) => settledStatuses.has(r.status));
   const localByRef = new Map(localSettled.map((r) => [r.reference, r]));
   const remoteByRef = new Map(remoteSettled.map((r) => [r.reference, r]));
   const mismatches: ReconciliationMismatch[] = [];

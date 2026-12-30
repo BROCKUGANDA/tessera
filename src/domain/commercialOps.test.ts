@@ -64,6 +64,17 @@ test('finance reconciliation detects amount, currency, and missing ledger mismat
   ]);
 });
 
+test('finance reconciliation includes refunded local rows instead of flagging missing-in-ledger (R3-C-10)', () => {
+  const result = reconcilePaystackSettlements(
+    [{ reference: 'refunded-1', status: 'refunded', amountMinor: 1000, currency: 'USD' }],
+    [{ reference: 'refunded-1', status: 'success', amountMinor: 1000, currency: 'USD' }],
+  );
+  assert.equal(result.localSettled, 1);
+  assert.equal(result.remoteSettled, 1);
+  assert.equal(result.matched, 1);
+  assert.equal(result.reconciled, true);
+});
+
 test('AI cost computation prices Gemini Helium input, cached input, output and thinking tokens', () => {
   assert.equal(AI_MODEL_PRICES[DEFAULT_AI_MODEL].inputPerMillionUsd, 1.5);
   assert.equal(AI_MODEL_PRICES[DEFAULT_AI_MODEL].cachedInputPerMillionUsd, 0.075);
