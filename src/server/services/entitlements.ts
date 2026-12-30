@@ -100,29 +100,7 @@ export interface SeatUsage {
 }
 
 export async function seatUsage(organizationId: string): Promise<SeatUsage> {
-  return bypassScope(async () => {
-  const ent = await loadEntitlement(organizationId);
-  const capacity = Math.max(0, ent ? ent.seatLimit : 0);
-
-  const memberRows = await db
-    .select({ roleKey: s.organizationMembers.roleKey, status: s.organizationMembers.status })
-    .from(s.organizationMembers)
-    .where(eq(s.organizationMembers.organizationId, organizationId));
-  const activeSeats = memberRows.filter((m) => m.status === 'active' && roleConsumesSeat(m.roleKey)).length;
-
-  const invRows = await db
-    .select({ roleKey: s.workspaceInvitations.roleKey, status: s.workspaceInvitations.status })
-    .from(s.workspaceInvitations)
-    .where(eq(s.workspaceInvitations.organizationId, organizationId));
-  const pendingSeats = invRows.filter((i) => i.status === 'pending' && roleConsumesSeat(i.roleKey)).length;
-
-  return {
-    capacity,
-    activeSeats,
-    pendingSeats,
-    available: Math.max(0, capacity - activeSeats - pendingSeats),
-  };
-  });
+  return bypassScope(() => seatUsageOn(db, organizationId));
 }
 
 async function seatUsageOn(q: typeof db, organizationId: string): Promise<SeatUsage> {
@@ -134,10 +112,18 @@ async function seatUsageOn(q: typeof db, organizationId: string): Promise<SeatUs
     .where(eq(s.organizationMembers.organizationId, organizationId));
   const activeSeats = memberRows.filter((m) => m.status === 'active' && roleConsumesSeat(m.roleKey)).length;
   const invRows = await q
-    .select({ roleKey: s.workspaceInvitations.roleKey, status: s.workspaceInvitations.status })
+    .select({ roleKey: s.workspaceInvitations.roleKey, status: s.workspaceInvitations.status, expiresAt: s.workspaceInvitations.expiresAt })
     .from(s.workspaceInvitations)
     .where(eq(s.workspaceInvitations.organizationId, organizationId));
-  const pendingSeats = invRows.filter((i) => i.status === 'pending' && roleConsumesSeat(i.roleKey)).length;
+  const nowMs = Date.now();
+  // C-05: an expired pending invitation has not been swept yet but must not keep
+  // reserving a seat; otherwise abandoned invites silently block paid seats.
+  const pendingSeats = invRows.filter(
+    (i) =>
+      i.status === 'pending' &&
+      roleConsumesSeat(i.roleKey) &&
+      new Date(i.expiresAt).getTime() > nowMs,
+  ).length;
   return { capacity, activeSeats, pendingSeats, available: Math.max(0, capacity - activeSeats - pendingSeats) };
 }
 
