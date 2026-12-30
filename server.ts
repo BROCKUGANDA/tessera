@@ -179,6 +179,11 @@ async function start() {
     createResendWebhookHandler(),
   );
 
+  // Inbound A2A test-agent webhook verifies HMAC over raw bytes. It must be
+  // mounted before global express.json or the signature sees re-serialized JSON
+  // (R3-A-06).
+  app.use('/api/a2a/remote-test-agent', express.raw({ type: 'application/json', limit: '1mb' }), createRemoteTestAgentRouter());
+
   app.use(express.json({ limit: '1mb' }));
   // First-party email/password auth endpoints (public, rate-limited inside).
   app.use('/api/public/auth', createLocalAuthRouter());
@@ -513,10 +518,6 @@ async function start() {
     }
   });
 
-  // Independently operated local A2A remote test agent
-  // Raw bytes kept for inbound HMAC verification (raw-bytes signatures fail over re-serialized JSON).
-  app.use('/api/a2a/remote-test-agent', express.raw({ type: 'application/json', limit: '1mb' }), createRemoteTestAgentRouter());
-
   // SCIM 2.0 provisioning API (bearer-token authenticated, tenant-scoped)
   app.use('/api/scim/v2', rateLimit({ capacity: 120, refillPerSecond: 3 }), createScimRouter());
 
@@ -524,7 +525,11 @@ async function start() {
   app.use('/api/v1', createPasskeysRouter());
 
   // Protected versioned API
-  const apiLimiter = rateLimit({ capacity: 240, refillPerSecond: 8 });
+  // R3-A-08: the shared limiter runs before prefix auth/role guards so failed
+  // authentication cannot be used to probe /org or /platform without consuming a
+  // token, and it is mounted once for every /api/v1 request.
+  const apiLimiter = rateLimit({ name: 'api.v1', capacity: 240, refillPerSecond: 8 });
+  app.use('/api/v1', apiLimiter);
   // Defense-in-depth: block non-admin users from admin/platform route prefixes.
   // `/org/support` is intentionally available to every workspace member so
   // they can open a support case without an administrator account.
@@ -580,7 +585,7 @@ async function start() {
   // Mount the limiter and auth once, then compose the routers. Previously the
   // limiter/auth pair was repeated on every router mount, consuming one token
   // per skipped router (up to 11 tokens for requests handled by later routers).
-  app.use('/api/v1', apiLimiter, requireAuthScoped, tenantWriteGate, subscriptionAccessGate);
+  app.use('/api/v1', requireAuthScoped, tenantWriteGate, subscriptionAccessGate);
   app.use('/api/v1', createCoreRouter());
   app.use('/api/v1', createDiscoveryRouter());
   app.use('/api/v1', createIntroductionsRouter());
