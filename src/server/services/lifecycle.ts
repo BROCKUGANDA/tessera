@@ -276,6 +276,15 @@ export async function runLifecycleJobs(now: Date = new Date(), purgesEnabled: bo
               }
             }
           }
+          if (sub.status === 'active' && !sub.cancelAtPeriodEnd && renewsAt.getTime() <= now.getTime()) {
+            // A paid period ended and no renewal charge/failure webhook arrived: stop
+            // granting access forever. past_due keeps the dunning grace window
+            // (subscriptionAccess) and the past_due branch below then cancels it (R3-C-03).
+            await sys.update(s.subscriptions).set({ status: 'past_due', updatedAt: now }).where(eq(s.subscriptions.id, sub.id));
+            await appendAuditEvent({ organizationId: sub.organizationId, actorLabel: 'Lifecycle worker', action: 'billing.renewal_lapsed', resourceType: 'subscription', resourceId: sub.id, summary: 'Paid period ended without a recorded renewal; subscription marked past_due.' }, sys);
+            result.billingTransitions += 1;
+            continue;
+          }
           await sys.update(s.subscriptions).set({ status: 'cancelled', cancelledReason: 'Cancellation reached period end', updatedAt: now }).where(eq(s.subscriptions.id, sub.id));
           await appendAuditEvent({ organizationId: sub.organizationId, actorLabel: 'Lifecycle worker', action: 'billing.cancellation_completed', resourceType: 'subscription', resourceId: sub.id, summary: 'Cancellation-at-period-end completed; data preserved.' }, sys);
           result.billingTransitions += 1;

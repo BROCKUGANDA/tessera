@@ -120,6 +120,14 @@ export async function disablePaystackSubscription(input: { code: string; emailTo
   const json = (await resp.json().catch(() => ({}))) as { status?: boolean; message?: string };
   return resp.ok && json.status ? { disabled: true } : { disabled: false, message: json.message || 'Paystack disable failed.' };
 }
+/** Re-enables a Paystack subscription previously disabled via disablePaystackSubscription (resume flow, R3-C-03). */
+export async function enablePaystackSubscription(input: { code: string; emailToken?: string | null }): Promise<{ enabled: boolean; message?: string }> {
+  if (!isPaystackConfigured()) return { enabled: false, message: 'Paystack billing is not configured.' };
+  const body: Record<string, string> = { code: input.code }; if (input.emailToken) body['token'] = input.emailToken;
+  const resp = await fetch(`${PAYSTACK_API_BASE}/subscription/enable`, { method: 'POST', headers: { Authorization: `Bearer ${getPaystackSecret()}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(12_000) });
+  const json = (await resp.json().catch(() => ({}))) as { status?: boolean; message?: string };
+  return resp.ok && json.status ? { enabled: true } : { enabled: false, message: json.message || 'Paystack enable failed.' };
+}
 /** Converts a charged minor amount back to USD for ledger/invoice records. */
 export function chargedUsdFromMinor(amountMinor: number, currency: string): number {
   const cur = CURRENCIES[(currency || 'USD').toUpperCase() as CurrencyCode] ?? CURRENCIES.USD;
@@ -290,7 +298,7 @@ async function deliverConciergeOnboarding(organizationId: string, userId: string
 }
 
 /** Calendar-aligned period end: renewsAt drifts when fixed 365/30-day offsets are used. */
-function periodEndAligned(from: Date, months: number): Date {
+export function periodEndAligned(from: Date, months: number): Date {
   const d = new Date(from.getTime());
   const day = d.getUTCDate();
   d.setUTCMonth(d.getUTCMonth() + months);
@@ -310,7 +318,9 @@ export async function activateSubscriptionFromTransaction(txId: string, meta: { 
     const totalSeats = plan.includedSeats + Math.max(0, tx.extraSeats || 0);
     const monthlyPriceUsd = tx.billingCycle === 'annual' ? Math.max(1, Math.round(tx.amountUsd / 12)) : tx.amountUsd;
     const [existingSub] = await txDb.select().from(s.subscriptions).where(eq(s.subscriptions.organizationId, tx.organizationId)).for('update');
-    if (existingSub && existingSub.status === 'cancelled') throw new Error('This subscription is cancelled, so settlement was refused.');
+    // A previously cancelled / trial-ended subscription row is reactivatable: a paid
+    // checkout settles it back to active below (R3-C-02). The old throw here locked
+    // every trial-expired or cancelled tenant out after paying.
     // Period-aligned renewal: keep the subscription's own schedule when this is
     // a like-for-like renewal, otherwise settle the new period from today.
     let renewsAt: Date;

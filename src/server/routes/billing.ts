@@ -20,7 +20,7 @@ import { requireRole, type AuthedRequest } from '../middleware/auth.ts';
 import { appendAuditEvent, recordSecurityEvent } from '../services/audit.ts';
 import { fireAndForget, sendFounderBillingEventEmail, sendOpsNotificationEmail, sendPaymentFailedEmail, sendSubscriptionChangedEmail, supportOpsEmail } from '../services/email.ts';
 import { listUsage, loadEntitlement, syncSeatsUsed } from '../services/entitlements.ts';
-import { activateSubscriptionFromTransaction, chargedUsdFromMinor, disablePaystackSubscription, ensurePaystackPlan, expectedRenewalCharge, getPaystackMode, getPaystackSecret, getPaystackWebhookSecret, initializePaystackTransaction, isPaystackConfigured, livePaystackInitializationAllowed, parsePaystackPlanName, paystackPlanName, settleSeatPurchaseTransaction, splitPaystackSubscriptionCode, verifyPaystackTransaction } from '../services/paystack.ts';
+import { activateSubscriptionFromTransaction, chargedUsdFromMinor, disablePaystackSubscription, enablePaystackSubscription, ensurePaystackPlan, expectedRenewalCharge, getPaystackMode, getPaystackSecret, getPaystackWebhookSecret, initializePaystackTransaction, isPaystackConfigured, livePaystackInitializationAllowed, parsePaystackPlanName, paystackPlanName, periodEndAligned, settleSeatPurchaseTransaction, splitPaystackSubscriptionCode, verifyPaystackTransaction } from '../services/paystack.ts';
 
 const quoteSchema = z.object({
   planKey: z.enum(['professional', 'team', 'network', 'enterprise']),
@@ -552,6 +552,9 @@ export function createBillingRouter(): Router {
         currentMonthlyUsd: sub && sub.status === 'active' ? sub.monthlyPriceUsd : 0,
         currentRenewsAt: sub && sub.status === 'active' ? sub.renewsAt : null,
         currentBillingCycle: sub && sub.status === 'active' ? (sub.billingCycle as BillingCycle) : null,
+        currentPlanKey: sub && sub.status === 'active' ? (sub.planKey as PlanKey) : null,
+        currentExtraSeats: sub && sub.status === 'active' ? (sub.extraSeats ?? 0) : null,
+        currentAddons: sub && sub.status === 'active' && Array.isArray(sub.addons) ? (sub.addons as string[]) : null,
       });
 
       const curDef = CURRENCIES[quote.currency];
@@ -676,6 +679,9 @@ export function createBillingRouter(): Router {
         currentMonthlyUsd: sub && sub.status === 'active' ? sub.monthlyPriceUsd : 0,
         currentRenewsAt: sub && sub.status === 'active' ? sub.renewsAt : null,
         currentBillingCycle: sub && sub.status === 'active' ? (sub.billingCycle as BillingCycle) : null,
+        currentPlanKey: sub && sub.status === 'active' ? (sub.planKey as PlanKey) : null,
+        currentExtraSeats: sub && sub.status === 'active' ? (sub.extraSeats ?? 0) : null,
+        currentAddons: sub && sub.status === 'active' && Array.isArray(sub.addons) ? (sub.addons as string[]) : null,
       });
 
       const curDef = CURRENCIES[quote.currency];
@@ -960,10 +966,21 @@ export function createBillingRouter(): Router {
         return;
       }
 
-      await db
-        .update(s.paystackTransactions)
-        .set({ status: verified.status === 'abandoned' ? 'abandoned' : 'failed', gatewayResponse: verified.gatewayResponse })
-        .where(eq(s.paystackTransactions.id, tx.id));
+      // Only a terminal non-payment closes the transaction row. Pending / ongoing /
+      // queue / processing (bank transfer, USSD, mobile money) must stay 'initialized'
+      // so the later charge.success webhook can still settle the payment (R3-C-04).
+      const terminalNonPayment = ['abandoned', 'failed', 'reversed'].includes(String(verified.status || '').toLowerCase());
+      if (terminalNonPayment) {
+        await db
+          .update(s.paystackTransactions)
+          .set({ status: verified.status === 'abandoned' ? 'abandoned' : 'failed', gatewayResponse: verified.gatewayResponse })
+          .where(and(eq(s.paystackTransactions.id, tx.id), eq(s.paystackTransactions.status, 'initialized')));
+      } else {
+        await db
+          .update(s.paystackTransactions)
+          .set({ gatewayResponse: verified.gatewayResponse })
+          .where(and(eq(s.paystackTransactions.id, tx.id), eq(s.paystackTransactions.status, 'initialized')));
+      }
       res.json({ verified: false, status: verified.status, message: verified.gatewayResponse || 'Payment not yet settled.' });
     } catch (err) {
       console.error('Checkout verify failed:', err instanceof Error ? err.message : err);
@@ -1134,9 +1151,43 @@ export function createBillingRouter(): Router {
   router.post('/billing/subscription/resume', requireRole('org_admin', 'platform_admin'), async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
+      const [existing] = await db
+        .select()
+        .from(s.subscriptions)
+        .where(eq(s.subscriptions.organizationId, actor.organizationId));
+      if (!existing) {
+        res.status(404).json({ error: 'Subscription not found.' });
+        return;
+      }
+      // The cancel route disables the remote Paystack subscription, so a local-only
+      // resume would leave the tenant without renewals (free access) or locked out of a
+      // cancelled row. Re-enable remotely first, then clear the local flags (R3-C-03).
+      if (!actor.isSandbox && existing.paystackSubscriptionCode) {
+        const parsed = splitPaystackSubscriptionCode(existing.paystackSubscriptionCode);
+        if (parsed) {
+          const enabled = await enablePaystackSubscription({ code: parsed.code, emailToken: parsed.token }).catch(() => ({ enabled: false, message: 'Paystack enable request failed' }));
+          if (!enabled.enabled) {
+            res.status(502).json({ error: `Unable to re-enable the Paystack subscription: ${enabled.message || 'provider error'}`, code: 'PAYSTACK_ENABLE_FAILED' });
+            return;
+          }
+        }
+      }
+      const now = new Date();
+      const existingRenews = existing.renewsAt ? new Date(existing.renewsAt) : null;
+      const renewsLapsed = !existingRenews || !(existingRenews.getTime() > now.getTime());
       const [updated] = await db
         .update(s.subscriptions)
-        .set({ cancelAtPeriodEnd: false, cancelledReason: null, updatedAt: new Date() })
+        .set({
+          cancelAtPeriodEnd: false,
+          cancelledReason: null,
+          updatedAt: now,
+          ...(existing.status === 'cancelled'
+            ? {
+                status: 'active',
+                ...(renewsLapsed ? { renewsAt: periodEndAligned(now, existing.billingCycle === 'annual' ? 12 : 1) } : {}),
+              }
+            : {}),
+        })
         .where(eq(s.subscriptions.organizationId, actor.organizationId))
         .returning();
       if (!updated) {

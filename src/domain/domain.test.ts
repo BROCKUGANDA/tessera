@@ -457,6 +457,36 @@ test('Paystack billing quote applies proration credit on upgrade and never drops
   assert.equal(q.totalUsd, 1400 - 1120 - 245);
 });
 
+test('like-for-like checkout quote gets no proration credit (R3-C-01)', () => {
+  const renewsAt = new Date(Date.now() + 20 * 86_400_000);
+  const same = calculateBillingQuote({
+    planKey: 'professional',
+    billingCycle: 'monthly',
+    currency: 'USD',
+    currentMonthlyUsd: 95,
+    currentRenewsAt: renewsAt,
+    currentBillingCycle: 'monthly',
+    currentPlanKey: 'professional',
+    currentExtraSeats: 0,
+    currentAddons: [],
+  });
+  assert.equal(same.prorationCreditUsd, 0);
+  assert.equal(same.totalUsd, 95);
+
+  const switchPlan = calculateBillingQuote({
+    planKey: 'team',
+    billingCycle: 'monthly',
+    currency: 'USD',
+    currentMonthlyUsd: 95,
+    currentRenewsAt: renewsAt,
+    currentBillingCycle: 'monthly',
+    currentPlanKey: 'professional',
+    currentExtraSeats: 0,
+    currentAddons: [],
+  });
+  assert.ok(switchPlan.prorationCreditUsd > 0, 'plan switch still receives proration credit');
+});
+
 test('Paystack HMAC-SHA512 webhook verification rejects tampered payload and wrong secret', () => {
   const secret = 'sk_test_sample_only';
   const raw = JSON.stringify({ event: 'charge.success', data: { reference: 'tsr_123' } });

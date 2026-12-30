@@ -130,6 +130,10 @@ export interface QuoteInput {
   currentMonthlyUsd?: number;
   currentRenewsAt?: Date | string | null;
   currentBillingCycle?: BillingCycle | null;
+  /** Current subscription identity, used to detect a like-for-like (renewal) checkout. */
+  currentPlanKey?: PlanKey | null;
+  currentExtraSeats?: number | null;
+  currentAddons?: string[] | null;
 }
 
 export interface BillingQuote {
@@ -188,7 +192,17 @@ export function calculateBillingQuote(input: QuoteInput): BillingQuote {
   // value of the current subscription (remaining-period proration) so downgrades
   // are not double-charged and upgrades credit the time actually left. Without
   // a known period end the credit falls back to a flat half-month.
-  const currentMonthly = Math.max(0, Math.floor(input.currentMonthlyUsd ?? 0));
+  // Only a CHANGE gets credit: a like-for-like re-purchase (same plan, cycle,
+  // seats, add-ons) is a renewal and must be charged full price (R3-C-01).
+  const normalizeAddonKeys = (keys: readonly string[] | null | undefined): string =>
+    [...(keys ?? [])].map((k) => String(k)).sort().join(',');
+  const sameConfig =
+    input.currentPlanKey != null &&
+    input.currentPlanKey === input.planKey &&
+    (input.currentBillingCycle ?? null) === input.billingCycle &&
+    (input.currentExtraSeats ?? 0) === extraSeats &&
+    normalizeAddonKeys(input.currentAddons) === normalizeAddonKeys(validAddons.map((a) => a.key));
+  const currentMonthly = sameConfig ? 0 : Math.max(0, Math.floor(input.currentMonthlyUsd ?? 0));
   let prorationCreditUsd = 0;
   if (currentMonthly > 0) {
     let creditUsd: number;
