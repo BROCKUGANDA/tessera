@@ -345,6 +345,48 @@ export function createAgentsRouter(): Router {
     }
   });
 
+  router.post('/a2a/remote-agents/:id/trust', requireRole('org_admin', 'platform_admin'), async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      const paramsParsed = z.object({ id: idField }).safeParse(req.params);
+      if (!paramsParsed.success) {
+        res.status(400).json({ error: firstFieldMessage(paramsParsed.error, 'Invalid remote agent reference.') });
+        return;
+      }
+      const [trusted] = await db
+        .update(s.remoteAgents)
+        .set({ trustStatus: 'trusted', updatedAt: new Date() })
+        .where(
+          and(
+            eq(s.remoteAgents.id, paramsParsed.data.id),
+            eq(s.remoteAgents.organizationId, actor.organizationId),
+            eq(s.remoteAgents.trustStatus, 'pending_review'),
+          ),
+        )
+        .returning();
+      if (!trusted) {
+        res.status(404).json({ error: 'Pending remote agent not found.' });
+        return;
+      }
+      await appendAuditEvent({
+        organizationId: actor.organizationId,
+        actorUserId: actor.userId,
+        actorLabel: actor.displayName,
+        action: 'a2a.remote_agent_trusted',
+        resourceType: 'remote_agent',
+        resourceId: trusted.id,
+        summary: `Trusted remote A2A agent "${trusted.name}" for live dispatch.`,
+        correlationId: req.correlationId,
+        isDemo: actor.isSandbox,
+      });
+      const { oauthClientSecret: _omitted, ...response } = trusted;
+      void _omitted;
+      res.json({ remoteAgent: response });
+    } catch {
+      res.status(500).json({ error: 'Unable to trust remote agent.' });
+    }
+  });
+
   router.post('/a2a/discover', async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
