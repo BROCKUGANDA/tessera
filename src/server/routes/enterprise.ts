@@ -421,6 +421,14 @@ export function createScimRouter(): Router {
             .where(and(eq(s.organizationMembers.organizationId, tok.organizationId), eq(s.organizationMembers.userId, existing.id)))
             .limit(1)
         : [];
+      if (existing && !existingMember) {
+        res.status(409).json({
+          schemas: ['urn:ietf:params:scim:api:messages:2.0:Error'],
+          detail: 'A user with this userName exists outside this workspace. SCIM cannot attach or modify another tenant’s user.',
+          status: '409',
+        });
+        return;
+      }
       const alreadySeated = Boolean(existingMember && existingMember.status === 'active' && roleConsumesSeat(existingMember.roleKey));
       // W-06: seat-consuming writes run inside seatRoom's advisory-locked
       // callback so check-and-reserve and the membership insert/update commit in
@@ -430,10 +438,8 @@ export function createScimRouter(): Router {
       const seatWrites = async (tx: typeof db): Promise<void> => {
         if (existing) {
           created = { id: existing.id, email: existing.email ?? email, displayName: existing.displayName ?? displayName };
-          await tx
-            .update(s.users)
-            .set({ displayName, updatedAt: new Date() })
-            .where(eq(s.users.id, existing.id));
+          // B-01: never mutate the global identity row for an existing user from
+          // tenant SCIM. Only the membership in this workspace changes.
           if (existingMember) {
             await tx
               .update(s.organizationMembers)
@@ -608,15 +614,13 @@ export function createScimRouter(): Router {
       // W-06: reactivation's seat-consuming status writes run inside the locked
       // callback so concurrent reactivations cannot oversell seats.
       const seatWrites = async (tx: typeof db): Promise<void> => {
-        const displayName = String(body.displayName ?? '').trim().slice(0, 120) || undefined;
-        if (displayName) {
-          await tx.update(s.users).set({ displayName, updatedAt: new Date() }).where(eq(s.users.id, targetUserId));
-        }
+        // B-01: SCIM only changes this tenant's membership status. Global users.status
+        // and users.displayName are shared across tenants and must never be rewritten
+        // from a single tenant's directory token.
         await tx
           .update(s.organizationMembers)
           .set({ status: body.active === false ? 'suspended' : 'active' })
           .where(and(eq(s.organizationMembers.organizationId, tok.organizationId), eq(s.organizationMembers.userId, targetUserId)));
-        await tx.update(s.users).set({ status: body.active === false ? 'deactivated' : 'active', updatedAt: new Date() }).where(eq(s.users.id, targetUserId));
       };
       if (activating) {
         if (!(await seatRoom(res, tok.organizationId, 1, seatWrites))) return;
