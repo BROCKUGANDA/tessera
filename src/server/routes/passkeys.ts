@@ -14,6 +14,7 @@ import { rateLimit } from '../middleware/rateLimit.ts';
 import { appendAuditEvent } from '../services/audit.ts';
 import { mintBoundSessionJwt } from '../services/sessionJwt.ts';
 import { verifyMfaStepUpCode } from '../services/mfaStepUp.ts';
+import { verifyPasskeyEnrollmentProof } from '../services/passkeyEnrollment.ts';
 import {
   generateRegistrationOptions,
   verifyRegistrationResponse,
@@ -220,9 +221,38 @@ export function createPasskeysRouter(): Router {
     }
   });
 
-  router.post('/me/passkeys/register/options', rateLimit({ capacity: 20, refillPerSecond: 0.5 }), registerAuth, async (req: AuthedRequest, res) => {
+  router.post('/me/passkeys/register/options', rateLimit({ name: 'passkeys.register_options', capacity: 20, refillPerSecond: 0.5 }), registerAuth, async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
+      // B-02: enrollment requires password/TOTP step-up, not just a session JWT.
+      const proofParsed = z.object({
+        currentPassword: z.string().max(200).optional(),
+        code: z.string().max(8).optional(),
+      }).safeParse(req.body ?? {});
+      if (!proofParsed.success) {
+        res.status(400).json({ error: firstFieldMessage(proofParsed.error, 'Confirm your identity to add a passkey.') });
+        return;
+      }
+      const [userRow] = await db
+        .select({
+          id: s.users.id,
+          mfaEnabled: s.users.mfaEnabled,
+          mfaSecret: s.users.mfaSecret,
+          passwordHash: s.users.passwordHash,
+          passwordSalt: s.users.passwordSalt,
+        })
+        .from(s.users)
+        .where(eq(s.users.id, actor.userId))
+        .limit(1);
+      if (!userRow) {
+        res.status(404).json({ error: 'Account not found.' });
+        return;
+      }
+      const proof = await verifyPasskeyEnrollmentProof(userRow, proofParsed.data);
+      if (!proof.ok) {
+        res.status(401).json({ error: proof.reason || 'Confirm your identity to add a passkey.', stepUpRequired: true });
+        return;
+      }
       const existing = await db
         .select({ credentialId: s.webauthnCredentials.credentialId, transports: s.webauthnCredentials.transports })
         .from(s.webauthnCredentials)

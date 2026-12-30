@@ -5,7 +5,7 @@ import { and, asc, eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { firstFieldMessage } from '../zodFriendly.ts';
 import { localDevOrigin } from '../devOrigin.ts';
-import { db, scopeRequestTenant } from '../../db/index.ts';
+import { db, scopeRequestTenant, withSystemDb } from '../../db/index.ts';
 import * as s from '../../db/schema.ts';
 import { provisionRealUserWorkspace } from '../../db/seed.ts';
 import { shouldBootstrapPlatformAdmin } from '../services/adminBootstrap.ts';
@@ -446,7 +446,12 @@ export function createLocalAuthRouter(): Router {
         res.status(400).json({ error: 'This password reset link is invalid or has expired. Request a new one.' });
         return;
       }
-      await db.update(s.sessions).set({ revoked: true }).where(eq(s.sessions.userId, claims.sub)).catch(() => undefined);
+      await withSystemDb(async (sys) => {
+        await sys.update(s.sessions).set({ revoked: true }).where(eq(s.sessions.userId, claims.sub));
+        // B-02: a password reset is account recovery; any passkey enrolled before
+        // it (possibly by a session thief) must not survive the reset.
+        await sys.delete(s.webauthnCredentials).where(eq(s.webauthnCredentials.userId, claims.sub));
+      }).catch((err) => console.error('Password reset session/passkey revocation failed:', err instanceof Error ? err.message : err));
       // Post-change notifications: user confirmation, founder security notice,
       // audit chain entry and security event so a takeover cannot pass silently.
       const orgId = userRow.orgId ?? `org_${claims.sub}`;
