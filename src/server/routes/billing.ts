@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { Router, type Request, type Response } from 'express';
-import { and, desc, eq, like, ne, or, sql } from 'drizzle-orm';
+import { and, desc, eq, like, lt, ne, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { firstFieldMessage } from '../zodFriendly.ts';
 import { db, bypassScope, scopeRequestTenant, tenantAls } from '../../db/index.ts';
@@ -245,7 +245,21 @@ export function createPaystackWebhookHandler() {
         if (ins.length) return { duplicate: false };
         const [existing] = await txDb.select().from(s.webhookEvents).where(eq(s.webhookEvents.id, eventId));
         if (existing?.status === 'processed') return { duplicate: true };
-        const reclaimed = await txDb.update(s.webhookEvents).set({ status: 'processing' }).where(and(eq(s.webhookEvents.id, eventId), ne(s.webhookEvents.status, 'processing'))).returning({ id: s.webhookEvents.id });
+        // C-08: a worker that crashed after claiming leaves "processing" forever.
+        // Reclaim only after a 5-minute lease so a concurrent live handler is not
+        // duplicated; received rows are immediately reclaimable.
+        const staleBefore = new Date(Date.now() - 5 * 60_000);
+        const reclaimed = await txDb
+          .update(s.webhookEvents)
+          .set({ status: 'processing', attempts: sql`${s.webhookEvents.attempts} + 1` })
+          .where(
+            and(
+              eq(s.webhookEvents.id, eventId),
+              ne(s.webhookEvents.status, 'processed'),
+              or(ne(s.webhookEvents.status, 'processing'), lt(s.webhookEvents.createdAt, staleBefore)),
+            ),
+          )
+          .returning({ id: s.webhookEvents.id });
         return { duplicate: reclaimed.length === 0 };
       });
     }));
