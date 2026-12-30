@@ -674,10 +674,14 @@ export function createIntroductionsRouter(): Router {
       await db.transaction(async (tx) => {
         // Re-check inside the transaction: a concurrent duplicate approve of the same
         // role/version must fail closed instead of double-recording consent.
+        // R3-D-05: lock the participant row; a second concurrent approval waits,
+        // then observes the committed approval and fails closed instead of
+        // inserting a duplicate consent/approval record.
         const [liveRow] = await tx
           .select({ approvalStatus: s.introductionParticipants.approvalStatus, approvedVersion: s.introductionParticipants.approvedVersion })
           .from(s.introductionParticipants)
           .where(eq(s.introductionParticipants.id, targetParticipant.id))
+          .for('update')
           .limit(1);
         if (liveRow && liveRow.approvalStatus === 'approved' && liveRow.approvedVersion === proposal.version) {
           throw new Error('DUPLICATE_APPROVE_SAME_VERSION');
