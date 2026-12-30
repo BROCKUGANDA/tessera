@@ -13,8 +13,8 @@ const validProductionConfig = {
   CORS_ORIGIN: 'https://tessera.aiazimara.com,https://admin.aiazimara.com',
   WEBAUTHN_RP_ID: 'aiazimara.com',
   WEBAUTHN_ORIGIN: 'https://tessera.aiazimara.com',
-  MFA_SECRET_ENCRYPTION_KEY: 'test-mfa-key',
-  WEBHOOK_SECRET_ENCRYPTION_KEY: 'test-webhook-key',
+  MFA_SECRET_ENCRYPTION_KEY: 'test-mfa-key-with-at-least-32-characters-2026',
+  WEBHOOK_SECRET_ENCRYPTION_KEY: 'test-webhook-key-with-at-least-32-characters',
 };
 
 test('production configuration accepts complete HTTPS origins and a matching WebAuthn RP ID', () => {
@@ -62,6 +62,16 @@ test('production configuration requires the application origin to be an expected
   });
 
   assert.ok(errors.some((error) => error.includes('APP_URL must be included in WEBAUTHN_ORIGIN')));
+});
+
+test('production configuration rejects weak encryption keys (R3-A-10)', () => {
+  const errors = validateProductionConfig({
+    ...validProductionConfig,
+    MFA_SECRET_ENCRYPTION_KEY: 'short',
+    WEBHOOK_SECRET_ENCRYPTION_KEY: 'also-short',
+  }).join('\n');
+  assert.ok(errors.includes('MFA_SECRET_ENCRYPTION_KEY must be at least 32 characters'));
+  assert.ok(errors.includes('WEBHOOK_SECRET_ENCRYPTION_KEY must be at least 32 characters'));
 });
 
 test('non-production configuration retains local development defaults', () => {

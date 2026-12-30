@@ -98,6 +98,12 @@ export function validateProductionConfig(env: Environment): string[] {
   if ((env['SESSION_SECRET'] || '').trim().length < 32) {
     problems.push('SESSION_SECRET must be at least 32 characters in production.');
   }
+  for (const key of ['MFA_SECRET_ENCRYPTION_KEY', 'WEBHOOK_SECRET_ENCRYPTION_KEY']) {
+    const value = (env[key] || '').trim();
+    if (value && value.length < 32) {
+      problems.push(`${key} must be at least 32 characters in production.`);
+    }
+  }
 
   const appUrl = (env['APP_URL'] || '').trim();
   if (appUrl && !parseHttpsOrigin(appUrl)) {
