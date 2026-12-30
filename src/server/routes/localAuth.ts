@@ -146,7 +146,7 @@ export function createLocalAuthRouter(): Router {
       const role = membership?.roleKey || workspaceRole;
       const platformRole = 'user';
       const { token } = await mintBoundSessionJwt({ sub: userId, org: orgId, role, name: fullName, email }, 'password_signup');
-      void creditReferralSignup(parsed.data.ref || undefined);
+      void creditReferralSignup(parsed.data.ref || undefined, orgId);
       fireAndForget('welcome', () => sendWelcomeEmail(email, fullName));
       fireAndForget('verify-email', () => sendVerificationEmail(email, verificationLink(userId, email, req)));
       fireAndForget('founder-signup', () => sendFounderAccountEventEmail('New account created', email, fullName, 'Email & password'));
@@ -284,7 +284,7 @@ export function createLocalAuthRouter(): Router {
         isDemo: false,
       }).catch(() => undefined);
       const { token } = await mintBoundSessionJwt({ sub: user.id, org: orgId, role, name: user.displayName, email: user.email }, 'password');
-      void creditReferralSignup(parsed.data.ref || undefined);
+      void creditReferralSignup(parsed.data.ref || undefined, orgId);
       res.json({
         token,
         user: { id: user.id, email: user.email, displayName: user.displayName, organizationId: orgId, role, platformRole },

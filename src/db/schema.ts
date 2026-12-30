@@ -10,6 +10,7 @@ import {
   numeric,
   index,
   uniqueIndex,
+  primaryKey,
 } from 'drizzle-orm/pg-core';
 
 // ============================================================================
@@ -1062,10 +1063,19 @@ export const webhookEvents = pgTable('webhook_events', {
   signatureVerified: boolean('signature_verified').notNull().default(false),
   status: text('status').notNull().default('received'), // received | processed | rejected
   payloadSummary: text('payload_summary').notNull().default(''),
+  provider: text('provider').notNull().default('paystack'),
+  providerEventId: text('provider_event_id'),
+  payloadHash: text('payload_hash'),
+  attempts: integer('attempts').notNull().default(0),
+  lastError: text('last_error'),
+  processedAt: timestamp('processed_at'),
   createdAt: timestamp('created_at').notNull().defaultNow(),
   isDemo: boolean('is_demo').notNull().default(false),
   },
-  (t) => [index('idx_webhookEvents_organizationId').on(t.organizationId)],
+  (t) => [
+    index('idx_webhookEvents_organizationId').on(t.organizationId),
+    uniqueIndex('uq_webhookEvents_provider_event').on(t.provider, t.providerEventId),
+  ],
 );
 
 // ============================================================================
@@ -1134,12 +1144,23 @@ export const subscriptions = pgTable('subscriptions', {
   extraSeats: integer('extra_seats').notNull().default(0),
   addons: jsonb('addons').$type<string[]>().notNull().default([]),
   currency: text('currency').notNull().default('USD'),
-  status: text('status').notNull().default('active'), // active | trial | past_due | cancelled
+  status: text('status').notNull().default('active'), // pending | incomplete | trialing | active | past_due | unpaid | paused | cancelled | expired | payment_action_required
   cancelAtPeriodEnd: boolean('cancel_at_period_end').notNull().default(false),
   cancelledReason: text('cancelled_reason'),
   paystackSubscriptionCode: text('paystack_subscription_code'),
   paystackCustomerCode: text('paystack_customer_code'),
-  renewsAt: timestamp('renews_at').notNull(),
+  planVersionId: text('plan_version_id').references(() => planVersions.id, { onDelete: 'set null' }),
+  provider: text('provider').notNull().default('paystack'),
+  providerSubscriptionId: text('provider_subscription_id'),
+  providerCustomerId: text('provider_customer_id'),
+  currentPeriodStart: timestamp('current_period_start'),
+  cancelAt: timestamp('cancel_at'),
+  cancelledAt: timestamp('cancelled_at'),
+  pausedAt: timestamp('paused_at'),
+  paymentMethodId: text('payment_method_id'),
+  taxConfigId: text('tax_config_id'),
+  metadata: jsonb('metadata').$type<Record<string, unknown>>().notNull().default({}),
+  renewsAt: timestamp('renews_at'),
   trialStartAt: timestamp('trial_start_at'),
   trialEndsAt: timestamp('trial_ends_at'),
   isDemo: boolean('is_demo').notNull().default(false),
@@ -1196,9 +1217,17 @@ export const invoices = pgTable('invoices', {
   planName: text('plan_name').notNull().default('Network'),
   billingCycle: text('billing_cycle').notNull().default('annual'),
   paystackReference: text('paystack_reference'),
-  status: text('status').notNull().default('paid'), // paid | open | void
+  status: text('status').notNull().default('paid'), // draft | issued | pending | paid | partially_paid | overdue | void
   periodLabel: text('period_label').notNull(),
+  subtotalMinor: bigint('subtotal_minor', { mode: 'number' }).notNull().default(0),
+  discountMinor: bigint('discount_minor', { mode: 'number' }).notNull().default(0),
+  taxMinor: bigint('tax_minor', { mode: 'number' }).notNull().default(0),
+  amountPaidMinor: bigint('amount_paid_minor', { mode: 'number' }).notNull().default(0),
+  amountDueMinor: bigint('amount_due_minor', { mode: 'number' }).notNull().default(0),
+  dueAt: timestamp('due_at'),
+  paidAt: timestamp('paid_at'),
   issuedAt: timestamp('issued_at').notNull().defaultNow(),
+  updatedAt: timestamp('updated_at').notNull().defaultNow(),
   isDemo: boolean('is_demo').notNull().default(false),
   },
   (t) => [index('idx_invoices_organizationId').on(t.organizationId)],
@@ -1316,6 +1345,9 @@ export const promoCodes = pgTable('promo_codes', {
   active: boolean('active').notNull().default(true),
   maxRedemptions: integer('max_redemptions').notNull().default(500),
   redemptionCount: integer('redemption_count').notNull().default(0),
+  appliesToPlanKeys: jsonb('applies_to_plan_keys').$type<string[]>().notNull().default([]),
+  durationMonths: integer('duration_months'),
+  maxRedemptionsPerOrg: integer('max_redemptions_per_org').notNull().default(1),
   expiresAt: timestamp('expires_at'),
   isDemo: boolean('is_demo').notNull().default(false),
   createdAt: timestamp('created_at').notNull().defaultNow(),
@@ -1345,6 +1377,9 @@ export const paystackTransactions = pgTable(
     authorizationUrl: text('authorization_url'),
     accessCode: text('access_code'),
     gatewayResponse: text('gateway_response'),
+    idempotencyKey: text('idempotency_key').unique(),
+    providerEventId: text('provider_event_id'),
+    refundedMinor: bigint('refunded_minor', { mode: 'number' }).notNull().default(0),
     paidAt: timestamp('paid_at'),
     isDemo: boolean('is_demo').notNull().default(false),
     createdAt: timestamp('created_at').notNull().defaultNow(),
@@ -1863,3 +1898,499 @@ export const emailOutbox = pgTable(
     index('idx_email_outbox_created').on(t.createdAt),
   ],
 );
+
+// ============================================================================
+// 12. COMMERCIAL OPERATING SYSTEM (catalog, usage, credits, invoices, ledger)
+// ============================================================================
+
+export const plans = pgTable('plans', {
+  key: text('key').primaryKey(),
+  name: text('name').notNull(),
+  description: text('description').notNull().default(''),
+  active: boolean('active').notNull().default(true),
+  isPublic: boolean('is_public').notNull().default(true),
+  sortOrder: integer('sort_order').notNull().default(0),
+  createdAt: timestamp('created_at').notNull().defaultNow(),
+});
+
+export const planVersions = pgTable(
+  'plan_versions',
+  {
+    id: text('id').primaryKey(),
+    planKey: text('plan_key').notNull().references(() => plans.key, { onDelete: 'cascade' }),
+    version: integer('version').notNull(),
+    monthlyPriceUsd: integer('monthly_price_usd'),
+    annualDiscountPercent: integer('annual_discount_percent').notNull().default(20),
+    includedSeats: integer('included_seats').notNull().default(1),
+    extraSeatMonthlyUsd: integer('extra_seat_monthly_usd').notNull().default(0),
+    maxExtraSeats: integer('max_extra_seats').notNull().default(0),
+    trialDays: integer('trial_days').notNull().default(0),
+    active: boolean('active').notNull().default(true),
+    effectiveFrom: timestamp('effective_from').notNull().defaultNow(),
+    createdAt: timestamp('created_at').notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex('uq_plan_versions_plan_version').on(t.planKey, t.version)],
+);
+
+export const planFeatures = pgTable(
+  'plan_features',
+  {
+    planVersionId: text('plan_version_id').notNull().references(() => planVersions.id, { onDelete: 'cascade' }),
+    featureKey: text('feature_key').notNull(),
+    enabled: boolean('enabled').notNull().default(true),
+    limitValue: bigint('limit_value', { mode: 'number' }),
+    unit: text('unit').notNull().default(''),
+  },
+  (t) => [primaryKey({ columns: [t.planVersionId, t.featureKey] })],
+);
+
+export const usageMeters = pgTable('usage_meters', {
+  featureKey: text('feature_key').primaryKey(),
+  unit: text('unit').notNull().default('units'),
+  creditCost: integer('credit_cost').notNull().default(0),
+  overagePriceMinor: bigint('overage_price_minor', { mode: 'number' }).notNull().default(0),
+  allowOverage: boolean('allow_overage').notNull().default(false),
+  active: boolean('active').notNull().default(true),
+});
+
+export const creditPackages = pgTable('credit_packages', {
+  id: text('id').primaryKey(),
+  name: text('name').notNull(),
+  credits: integer('credits').notNull(),
+  priceMinor: bigint('price_minor', { mode: 'number' }).notNull(),
+  currency: text('currency').notNull().default('USD'),
+  active: boolean('active').notNull().default(true),
+  expiresInDays: integer('expires_in_days'),
+  sortOrder: integer('sort_order').notNull().default(0),
+});
+
+export const taxConfigurations = pgTable('tax_configurations', {
+  id: text('id').primaryKey(),
+  countryCode: text('country_code').notNull(),
+  region: text('region').notNull().default(''),
+  taxName: text('tax_name').notNull(),
+  ratePercent: numeric('rate_percent', { precision: 8, scale: 4 }).notNull().default('0'),
+  inclusive: boolean('inclusive').notNull().default(false),
+  active: boolean('active').notNull().default(true),
+  effectiveFrom: timestamp('effective_from').notNull().defaultNow(),
+});
+
+export const currencyRates = pgTable('currency_rates', {
+  currency: text('currency').primaryKey(),
+  rateFromUsd: numeric('rate_from_usd', { precision: 18, scale: 8 }).notNull(),
+  minorFactor: integer('minor_factor').notNull().default(100),
+  providerSupported: boolean('provider_supported').notNull().default(false),
+  active: boolean('active').notNull().default(true),
+  updatedAt: timestamp('updated_at').notNull().defaultNow(),
+});
+
+export const pricingRules = pgTable('pricing_rules', {
+  id: text('id').primaryKey(),
+  scope: text('scope').notNull(),
+  ruleKey: text('rule_key').notNull(),
+  value: jsonb('value').$type<Record<string, unknown>>().notNull().default({}),
+  active: boolean('active').notNull().default(true),
+  effectiveFrom: timestamp('effective_from').notNull().defaultNow(),
+  updatedAt: timestamp('updated_at').notNull().defaultNow(),
+});
+
+export const subscriptionItems = pgTable(
+  'subscription_items',
+  {
+    id: text('id').primaryKey(),
+    subscriptionId: text('subscription_id').notNull().references(() => subscriptions.id, { onDelete: 'cascade' }),
+    kind: text('kind').notNull(),
+    refKey: text('ref_key').notNull().default(''),
+    quantity: integer('quantity').notNull().default(1),
+    unitAmountMinor: bigint('unit_amount_minor', { mode: 'number' }).notNull().default(0),
+    currency: text('currency').notNull().default('USD'),
+    proration: boolean('proration').notNull().default(false),
+    metadata: jsonb('metadata').$type<Record<string, unknown>>().notNull().default({}),
+    createdAt: timestamp('created_at').notNull().defaultNow(),
+  },
+  (t) => [index('idx_subscription_items_sub').on(t.subscriptionId)],
+);
+
+export const usageEvents = pgTable(
+  'usage_events',
+  {
+    id: text('id').primaryKey(),
+    organizationId: text('organization_id').notNull().references(() => organizations.id, { onDelete: 'cascade' }),
+    subscriptionId: text('subscription_id').references(() => subscriptions.id, { onDelete: 'set null' }),
+    featureKey: text('feature_key').notNull(),
+    quantity: numeric('quantity', { precision: 18, scale: 4 }).notNull(),
+    unit: text('unit').notNull().default('units'),
+    status: text('status').notNull().default('reserved'),
+    idempotencyKey: text('idempotency_key').notNull().unique(),
+    executionId: text('execution_id'),
+    billable: boolean('billable').notNull().default(false),
+    allowanceConsumed: numeric('allowance_consumed', { precision: 18, scale: 4 }).notNull().default('0'),
+    creditConsumed: integer('credit_consumed').notNull().default(0),
+    costUsd: numeric('cost_usd', { precision: 12, scale: 6 }).notNull().default('0'),
+    occurredAt: timestamp('occurred_at').notNull().defaultNow(),
+    committedAt: timestamp('committed_at'),
+    metadata: jsonb('metadata').$type<Record<string, unknown>>().notNull().default({}),
+  },
+  (t) => [
+    index('idx_usage_events_org_feature').on(t.organizationId, t.featureKey, t.occurredAt),
+    index('idx_usage_events_status').on(t.status),
+  ],
+);
+
+export const creditWallets = pgTable('credit_wallets', {
+  organizationId: text('organization_id').primaryKey().references(() => organizations.id, { onDelete: 'cascade' }),
+  purchasedBalance: integer('purchased_balance').notNull().default(0),
+  promotionalBalance: integer('promotional_balance').notNull().default(0),
+  grantedBalance: integer('granted_balance').notNull().default(0),
+  currency: text('currency').notNull().default('USD'),
+  updatedAt: timestamp('updated_at').notNull().defaultNow(),
+});
+
+export const creditTransactions = pgTable(
+  'credit_transactions',
+  {
+    id: text('id').primaryKey(),
+    organizationId: text('organization_id').notNull().references(() => organizations.id, { onDelete: 'cascade' }),
+    walletId: text('wallet_id').notNull(),
+    kind: text('kind').notNull(),
+    category: text('category').notNull(),
+    amount: integer('amount').notNull(),
+    balanceAfter: integer('balance_after').notNull(),
+    idempotencyKey: text('idempotency_key').notNull().unique(),
+    referenceType: text('reference_type').notNull().default(''),
+    referenceId: text('reference_id').notNull().default(''),
+    expiresAt: timestamp('expires_at'),
+    reason: text('reason').notNull().default(''),
+    createdBy: text('created_by'),
+    createdAt: timestamp('created_at').notNull().defaultNow(),
+  },
+  (t) => [index('idx_credit_transactions_org_created').on(t.organizationId, t.createdAt)],
+);
+
+export const creditAllocations = pgTable('credit_allocations', {
+  id: text('id').primaryKey(),
+  organizationId: text('organization_id').notNull().references(() => organizations.id, { onDelete: 'cascade' }),
+  userId: text('user_id').references(() => users.id, { onDelete: 'set null' }),
+  teamId: text('team_id').references(() => teams.id, { onDelete: 'set null' }),
+  amount: integer('amount').notNull(),
+  expiresAt: timestamp('expires_at'),
+  createdBy: text('created_by'),
+  createdAt: timestamp('created_at').notNull().defaultNow(),
+});
+
+export const paymentMethods = pgTable(
+  'payment_methods',
+  {
+    id: text('id').primaryKey(),
+    organizationId: text('organization_id').notNull().references(() => organizations.id, { onDelete: 'cascade' }),
+    provider: text('provider').notNull().default('paystack'),
+    providerMethodRef: text('provider_method_ref').notNull().unique(),
+    brand: text('brand').notNull().default(''),
+    last4: text('last4').notNull().default(''),
+    expMonth: integer('exp_month'),
+    expYear: integer('exp_year'),
+    isDefault: boolean('is_default').notNull().default(false),
+    status: text('status').notNull().default('active'),
+    createdAt: timestamp('created_at').notNull().defaultNow(),
+  },
+  (t) => [index('idx_payment_methods_org').on(t.organizationId)],
+);
+
+export const dunningAttempts = pgTable(
+  'dunning_attempts',
+  {
+    id: text('id').primaryKey(),
+    organizationId: text('organization_id').notNull().references(() => organizations.id, { onDelete: 'cascade' }),
+    subscriptionId: text('subscription_id').notNull().references(() => subscriptions.id, { onDelete: 'cascade' }),
+    invoiceId: text('invoice_id').references(() => invoices.id, { onDelete: 'set null' }),
+    attemptNo: integer('attempt_no').notNull(),
+    scheduledAt: timestamp('scheduled_at').notNull(),
+    executedAt: timestamp('executed_at'),
+    status: text('status').notNull().default('scheduled'),
+    providerReference: text('provider_reference'),
+    error: text('error'),
+    createdAt: timestamp('created_at').notNull().defaultNow(),
+  },
+  (t) => [
+    index('idx_dunning_attempts_due').on(t.status, t.scheduledAt),
+    uniqueIndex('uq_dunning_attempt_invoice_no').on(t.invoiceId, t.attemptNo),
+  ],
+);
+
+export const creditNotes = pgTable('credit_notes', {
+  id: text('id').primaryKey(),
+  organizationId: text('organization_id').notNull().references(() => organizations.id, { onDelete: 'cascade' }),
+  invoiceId: text('invoice_id').notNull().references(() => invoices.id, { onDelete: 'restrict' }),
+  number: text('number').notNull().unique(),
+  amountMinor: bigint('amount_minor', { mode: 'number' }).notNull(),
+  currency: text('currency').notNull().default('USD'),
+  reason: text('reason').notNull().default(''),
+  status: text('status').notNull().default('issued'),
+  issuedAt: timestamp('issued_at').notNull().defaultNow(),
+  createdBy: text('created_by'),
+});
+
+export const financialLedgerEntries = pgTable(
+  'financial_ledger_entries',
+  {
+    id: text('id').primaryKey(),
+    organizationId: text('organization_id').notNull().references(() => organizations.id, { onDelete: 'cascade' }),
+    occurredAt: timestamp('occurred_at').notNull().defaultNow(),
+    account: text('account').notNull(),
+    debitMinor: bigint('debit_minor', { mode: 'number' }).notNull().default(0),
+    creditMinor: bigint('credit_minor', { mode: 'number' }).notNull().default(0),
+    currency: text('currency').notNull().default('USD'),
+    referenceType: text('reference_type').notNull(),
+    referenceId: text('reference_id').notNull(),
+    description: text('description').notNull().default(''),
+    idempotencyKey: text('idempotency_key').notNull().unique(),
+    reversalOf: text('reversal_of'),
+    createdAt: timestamp('created_at').notNull().defaultNow(),
+  },
+  (t) => [index('idx_financial_ledger_org_created').on(t.organizationId, t.createdAt)],
+);
+
+export const entitlements = pgTable(
+  'entitlements',
+  {
+    id: text('id').primaryKey(),
+    organizationId: text('organization_id').notNull().references(() => organizations.id, { onDelete: 'cascade' }),
+    featureKey: text('feature_key').notNull(),
+    enabled: boolean('enabled').notNull().default(true),
+    limitValue: bigint('limit_value', { mode: 'number' }),
+    source: text('source').notNull().default('admin'),
+    effectiveFrom: timestamp('effective_from').notNull().defaultNow(),
+    effectiveTo: timestamp('effective_to'),
+    createdBy: text('created_by'),
+    reason: text('reason').notNull().default(''),
+    createdAt: timestamp('created_at').notNull().defaultNow(),
+  },
+  (t) => [index('idx_entitlements_org_feature').on(t.organizationId, t.featureKey)],
+);
+
+export const acquisitionCosts = pgTable('acquisition_costs', {
+  id: text('id').primaryKey(),
+  organizationId: text('organization_id').references(() => organizations.id, { onDelete: 'set null' }),
+  channel: text('channel').notNull(),
+  campaign: text('campaign').notNull().default(''),
+  amountMinor: bigint('amount_minor', { mode: 'number' }).notNull(),
+  currency: text('currency').notNull().default('USD'),
+  periodStart: timestamp('period_start').notNull(),
+  periodEnd: timestamp('period_end').notNull(),
+  createdAt: timestamp('created_at').notNull().defaultNow(),
+});
+
+export const invoiceItems = pgTable(
+  'invoice_items',
+  {
+    id: text('id').primaryKey(),
+    invoiceId: text('invoice_id').notNull().references(() => invoices.id, { onDelete: 'cascade' }),
+    description: text('description').notNull(),
+    kind: text('kind').notNull().default('plan'),
+    quantity: numeric('quantity', { precision: 12, scale: 4 }).notNull().default('1'),
+    unitAmountMinor: bigint('unit_amount_minor', { mode: 'number' }).notNull().default(0),
+    amountMinor: bigint('amount_minor', { mode: 'number' }).notNull().default(0),
+    taxRatePercent: numeric('tax_rate_percent', { precision: 8, scale: 4 }).notNull().default('0'),
+    metadata: jsonb('metadata').$type<Record<string, unknown>>().notNull().default({}),
+  },
+  (t) => [index('idx_invoice_items_invoice').on(t.invoiceId)],
+);
+
+export const promotionRedemptions = pgTable(
+  'promotion_redemptions',
+  {
+    id: text('id').primaryKey(),
+    organizationId: text('organization_id').notNull().references(() => organizations.id, { onDelete: 'cascade' }),
+    promoCode: text('promo_code').notNull(),
+    subscriptionId: text('subscription_id').references(() => subscriptions.id, { onDelete: 'set null' }),
+    amountMinor: bigint('amount_minor', { mode: 'number' }).notNull().default(0),
+    currency: text('currency').notNull().default('USD'),
+    redeemedAt: timestamp('redeemed_at').notNull().defaultNow(),
+  },
+  (t) => [index('idx_promotion_redemptions_org').on(t.organizationId, t.promoCode)],
+);
+
+export const customerHealthScores = pgTable('customer_health_scores', {
+  organizationId: text('organization_id').primaryKey().references(() => organizations.id, { onDelete: 'cascade' }),
+  score: integer('score').notNull().default(0),
+  band: text('band').notNull().default('unknown'),
+  factors: jsonb('factors').$type<Record<string, unknown>>().notNull().default({}),
+  computedAt: timestamp('computed_at').notNull().defaultNow(),
+});
+
+// ============================================================================
+// 13. COMMERCIAL EXPANSION: add-ons, enterprise, partners, marketplace
+// ============================================================================
+
+export const addOnPurchases = pgTable('add_on_purchases', {
+  id: text('id').primaryKey(),
+  organizationId: text('organization_id').notNull().references(() => organizations.id, { onDelete: 'cascade' }),
+  addonKey: text('addon_key').notNull(),
+  subscriptionId: text('subscription_id').references(() => subscriptions.id, { onDelete: 'set null' }),
+  quantity: integer('quantity').notNull().default(1),
+  status: text('status').notNull().default('active'),
+  providerReference: text('provider_reference'),
+  startsAt: timestamp('starts_at').notNull().defaultNow(),
+  endsAt: timestamp('ends_at'),
+  createdAt: timestamp('created_at').notNull().defaultNow(),
+});
+
+export const enterpriseContracts = pgTable('enterprise_contracts', {
+  id: text('id').primaryKey(),
+  organizationId: text('organization_id').notNull().references(() => organizations.id, { onDelete: 'cascade' }),
+  contractNumber: text('contract_number').notNull().unique(),
+  status: text('status').notNull().default('draft'),
+  startAt: timestamp('start_at').notNull(),
+  endAt: timestamp('end_at').notNull(),
+  billingCycle: text('billing_cycle').notNull().default('annual'),
+  currency: text('currency').notNull().default('USD'),
+  customPriceMinor: bigint('custom_price_minor', { mode: 'number' }).notNull().default(0),
+  paymentTermsDays: integer('payment_terms_days').notNull().default(30),
+  purchaseOrderRef: text('purchase_order_ref').notNull().default(''),
+  documentUrl: text('document_url').notNull().default(''),
+  metadata: jsonb('metadata').$type<Record<string, unknown>>().notNull().default({}),
+  createdAt: timestamp('created_at').notNull().defaultNow(),
+});
+
+export const purchaseOrders = pgTable('purchase_orders', {
+  id: text('id').primaryKey(),
+  organizationId: text('organization_id').notNull().references(() => organizations.id, { onDelete: 'cascade' }),
+  contractId: text('contract_id').references(() => enterpriseContracts.id, { onDelete: 'set null' }),
+  poNumber: text('po_number').notNull(),
+  amountMinor: bigint('amount_minor', { mode: 'number' }).notNull(),
+  currency: text('currency').notNull().default('USD'),
+  status: text('status').notNull().default('received'),
+  receivedAt: timestamp('received_at').notNull().defaultNow(),
+});
+
+export const costCenters = pgTable('cost_centers', {
+  id: text('id').primaryKey(),
+  organizationId: text('organization_id').notNull().references(() => organizations.id, { onDelete: 'cascade' }),
+  name: text('name').notNull(),
+  budgetMinor: bigint('budget_minor', { mode: 'number' }).notNull().default(0),
+  currency: text('currency').notNull().default('USD'),
+  active: boolean('active').notNull().default(true),
+});
+
+export const spendingApprovals = pgTable('spending_approvals', {
+  id: text('id').primaryKey(),
+  organizationId: text('organization_id').notNull().references(() => organizations.id, { onDelete: 'cascade' }),
+  costCenterId: text('cost_center_id').references(() => costCenters.id, { onDelete: 'set null' }),
+  requestedByUserId: text('requested_by_user_id').references(() => users.id, { onDelete: 'set null' }),
+  amountMinor: bigint('amount_minor', { mode: 'number' }).notNull(),
+  currency: text('currency').notNull().default('USD'),
+  status: text('status').notNull().default('pending'),
+  approvedByUserId: text('approved_by_user_id').references(() => users.id, { onDelete: 'set null' }),
+  reason: text('reason').notNull().default(''),
+  createdAt: timestamp('created_at').notNull().defaultNow(),
+});
+
+export const workspaceLicenses = pgTable('workspace_licenses', {
+  id: text('id').primaryKey(),
+  organizationId: text('organization_id').notNull().references(() => organizations.id, { onDelete: 'cascade' }),
+  parentOrganizationId: text('parent_organization_id').notNull().references(() => organizations.id, { onDelete: 'cascade' }),
+  seats: integer('seats').notNull().default(1),
+  status: text('status').notNull().default('active'),
+  priceMinor: bigint('price_minor', { mode: 'number' }).notNull().default(0),
+  currency: text('currency').notNull().default('USD'),
+  startsAt: timestamp('starts_at').notNull().defaultNow(),
+  endsAt: timestamp('ends_at'),
+});
+
+export const whiteLabelLicenses = pgTable('white_label_licenses', {
+  id: text('id').primaryKey(),
+  organizationId: text('organization_id').notNull().references(() => organizations.id, { onDelete: 'cascade' }),
+  brandName: text('brand_name').notNull(),
+  customDomain: text('custom_domain').notNull().default(''),
+  logoUrl: text('logo_url').notNull().default(''),
+  status: text('status').notNull().default('pending'),
+  annualFeeMinor: bigint('annual_fee_minor', { mode: 'number' }).notNull().default(0),
+  currency: text('currency').notNull().default('USD'),
+  contractId: text('contract_id').references(() => enterpriseContracts.id, { onDelete: 'set null' }),
+});
+
+export const partnerAccounts = pgTable('partner_accounts', {
+  id: text('id').primaryKey(),
+  organizationId: text('organization_id').references(() => organizations.id, { onDelete: 'set null' }),
+  name: text('name').notNull(),
+  type: text('type').notNull().default('referral'),
+  status: text('status').notNull().default('active'),
+  commissionPercent: integer('commission_percent').notNull().default(0),
+  payoutTerms: text('payout_terms').notNull().default(''),
+  createdAt: timestamp('created_at').notNull().defaultNow(),
+});
+
+export const referralEvents = pgTable('referral_events', {
+  id: text('id').primaryKey(),
+  organizationId: text('organization_id').references(() => organizations.id, { onDelete: 'set null' }),
+  partnerId: text('partner_id').references(() => partnerAccounts.id, { onDelete: 'set null' }),
+  referredOrganizationId: text('referred_organization_id').references(() => organizations.id, { onDelete: 'set null' }),
+  eventType: text('event_type').notNull(),
+  occurredAt: timestamp('occurred_at').notNull().defaultNow(),
+  metadata: jsonb('metadata').$type<Record<string, unknown>>().notNull().default({}),
+});
+
+export const partnerCommissions = pgTable('partner_commissions', {
+  id: text('id').primaryKey(),
+  partnerId: text('partner_id').notNull().references(() => partnerAccounts.id, { onDelete: 'cascade' }),
+  organizationId: text('organization_id').references(() => organizations.id, { onDelete: 'set null' }),
+  invoiceId: text('invoice_id').references(() => invoices.id, { onDelete: 'set null' }),
+  amountMinor: bigint('amount_minor', { mode: 'number' }).notNull(),
+  currency: text('currency').notNull().default('USD'),
+  status: text('status').notNull().default('accrued'),
+  accruedAt: timestamp('accrued_at').notNull().defaultNow(),
+  approvedAt: timestamp('approved_at'),
+  paidAt: timestamp('paid_at'),
+});
+
+export const partnerPayouts = pgTable('partner_payouts', {
+  id: text('id').primaryKey(),
+  partnerId: text('partner_id').notNull().references(() => partnerAccounts.id, { onDelete: 'cascade' }),
+  organizationId: text('organization_id').references(() => organizations.id, { onDelete: 'set null' }),
+  amountMinor: bigint('amount_minor', { mode: 'number' }).notNull(),
+  currency: text('currency').notNull().default('USD'),
+  status: text('status').notNull().default('pending'),
+  reference: text('reference').notNull().default(''),
+  paidAt: timestamp('paid_at'),
+  createdAt: timestamp('created_at').notNull().defaultNow(),
+});
+
+export const marketplaceListings = pgTable('marketplace_listings', {
+  id: text('id').primaryKey(),
+  providerKey: text('provider_key').notNull(),
+  name: text('name').notNull(),
+  description: text('description').notNull().default(''),
+  pricingModel: text('pricing_model').notNull().default('one_time'),
+  priceMinor: bigint('price_minor', { mode: 'number' }).notNull().default(0),
+  currency: text('currency').notNull().default('USD'),
+  status: text('status').notNull().default('pending'),
+  approvedBy: text('approved_by'),
+  createdAt: timestamp('created_at').notNull().defaultNow(),
+});
+
+export const marketplacePurchases = pgTable('marketplace_purchases', {
+  id: text('id').primaryKey(),
+  organizationId: text('organization_id').notNull().references(() => organizations.id, { onDelete: 'cascade' }),
+  listingId: text('listing_id').notNull().references(() => marketplaceListings.id, { onDelete: 'restrict' }),
+  status: text('status').notNull().default('pending'),
+  providerReference: text('provider_reference'),
+  createdAt: timestamp('created_at').notNull().defaultNow(),
+});
+
+export const cancellationEvents = pgTable('cancellation_events', {
+  id: text('id').primaryKey(),
+  organizationId: text('organization_id').notNull().references(() => organizations.id, { onDelete: 'cascade' }),
+  reasonCode: text('reason_code').notNull().default('unspecified'),
+  reasonText: text('reason_text').notNull().default(''),
+  offeredAlternative: text('offered_alternative').notNull().default(''),
+  createdAt: timestamp('created_at').notNull().defaultNow(),
+});
+
+export const lifecycleCampaigns = pgTable('lifecycle_campaigns', {
+  id: text('id').primaryKey(),
+  name: text('name').notNull(),
+  trigger: text('trigger').notNull(),
+  active: boolean('active').notNull().default(false),
+  config: jsonb('config').$type<Record<string, unknown>>().notNull().default({}),
+  createdAt: timestamp('created_at').notNull().defaultNow(),
+});

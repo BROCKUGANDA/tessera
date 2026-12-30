@@ -33,6 +33,8 @@ const CHILD_TENANT_TABLES = {
   match_feedback: { parent: 'match_candidates', fk: 'match_id' },
   relationship_evidence: { parent: 'relationships', fk: 'relationship_id' },
   salon_event_rsvps: { parent: 'salon_events', fk: 'event_id' },
+  invoice_items: { parent: 'invoices', fk: 'invoice_id' },
+  subscription_items: { parent: 'subscriptions', fk: 'subscription_id' },
 };
 
 function quoteIdent(name) {
@@ -145,17 +147,21 @@ async function main() {
       await client.query('select set_config($1, $2, false)', ['app.tenant_id', orgs.rows[0].id]);
       await client.query(`insert into public.${quoteIdent(probeTable)} (id, provider_key, event_type, organization_id) values ($1, 'probe', 'probe', $2)`, [probeOwn, orgs.rows[0].id]);
       let crossInsertBlocked = false;
+      await client.query('SAVEPOINT cross_insert');
       try {
         await client.query(`insert into public.${quoteIdent(probeTable)} (id, provider_key, event_type, organization_id) values ($1, 'probe', 'probe', $2)`, [`wev_probe_x_${Date.now()}`, orgs.rows[1].id]);
-      } catch { crossInsertBlocked = true; }
+      } catch { crossInsertBlocked = true; await client.query('ROLLBACK TO SAVEPOINT cross_insert'); }
+      await client.query('RELEASE SAVEPOINT cross_insert');
       if (!crossInsertBlocked) failures.push('cross_tenant_insert_not_blocked');
       await client.query(`update public.${quoteIdent(probeTable)} set payload_summary = 'probe_own' where id = $1`, [probeOwn]);
       const updCross = await client.query(`update public.${quoteIdent(probeTable)} set payload_summary = 'probe_x' where organization_id = $1`, [orgs.rows[1].id]);
       if (Number(updCross.rowCount) !== 0) failures.push('cross_tenant_update_not_blocked');
       let withCheckBlocked = false;
+      await client.query('SAVEPOINT with_check');
       try {
         await client.query(`update public.${quoteIdent(probeTable)} set organization_id = $1 where id = $2`, [orgs.rows[1].id, probeOwn]);
-      } catch { withCheckBlocked = true; }
+      } catch { withCheckBlocked = true; await client.query('ROLLBACK TO SAVEPOINT with_check'); }
+      await client.query('RELEASE SAVEPOINT with_check');
       if (!withCheckBlocked) failures.push('cross_tenant_with_check_not_blocked');
       const selCross = await client.query(`select 1 from public.${quoteIdent(probeTable)} where organization_id = $1 limit 1`, [orgs.rows[1].id]);
       if (Number(selCross.rowCount) !== 0) failures.push('cross_tenant_select_not_blocked');

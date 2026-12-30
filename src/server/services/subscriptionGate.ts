@@ -4,8 +4,8 @@ import { db, bypassScope } from '../../db/index.ts';
 import * as s from '../../db/schema.ts';
 import type { AuthedRequest } from '../middleware/auth.ts';
 import {
+  subscriptionAllowsWrites,
   subscriptionKeepsAccess,
-  trialExpired,
   upgradeRequiredMessage,
   type SubscriptionRowLike,
 } from '../../domain/subscriptionAccess.ts';
@@ -75,8 +75,15 @@ export function subscriptionAccessGate(req: AuthedRequest, res: Response, next: 
   void (async () => {
     try {
       const sub = await tenantSubscriptionRow(actor.organizationId);
-      if (subscriptionKeepsAccess(sub)) {
+      if (subscriptionAllowsWrites(sub)) {
         next();
+        return;
+      }
+      if (subscriptionKeepsAccess(sub)) {
+        res.status(403).json({
+          error: upgradeRequiredMessage(sub),
+          code: 'SUBSCRIPTION_PAUSED',
+        });
         return;
       }
       const message = upgradeRequiredMessage(sub);

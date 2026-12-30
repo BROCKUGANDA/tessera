@@ -27,7 +27,7 @@ export const PLAN_FEATURE_MIN_PLAN: Record<PlanFeature, PlanKey> = {
   curatedSalonsReferrals: 'network',
 };
 
-const PLAN_RANK: Record<PlanKey, number> = { professional: 0, team: 1, network: 2, enterprise: 3 };
+const PLAN_RANK: Record<PlanKey, number> = { free: 0, professional: 1, team: 2, network: 3, enterprise: 4 };
 
 export function planFeatureAvailable(planKey: PlanKey | string | null | undefined, feature: PlanFeature): boolean {
   const plan = planKey as PlanKey;
@@ -45,6 +45,7 @@ export function planFeatureNotInPlanMessage(planName: string | null | undefined,
 // Enterprise custom up to 10 years.
 // ---------------------------------------------------------------------------
 export const PLAN_RETENTION_DAY_CAPS: Record<PlanKey, number> = {
+  free: 30,
   professional: 90,
   team: 365,
   network: 730,
@@ -74,6 +75,7 @@ export function clampRetentionDays(planKey: PlanKey | string | null | undefined,
 // Count = intents with status 'active' AND cadence 'standing'.
 // ---------------------------------------------------------------------------
 export const PLAN_ACTIVE_STANDING_INTENTS: Record<PlanKey, number> = {
+  free: 1,
   professional: 5,
   team: 40,
   network: 150,
@@ -128,6 +130,13 @@ export const USAGE_METRIC_LABELS: Record<string, { label: string; unit: string; 
  * unlimited for that metric.
  */
 export const PLAN_USAGE_LIMITS: Record<PlanKey, Record<UsageMetricKey, number>> = {
+  free: {
+    active_agents: 0,
+    discovery_runs: 10,
+    mutual_intros: 2,
+    a2a_requests: 0,
+    ai_tasks: 10,
+  },
   professional: {
     active_agents: 1,
     discovery_runs: 50,

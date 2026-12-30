@@ -18,13 +18,13 @@ import {
 import { apiJson } from '../../lib/firebase';
 import { founderContactEmail } from '../../seo/site';
 import {
-  BILLING_ADDONS,
-  BILLING_PLANS,
-  CURRENCIES,
   formatCurrencyMinor,
+  type BillingAddonDef,
   type BillingCycle,
+  type BillingPlanDef,
   type BillingQuote,
   type CurrencyCode,
+  type CurrencyDef,
   type PaystackChannel,
   type PlanKey,
 } from '../../domain/billingAndTools';
@@ -71,6 +71,9 @@ interface BillingOverview {
     lastCardLast4?: string | null;
   } | null;
   availablePromos: Array<{ code: string; description: string; discountPercent: number }>;
+  plans: Array<BillingPlanDef & { annualDiscountPercent: number }>;
+  addons: BillingAddonDef[];
+  currencies: CurrencyDef[];
 }
 
 const CHANNELS: Array<{ key: PaystackChannel; label: string; desc: string; icon: typeof CreditCard }> = [
@@ -85,16 +88,11 @@ export function CheckoutPage() {
   const [params] = useSearchParams();
   const { pushToast } = useToast();
 
-  // Self-serve checkout tiers: Enterprise is custom-quote only (no price, no
-  // checkout) and is refused server-side; an enterprise link falls back to Team.
-  const selfServePlans = (Object.values(BILLING_PLANS).filter((p) => p.monthlyUsd != null).map((p) => p.key) as string[]);
-  const initialPlan = (selfServePlans.includes(params.get('plan') || '')
-    ? params.get('plan')
-    : 'team') as PlanKey;
+  // Self-serve checkout tiers come from the database catalog; Free has no
+  // checkout and Enterprise is custom-quote only.
+  const initialPlan = (params.get('plan') || 'team') as PlanKey;
   const initialCycle = (params.get('cycle') === 'monthly' ? 'monthly' : 'annual') as BillingCycle;
-  const initialCurrency = (params.get('currency')?.toUpperCase() && (params.get('currency')!.toUpperCase() as CurrencyCode) in CURRENCIES
-    ? params.get('currency')!.toUpperCase()
-    : 'NGN') as CurrencyCode;
+  const initialCurrency = (params.get('currency')?.toUpperCase() || 'NGN') as CurrencyCode;
   const returnRef = params.get('reference') || params.get('trxref') || '';
 
   const [overview, setOverview] = useState<BillingOverview | null>(null);
@@ -147,6 +145,9 @@ export function CheckoutPage() {
     try {
       const data = await apiJson<BillingOverview>('/api/v1/billing/overview');
       setOverview(data);
+      const selfServe = data.plans.filter((p) => p.monthlyUsd != null && p.monthlyUsd > 0);
+      if (!selfServe.some((p) => p.key === planKey) && selfServe[0]) setPlanKey(selfServe[0].key);
+      if (!data.currencies.some((c) => c.code === currency) && data.currencies[0]) setCurrency(data.currencies[0].code);
       if (data.billingProfile) {
         setLegalName(data.billingProfile.legalName);
         setBillingEmail(data.billingProfile.billingEmail);
@@ -154,7 +155,7 @@ export function CheckoutPage() {
         setCity(data.billingProfile.city);
         setCountry(data.billingProfile.country);
         setTaxId(data.billingProfile.taxId);
-        if (!params.get('currency') && data.billingProfile.preferredCurrency in CURRENCIES) {
+        if (!params.get('currency') && data.billingProfile && data.currencies.some((c) => c.code === data.billingProfile!.preferredCurrency)) {
           setCurrency(data.billingProfile.preferredCurrency as CurrencyCode);
         }
       }
@@ -365,7 +366,9 @@ export function CheckoutPage() {
     }
   };
 
-  const plan = BILLING_PLANS[planKey];
+  const plan = overview?.plans.find((p) => p.key === planKey) ?? overview?.plans[0];
+  const currencies = overview?.currencies ?? [];
+  const curDef = currencies.find((c) => c.code === currency) ?? currencies[0];
 
   return (
     <div className="space-y-6">
@@ -450,17 +453,19 @@ export function CheckoutPage() {
                   value={billingCycle}
                   onChange={(v) => setBillingCycle(v as BillingCycle)}
                   items={[
-                    { value: 'annual', label: 'Annual (Save 20%)' },
+                    { value: 'annual', label: `Annual (Save ${plan?.annualDiscountPercent ?? 20}%)` },
                     { value: 'monthly', label: 'Monthly' },
                   ]}
                 />
               </div>
 
               <div className="grid gap-3 sm:grid-cols-2">
-                {(Object.values(BILLING_PLANS).filter((p) => p.monthlyUsd != null)).map((p) => {
+                {(overview?.plans ?? []).filter((p) => p.monthlyUsd != null && p.monthlyUsd > 0).map((p) => {
                   const selected = p.key === planKey;
-                  const cur = CURRENCIES[currency];
-                  const monthlyDisplay = Math.round(p.monthlyUsd! * (billingCycle === 'annual' ? 0.8 : 1) * cur.rateFromUsd * 100);
+                  const cur = curDef;
+                  if (!cur) return null;
+                  const discount = billingCycle === 'annual' ? 1 - p.annualDiscountPercent / 100 : 1;
+                  const monthlyDisplay = Math.round(p.monthlyUsd! * discount * cur.rateFromUsd * cur.minorFactor);
                   return (
                     <button
                       key={p.key}
@@ -510,9 +515,9 @@ export function CheckoutPage() {
             <Surface className="space-y-4">
               <h2 className="text-sm font-semibold text-ink">2. Seats, currency & optional add-ons</h2>
               <div className="grid gap-4 sm:grid-cols-2">
-                <Field label="Billing currency" hint={CURRENCIES[currency].paystackSupported ? 'Settled directly via Paystack.' : 'Indicative estimate; settled in USD on Paystack.'}>
+                <Field label="Billing currency" hint={curDef?.paystackSupported ? 'Settled directly via Paystack.' : 'Indicative estimate; settled in USD on Paystack.'}>
                   <Select value={currency} onChange={(e) => setCurrency(e.target.value as CurrencyCode)}>
-                    {Object.values(CURRENCIES).map((c) => (
+                    {currencies.map((c) => (
                       <option key={c.code} value={c.code}>
                         {c.label} {c.paystackSupported ? '· Direct' : '· Est.'}
                       </option>
@@ -520,8 +525,8 @@ export function CheckoutPage() {
                   </Select>
                 </Field>
                 <Field
-                  label={`Extra seats (+$${plan.extraSeatMonthlyUsd}/seat/mo)`}
-                  hint={`Total seats: ${plan.includedSeats + extraSeats} (max ${plan.includedSeats + plan.maxExtraSeats})`}
+                  label={`Extra seats (+$${plan?.extraSeatMonthlyUsd ?? 0}/seat/mo)`}
+                  hint={`Total seats: ${(plan?.includedSeats ?? 0) + extraSeats} (max ${(plan?.includedSeats ?? 0) + (plan?.maxExtraSeats ?? 0)})`}
                 >
                   <div className="flex h-10 items-center justify-between rounded-[4px] border border-line-strong bg-surface px-2">
                     <button
@@ -536,7 +541,7 @@ export function CheckoutPage() {
                     <button
                       type="button"
                       aria-label="Increase extra seats"
-                      onClick={() => setExtraSeats((s) => Math.min(plan.maxExtraSeats, s + 1))}
+                      onClick={() => setExtraSeats((s) => Math.min(plan?.maxExtraSeats ?? 0, s + 1))}
                       className="rounded p-1.5 text-ink-secondary hover:bg-surface-muted cursor-pointer"
                     >
                       <Plus className="h-3.5 w-3.5" />
@@ -546,7 +551,7 @@ export function CheckoutPage() {
               </div>
 
               <div className="divide-y divide-line border-t border-line pt-2">
-                {BILLING_ADDONS.map((addon) => {
+                {(overview?.addons ?? []).map((addon) => {
                   const checked = addonKeys.includes(addon.key);
                   return (
                     <label key={addon.key} className="flex items-start justify-between gap-4 py-3 cursor-pointer">

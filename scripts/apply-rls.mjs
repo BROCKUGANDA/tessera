@@ -3,7 +3,7 @@ import pg from 'pg';
 const { Client } = pg;
 const ssl = process.env['SQL_SSL'] === 'require' ? { rejectUnauthorized: false } : process.env['SQL_SSL'] === 'verify-ca' || process.env['SQL_SSL'] === 'verify-full' ? { rejectUnauthorized: true } : false;
 const client = new Client({ host: process.env['SQL_HOST'], port: Number(process.env['SQL_PORT'] || 5432), user: process.env['SQL_ADMIN_USER'] || process.env['SQL_USER'], password: process.env['SQL_ADMIN_PASSWORD'] || process.env['SQL_PASSWORD'], database: process.env['SQL_DB_NAME'], ssl });
-const PUBLIC_TABLES = ['roles','permissions','promo_codes','feature_flags'];
+const PUBLIC_TABLES = ['roles','permissions','promo_codes','feature_flags','plans','plan_versions','plan_features','usage_meters','credit_packages','tax_configurations','currency_rates','pricing_rules','marketplace_listings','lifecycle_campaigns'];
 const APP_ROLE = (process.env['APP_DB_USER'] || '').trim();
 let clientConnected = false;
 
@@ -14,7 +14,7 @@ let clientConnected = false;
 // the platform console's explicit per-query helper (app.platform_scope gated).
 const LOOKUP_BYPASS_TABLES = new Set(['api_keys','scim_tokens','workspace_invitations','paystack_transactions']);
 const BOOKKEEPING_BYPASS_TABLES = new Set(['webhook_events','security_events']);
-const PLATFORM_READ_TABLES = new Set(['support_cases','security_events','compliance_requests','billing_profiles','invoices','paystack_transactions','agent_tasks','ai_cost_events']);
+const PLATFORM_READ_TABLES = new Set(['support_cases','security_events','compliance_requests','billing_profiles','invoices','paystack_transactions','agent_tasks','ai_cost_events','credit_transactions','credit_wallets','credit_allocations','financial_ledger_entries','dunning_attempts','credit_notes','payment_methods','entitlements','usage_events','subscriptions','promotion_redemptions','customer_health_scores','billing_adjustments','acquisition_costs','add_on_purchases','enterprise_contracts','purchase_orders','cost_centers','spending_approvals','workspace_licenses','white_label_licenses','partner_accounts','referral_events','partner_commissions','partner_payouts','marketplace_purchases','cancellation_events']);
 
 function tenantPolicyUsing(table) {
   const tenantArm = "organization_id = current_setting('app.tenant_id', true)::text";
@@ -51,6 +51,8 @@ const CHILD_TENANT_TABLES = {
   match_feedback: { parent: 'match_candidates', fk: 'match_id' },
   relationship_evidence: { parent: 'relationships', fk: 'relationship_id' },
   salon_event_rsvps: { parent: 'salon_events', fk: 'event_id' },
+  invoice_items: { parent: 'invoices', fk: 'invoice_id' },
+  subscription_items: { parent: 'subscriptions', fk: 'subscription_id' },
 };
 
 async function main() {

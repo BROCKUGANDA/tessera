@@ -1,4 +1,6 @@
-import { BILLING_PLANS } from '../domain/billingAndTools.ts';
+import { BILLING_PLANS, type BillingPlanDef } from '../domain/billingAndTools.ts';
+
+export type SeoPricingPlan = Pick<BillingPlanDef, 'name' | 'monthlyUsd' | 'includedSeats' | 'tagline' | 'activeIntentsLimit' | 'retentionLabel'>;
 
 export const SITE_ORIGIN = 'https://tessera.aiazimara.com';
 export const SITE_NAME = 'Tessera by AI Azimara';
@@ -123,9 +125,9 @@ export const PUBLIC_ROUTES: Record<string, RouteSeoEntry> = {
     changefreq: 'monthly',
   },
   '/pricing': {
-    title: 'Pricing & Editions — Professional, Team, Network, Enterprise | Tessera',
+    title: 'Pricing & Editions — Free, Pro, Business, Enterprise | Tessera',
     description:
-      'Transparent Tessera pricing: Professional $95/mo, Team $490/mo, Network $1,400/mo. Enterprise is custom-quote only - contact sales. Compare seats, active standing intentions, retention, SSO/SCIM and usage allowances. Never paid introduction priority.',
+      'Compare current Tessera plans, seats, usage allowances, audit retention, SSO/SCIM and enterprise terms. Enterprise is custom-quote only. Tessera never sells paid introduction priority.',
     keywords:
       'Tessera pricing, relationship intelligence pricing, private network software pricing, consent platform plans, enterprise SSO plans',
     priority: 0.9,
@@ -249,7 +251,7 @@ function faqJsonLd() {
         name: 'How much does Tessera cost?',
         acceptedAnswer: {
           '@type': 'Answer',
-          text: `Tessera offers Professional at $95 per month (1 seat), Team at $490 per month (15 seats), Network at $1,400 per month (50 seats). Enterprise is custom-quote only - contact sales for a custom quote at ${founderContactEmail()}. Annual billing saves 20%. Tessera never sells introduction priority or ranking boosts.`,
+          text: `Tessera publishes current plans and prices at ${SITE_ORIGIN}/pricing. Enterprise is custom-quote only - contact sales at ${founderContactEmail()}. Tessera never sells introduction priority or ranking boosts.`,
         },
       },
       {
@@ -284,7 +286,7 @@ function organizationJsonLd() {
   };
 }
 
-function softwareJsonLd() {
+function softwareJsonLd(plans: SeoPricingPlan[]) {
   return {
     '@context': 'https://schema.org',
     '@type': 'SoftwareApplication',
@@ -294,7 +296,7 @@ function softwareJsonLd() {
     url: SITE_ORIGIN,
     description: PUBLIC_ROUTES['/'].description,
     publisher: { '@id': `${SITE_ORIGIN}/#organization` },
-    offers: Object.values(BILLING_PLANS).map((plan) => ({
+    offers: plans.map((plan) => ({
       '@type': 'Offer',
       name: `${plan.name} plan`,
       price: plan.monthlyUsd == null ? 'Contact sales - custom quote' : plan.monthlyUsd,
@@ -328,14 +330,14 @@ function breadcrumbJsonLd(pathname: string, title: string) {
   };
 }
 
-function pricingJsonLd() {
+function pricingJsonLd(plans: SeoPricingPlan[]) {
   return {
     '@context': 'https://schema.org',
     '@type': 'Product',
     name: 'Tessera Relationship Intelligence Platform',
     description: PUBLIC_ROUTES['/pricing'].description,
     brand: { '@type': 'Brand', name: 'Tessera' },
-    offers: Object.values(BILLING_PLANS).map((plan) => ({
+    offers: plans.map((plan) => ({
       '@type': 'Offer',
       name: `${plan.name} — ${plan.includedSeats} ${plan.includedSeats === 1 ? 'seat' : 'seats'}`,
       price: plan.monthlyUsd == null ? 'Contact sales - custom quote' : plan.monthlyUsd,
@@ -346,13 +348,14 @@ function pricingJsonLd() {
   };
 }
 
-export function getSeoDocument(pathname: string): SeoDocument {
+export function getSeoDocument(pathname: string, pricingPlans?: SeoPricingPlan[]): SeoDocument {
   const path = normalizePath(pathname);
   const entry = PUBLIC_ROUTES[path];
   if (entry) {
+    const plans = pricingPlans ?? Object.values(BILLING_PLANS);
     const jsonLd: unknown[] = [organizationJsonLd(), websiteJsonLd()];
-    if (path === '/') jsonLd.push(softwareJsonLd(), faqJsonLd());
-    else if (path === '/pricing') jsonLd.push(pricingJsonLd());
+    if (path === '/') jsonLd.push(softwareJsonLd(plans), faqJsonLd());
+    else if (path === '/pricing') jsonLd.push(pricingJsonLd(plans));
     else jsonLd.push(breadcrumbJsonLd(path, entry.title));
     return {
       title: entry.title,
@@ -402,8 +405,8 @@ function escapeText(value: string): string {
 }
 
 /** Server-side head tags for crawlers that do not execute JavaScript. */
-export function renderSeoHead(pathname: string): string {
-  const seo = getSeoDocument(pathname);
+export function renderSeoHead(pathname: string, pricingPlans?: SeoPricingPlan[]): string {
+  const seo = getSeoDocument(pathname, pricingPlans);
   const tags: string[] = [
     `<title>${escapeText(seo.title)}</title>`,
     `<meta name="description" content="${escapeAttr(seo.description)}" />`,
@@ -435,8 +438,8 @@ export function renderSeoHead(pathname: string): string {
   return tags.join('\n    ');
 }
 
-export function injectSeoIntoHtml(html: string, pathname: string): string {
-  const head = renderSeoHead(pathname);
+export function injectSeoIntoHtml(html: string, pathname: string, pricingPlans?: SeoPricingPlan[]): string {
+  const head = renderSeoHead(pathname, pricingPlans);
   const marker = /<!--seo:start-->[\s\S]*?<!--seo:end-->/;
   if (marker.test(html)) return html.replace(marker, `<!--seo:start-->\n    ${head}\n    <!--seo:end-->`);
   return html.replace('</head>', `    ${head}\n  </head>`);

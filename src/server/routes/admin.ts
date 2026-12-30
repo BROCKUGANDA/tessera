@@ -543,7 +543,7 @@ export function createAdminRouter(): Router {
         const paidSubs = subRows.filter((sb) => sb.status === 'active' || sb.status === 'past_due');
         const mrrUsd = paidSubs.reduce((sum, sb) => sum + (Number(sb.monthlyPriceUsd) || 0), 0);
         const activePaidSubscriptions = paidSubs.length;
-        const trialingSubscriptions = subRows.filter((sb) => sb.status === 'trial').length;
+        const trialingSubscriptions = subRows.filter((sb) => sb.status === 'trialing').length;
 
         const costScope = sandbox
           ? and(eq(s.aiCostEvents.isDemo, true), eq(s.aiCostEvents.organizationId, actor.organizationId))

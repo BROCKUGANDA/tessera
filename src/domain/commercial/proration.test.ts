@@ -1,0 +1,45 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { BILLING_PLANS, calculateBillingQuote } from '../billingAndTools.ts';
+
+test('Free plan quotes to zero and never invents a minimum charge', () => {
+  const quote = calculateBillingQuote({
+    planKey: 'free',
+    billingCycle: 'monthly',
+    currency: 'USD',
+    plan: BILLING_PLANS.free,
+  });
+  assert.equal(quote.totalUsd, 0);
+  assert.equal(quote.totalMinor, 0);
+});
+
+test('a database plan version controls price and annual discount', () => {
+  const quote = calculateBillingQuote({
+    planKey: 'professional',
+    billingCycle: 'annual',
+    currency: 'USD',
+    plan: { ...BILLING_PLANS.professional, name: 'Pro', monthlyUsd: 120 },
+    annualDiscountPercent: 10,
+  });
+  assert.equal(quote.planName, 'Pro');
+  assert.equal(quote.subtotalUsd, 1440);
+  assert.equal(quote.annualDiscountUsd, 144);
+  assert.equal(quote.totalUsd, 1296);
+});
+
+test('mid-cycle upgrade credits unused value and previews the amount due', () => {
+  const renewsAt = new Date(Date.now() + 15 * 86_400_000);
+  const quote = calculateBillingQuote({
+    planKey: 'team',
+    billingCycle: 'monthly',
+    currency: 'USD',
+    currentMonthlyUsd: 95,
+    currentRenewsAt: renewsAt,
+    currentBillingCycle: 'monthly',
+    currentPlanKey: 'professional',
+    currentExtraSeats: 0,
+    currentAddons: [],
+  });
+  assert.ok(quote.prorationCreditUsd > 0);
+  assert.ok(quote.totalUsd < 490);
+});

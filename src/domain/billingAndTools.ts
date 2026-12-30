@@ -1,4 +1,4 @@
-export type PlanKey = 'professional' | 'team' | 'network' | 'enterprise';
+export type PlanKey = 'free' | 'professional' | 'team' | 'network' | 'enterprise';
 export type BillingCycle = 'monthly' | 'annual';
 export type CurrencyCode = 'USD' | 'NGN' | 'GBP' | 'EUR' | 'GHS' | 'KES' | 'ZAR';
 export type PaystackChannel = 'card' | 'bank_transfer' | 'ussd' | 'mobile_money' | 'bank';
@@ -18,6 +18,18 @@ export interface BillingPlanDef {
 }
 
 export const BILLING_PLANS: Record<PlanKey, BillingPlanDef> = {
+  free: {
+    key: 'free',
+    name: 'Free',
+    tagline: 'A private discovery workspace for evaluating Tessera.',
+    monthlyUsd: 0,
+    includedSeats: 1,
+    extraSeatMonthlyUsd: 0,
+    maxExtraSeats: 0,
+    activeIntentsLimit: '1 active standing intention',
+    retentionLabel: '30-day audit retention',
+    highlights: ['Private relationship workspace', 'Limited discovery and AI tasks', 'Basic insights'],
+  },
   professional: {
     key: 'professional',
     name: 'Professional',
@@ -134,6 +146,11 @@ export interface QuoteInput {
   currentPlanKey?: PlanKey | null;
   currentExtraSeats?: number | null;
   currentAddons?: string[] | null;
+  /** DB-backed catalog values; omitted callers keep the static defaults. */
+  plan?: BillingPlanDef;
+  addonsCatalog?: BillingAddonDef[];
+  currencyCatalog?: Partial<Record<CurrencyCode, CurrencyDef>>;
+  annualDiscountPercent?: number;
 }
 
 export interface BillingQuote {
@@ -163,7 +180,7 @@ export interface BillingQuote {
 }
 
 export function calculateBillingQuote(input: QuoteInput): BillingQuote {
-  const plan = BILLING_PLANS[input.planKey];
+  const plan = input.plan ?? BILLING_PLANS[input.planKey];
   if (!plan || plan.monthlyUsd == null) {
     throw new Error(
       plan
@@ -171,9 +188,10 @@ export function calculateBillingQuote(input: QuoteInput): BillingQuote {
         : 'Unknown plan.',
     );
   }
-  const cur = CURRENCIES[input.currency] ?? CURRENCIES.USD;
+  const cur = input.currencyCatalog?.[input.currency] ?? CURRENCIES[input.currency] ?? CURRENCIES.USD;
+  const addonCatalog = input.addonsCatalog ?? BILLING_ADDONS;
   const extraSeats = Math.max(0, Math.min(plan.maxExtraSeats, Math.floor(input.extraSeats ?? 0)));
-  const validAddons = BILLING_ADDONS.filter((a) => (input.addonKeys ?? []).includes(a.key));
+  const validAddons = addonCatalog.filter((a) => (input.addonKeys ?? []).includes(a.key));
   const monthsBilled = input.billingCycle === 'annual' ? 12 : 1;
 
   const baseMonthlyUsd = plan.monthlyUsd;
@@ -182,7 +200,8 @@ export function calculateBillingQuote(input: QuoteInput): BillingQuote {
   const combinedMonthlyUsd = baseMonthlyUsd + extraSeatsMonthlyUsd + addonsMonthlyUsd;
 
   const subtotalUsd = combinedMonthlyUsd * monthsBilled;
-  const annualDiscountUsd = input.billingCycle === 'annual' ? Math.round(subtotalUsd * 0.2) : 0;
+  const annualDiscountPercent = Math.max(0, Math.min(90, Math.floor(input.annualDiscountPercent ?? 20)));
+  const annualDiscountUsd = input.billingCycle === 'annual' ? Math.round((subtotalUsd * annualDiscountPercent) / 100) : 0;
   const afterAnnualUsd = subtotalUsd - annualDiscountUsd;
 
   const pct = Math.max(0, Math.min(80, Math.floor(input.promoDiscountPercent ?? 0)));
@@ -221,12 +240,13 @@ export function calculateBillingQuote(input: QuoteInput): BillingQuote {
     prorationCreditUsd = Math.min(Math.max(0, creditUsd), Math.max(0, afterAnnualUsd - promoDiscountUsd));
   }
 
-  const totalUsd = Math.max(1, afterAnnualUsd - promoDiscountUsd - prorationCreditUsd);
+  const minimumChargeUsd = plan.monthlyUsd === 0 && combinedMonthlyUsd === 0 ? 0 : 1;
+  const totalUsd = Math.max(minimumChargeUsd, afterAnnualUsd - promoDiscountUsd - prorationCreditUsd);
   const totalDiscountUsd = annualDiscountUsd + promoDiscountUsd + prorationCreditUsd;
 
   const subtotalMinor = Math.round(subtotalUsd * cur.rateFromUsd * cur.minorFactor);
   const discountMinor = Math.round(totalDiscountUsd * cur.rateFromUsd * cur.minorFactor);
-  const totalMinor = Math.max(cur.minorFactor, Math.round(totalUsd * cur.rateFromUsd * cur.minorFactor));
+  const totalMinor = Math.max(minimumChargeUsd * cur.minorFactor, Math.round(totalUsd * cur.rateFromUsd * cur.minorFactor));
 
   return {
     planKey: plan.key,

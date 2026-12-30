@@ -1,6 +1,7 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowRight, Check } from 'lucide-react';
+import { apiJson } from '../../lib/firebase';
 import { PublicShell } from '../../components/layout/PublicShell';
 import { ASSETS, EditorialImage } from '../../lib/assets.tsx';
 import { TesseraMark } from '../../components/brand/TesseraMark';
@@ -8,14 +9,14 @@ import { Alert, Button, Field, Input, Select, Textarea } from '../../components/
 import { INTRODUCTION_STATES, formatStateLabel } from '../../domain/introductionStateMachine';
 import { AUTONOMY_LEVEL_INFO, VISIBILITY_TIER_INFO } from '../../domain/policyEngine';
 import {
-  BILLING_PLANS,
-  CURRENCIES,
   SUBPROCESSORS,
-  formatCurrencyMajorFromUsd,
+  formatCurrencyMinor,
   type BillingCycle,
   type CurrencyCode,
+  type CurrencyDef,
+  type PlanKey,
 } from '../../domain/billingAndTools';
-import { PLAN_USAGE_LIMITS, USAGE_METRIC_LABELS, USAGE_METRIC_KEYS, formatUsageLimit } from '../../domain/entitlements';
+import { USAGE_METRIC_LABELS, USAGE_METRIC_KEYS, formatUsageLimit } from '../../domain/entitlements';
 import { founderContactEmail } from '../../seo/site';
 
 function EditorialHero({
@@ -487,38 +488,123 @@ export function PublicIntegrationsPage() {
   );
 }
 
+interface PublicPlan {
+  key: PlanKey;
+  name: string;
+  description: string;
+  tagline: string;
+  monthlyUsd: number | null;
+  includedSeats: number;
+  extraSeatMonthlyUsd: number;
+  maxExtraSeats: number;
+  annualDiscountPercent: number;
+  trialDays: number;
+  activeIntentsLimit: string;
+  retentionLabel: string;
+  highlights: string[];
+  features: Record<string, { enabled: boolean; limitValue: number | null; unit: string }>;
+  usageLimits: Record<string, number | null>;
+}
+
+interface PublicCatalog {
+  plans: PublicPlan[];
+  currencies: CurrencyDef[];
+}
+
+function formatCatalogPrice(usd: number, cur: CurrencyDef | undefined): string {
+  if (!cur) return `$${usd}`;
+  return formatCurrencyMinor(Math.round(usd * cur.rateFromUsd * cur.minorFactor), cur.code);
+}
+
+function featureIncluded(plan: PublicPlan, key: string): string {
+  return plan.features[key]?.enabled ? 'Included' : '—';
+}
+
 export function PricingPage() {
   const [billingCycle, setBillingCycle] = useState<BillingCycle>('annual');
   const [currency, setCurrency] = useState<CurrencyCode>('USD');
-  const plans = Object.values(BILLING_PLANS);
-  const curDef = CURRENCIES[currency];
+  const [catalog, setCatalog] = useState<PublicCatalog | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const data = await apiJson<PublicCatalog>('/api/public/plans');
+        if (cancelled) return;
+        setCatalog(data);
+        if (!data.currencies.some((c) => c.code === 'USD')) {
+          setCurrency((data.currencies[0]?.code ?? 'USD') as CurrencyCode);
+        }
+      } catch (err) {
+        if (!cancelled) setError(err instanceof Error ? err.message : 'Pricing is temporarily unavailable.');
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, []);
+
+  const plans = catalog?.plans ?? [];
+  const currencies = catalog?.currencies ?? [];
+  const curDef = currencies.find((c) => c.code === currency) ?? currencies[0];
+  const annualDiscount = plans[0]?.annualDiscountPercent ?? 20;
+
+  if (loading) {
+    return (
+      <PublicShell>
+        <section className="bg-salon-ivory py-24 text-[#211B1D]">
+          <div className="mx-auto max-w-[1200px] px-6 lg:px-8">
+            <p className="text-sm text-[#614E53]">Loading current plans and pricing…</p>
+          </div>
+        </section>
+      </PublicShell>
+    );
+  }
+  if (error || !catalog || plans.length === 0) {
+    return (
+      <PublicShell>
+        <section className="bg-salon-ivory py-24 text-[#211B1D]">
+          <div className="mx-auto max-w-[1200px] px-6 lg:px-8">
+            <Alert tone="danger" title="Pricing temporarily unavailable">
+              {error || 'No public plans are configured right now. Please try again shortly.'}
+            </Alert>
+          </div>
+        </section>
+      </PublicShell>
+    );
+  }
 
   const rows = [
-    ['Included seats', '1', '15', '50', '250'],
+    ['Included seats', ...plans.map((p) => String(p.includedSeats))],
     [
       'Extra seat pricing',
       ...plans.map((p) =>
         p.monthlyUsd == null
           ? 'Custom quote'
           : billingCycle === 'annual'
-            ? `$${Math.round(p.extraSeatMonthlyUsd * 0.8)} / mo (annual)`
+            ? `$${Math.round(p.extraSeatMonthlyUsd * (1 - p.annualDiscountPercent / 100))} / mo (annual)`
             : `$${p.extraSeatMonthlyUsd} / mo`,
       ),
     ],
-    ['Active standing intentions', '5', '40', '150', 'Unlimited'],
+    ['Active standing intentions', ...plans.map((p) => p.activeIntentsLimit)],
     ...USAGE_METRIC_KEYS.map((metricKey) => [
       USAGE_METRIC_LABELS[metricKey].label,
-      ...plans.map((p) => formatUsageLimit(PLAN_USAGE_LIMITS[p.key][metricKey])),
+      ...plans.map((p) => {
+        const limit = p.usageLimits[metricKey];
+        return limit == null ? 'Unlimited' : formatUsageLimit(limit);
+      }),
     ]),
-    ['Agent autonomy ceiling', 'Levels 0–3', 'Levels 0–3', 'Levels 0–3', 'Configurable 0–3'],
-    ['Mutual-consent rooms', 'Included', 'Included', 'Included', 'Included'],
-    ['Workflow hubs (Templates, Salons, .ics)', 'Included', 'Included', 'Included', 'Included'],
-    ['Shared org graph & CSV/vCard import', '—', 'Included', 'Included', 'Included'],
-    ['API keys & signed webhooks', '—', 'Included', 'Included', 'Included'],
-    ['Compliance readiness workbench', '—', '—', 'Included', 'Included'],
-    ['Audit log retention', '90 days', '365 days', '730 days', 'Custom (up to 10y)'],
-    ['SSO / OIDC / SCIM readiness', '—', '—', 'OIDC ready', 'SAML + SCIM 2.0'],
-    ['Paid introduction priority', 'Never', 'Never', 'Never', 'Never'],
+    ['Agent autonomy ceiling', ...plans.map(() => 'Levels 0–3')],
+    ['Mutual-consent rooms', ...plans.map(() => 'Included')],
+    ['Workflow hubs (Templates, Salons, .ics)', ...plans.map(() => 'Included')],
+    ['Shared org graph & CSV/vCard import', ...plans.map((p) => featureIncluded(p, 'csvVcardImport'))],
+    ['API keys & signed webhooks', ...plans.map((p) => featureIncluded(p, 'apiKeysWebhooks'))],
+    ['Compliance readiness workbench', ...plans.map((p) => featureIncluded(p, 'complianceWorkbench'))],
+    ['Audit log retention', ...plans.map((p) => p.retentionLabel)],
+    ['SSO / OIDC / SCIM readiness', ...plans.map((p) => p.features.samlScim?.enabled ? 'SAML + SCIM 2.0' : p.features.oidcSso?.enabled ? 'OIDC ready' : '—')],
+    ['Paid introduction priority', ...plans.map(() => 'Never')],
   ];
 
   return (
@@ -552,7 +638,7 @@ export function PricingPage() {
                   billingCycle === 'annual' ? 'bg-white text-[#211B1D] shadow-xs' : 'text-[#614E53]'
                 }`}
               >
-                Annual (save 20%)
+                Annual (save {annualDiscount}%)
               </button>
             </div>
             <div className="flex flex-col items-stretch gap-1.5 sm:flex-row sm:items-center sm:gap-3">
@@ -565,7 +651,7 @@ export function PricingPage() {
                 onChange={(e) => setCurrency(e.target.value as CurrencyCode)}
                 className="h-10 w-full rounded-[4px] border border-[#C5B3A2] bg-white px-2.5 text-xs text-[#211B1D] sm:h-9 sm:w-auto"
               >
-                {Object.values(CURRENCIES).map((c) => (
+                {currencies.map((c) => (
                   <option key={c.code} value={c.code}>
                     {c.label}{c.paystackSupported ? '' : ' · settled in USD'}
                   </option>
@@ -577,7 +663,8 @@ export function PricingPage() {
           <div className="grid gap-5 md:grid-cols-2 lg:grid-cols-4">
             {plans.map((p) => {
               const customQuote = p.monthlyUsd == null;
-              const effectiveMonthlyUsd = customQuote ? 0 : billingCycle === 'annual' ? Math.round(p.monthlyUsd! * 0.8) : p.monthlyUsd!;
+              const isFree = p.monthlyUsd === 0;
+              const effectiveMonthlyUsd = customQuote || isFree ? 0 : billingCycle === 'annual' ? Math.round(p.monthlyUsd! * (1 - p.annualDiscountPercent / 100)) : p.monthlyUsd!;
               const isFeatured = p.key === 'team';
               return (
                 <div
@@ -600,7 +687,7 @@ export function PricingPage() {
                     </div>
                     <div className="space-y-0.5">
                       <p className="font-mono text-2xl font-semibold tabular-nums">
-                        {customQuote ? 'Custom' : formatCurrencyMajorFromUsd(effectiveMonthlyUsd, currency)}
+                        {customQuote ? 'Custom' : isFree ? 'Free' : formatCatalogPrice(effectiveMonthlyUsd, curDef)}
                         {customQuote ? (
                           <span className={`text-xs font-normal ${isFeatured ? 'text-salon-blush/80' : 'text-[#614E53]'}`}> · quote</span>
                         ) : (
@@ -608,7 +695,7 @@ export function PricingPage() {
                         )}
                       </p>
                       <p className={`text-[11px] ${isFeatured ? 'text-salon-blush/75' : 'text-[#614E53]'}`}>
-                        {customQuote ? 'Contact sales for pricing' : billingCycle === 'annual' ? 'Billed annually · 20% off' : 'Billed monthly'}
+                        {customQuote ? 'Contact sales for pricing' : isFree ? 'No card required' : billingCycle === 'annual' ? `Billed annually · ${p.annualDiscountPercent}% off` : 'Billed monthly'}
                       </p>
                     </div>
                     <ul className={`space-y-2 border-t pt-4 text-xs ${isFeatured ? 'border-salon-ivory/15 text-salon-blush' : 'border-[#E5D9CD] text-[#4E3D41]'}`}>
@@ -630,6 +717,13 @@ export function PricingPage() {
                         <ArrowRight className="h-3.5 w-3.5" />
                       </Button>
                     </a>
+                  ) : p.monthlyUsd === 0 ? (
+                    <Link to="/auth/sign-up" className="w-full">
+                      <Button variant={isFeatured ? 'champagne' : 'primary'} size="sm" className="w-full">
+                        <span>Start Free</span>
+                        <ArrowRight className="h-3.5 w-3.5" />
+                      </Button>
+                    </Link>
                   ) : (
                     <Link to={`/checkout?plan=${p.key}&cycle=${billingCycle}&currency=${currency}`}>
                       <Button variant={isFeatured ? 'champagne' : 'primary'} size="sm" className="w-full">
@@ -650,12 +744,13 @@ export function PricingPage() {
                   <th className="px-5 py-4 font-semibold text-[#211B1D]">Capability</th>
                   {plans.map((p) => {
                     const customQuote = p.monthlyUsd == null;
-                    const eff = customQuote ? 0 : billingCycle === 'annual' ? Math.round(p.monthlyUsd! * 0.8) : p.monthlyUsd!;
+                    const isFree = p.monthlyUsd === 0;
+                    const eff = customQuote || isFree ? 0 : billingCycle === 'annual' ? Math.round(p.monthlyUsd! * (1 - p.annualDiscountPercent / 100)) : p.monthlyUsd!;
                     return (
                       <th key={p.key} className="px-5 py-4 font-semibold text-[#211B1D]">
                         {p.name}
                         <div className="font-mono text-xs font-normal tabular-nums text-[#8E623B]">
-                          {customQuote ? 'Custom quote' : `${formatCurrencyMajorFromUsd(eff, currency)} / mo`}
+                          {customQuote ? 'Custom quote' : isFree ? 'Free' : `${formatCatalogPrice(eff, curDef)} / mo`}
                         </div>
                       </th>
                     );
@@ -680,7 +775,7 @@ export function PricingPage() {
             Usage allowances (active agents, discovery runs, mutual introductions, A2A requests and AI
             tasks) are enforced server-side, reset each calendar month and update automatically when you
             change plans. Commercial checkout runs through Paystack (Card, Bank Transfer, USSD, Mobile Money, and
-            Direct Bank). NGN, USD, GHS, KES, and ZAR settle directly; {!curDef.paystackSupported ? `${curDef.code} quotes are indicative and settle in USD. ` : 'GBP and EUR display indicative conversions settled in USD. '}
+            Direct Bank). NGN, USD, GHS, KES, and ZAR settle directly; {curDef && !curDef.paystackSupported ? `${curDef.code} quotes are indicative and settle in USD. ` : 'GBP and EUR display indicative conversions settled in USD. '}
             Live Paystack charges require server-side Paystack secret key configuration. Questions about
             procurement or Enterprise? Write to{' '}
             <a href={`mailto:${founderContactEmail()}`} className="font-medium text-[#4B303B] underline">

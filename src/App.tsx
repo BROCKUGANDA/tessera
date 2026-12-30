@@ -54,7 +54,9 @@ const TasksPage = lazy(() => import('./pages/app/WorkspaceHubsPage').then((m) =>
 const TemplatesPage = lazy(() => import('./pages/app/WorkspaceHubsPage').then((m) => ({ default: m.TemplatesPage })));
 const OrgWorkspacePage = lazy(() => import('./pages/org/OrgWorkspacePage').then((m) => ({ default: m.OrgWorkspacePage })));
 const CheckoutPage = lazy(() => import('./pages/org/CheckoutPage').then((m) => ({ default: m.CheckoutPage })));
+const BillingSettingsPage = lazy(() => import('./pages/org/BillingSettingsPage').then((m) => ({ default: m.BillingSettingsPage })));
 const PlatformOpsPage = lazy(() => import('./pages/platform/PlatformOpsPage').then((m) => ({ default: m.PlatformOpsPage })));
+const CommercialAdminPage = lazy(() => import('./pages/platform/CommercialAdminPage').then((m) => ({ default: m.CommercialAdminPage })));
 import type { RoleKey } from './domain/policyEngine';
 import { dashboardPathForRole } from './lib/dashboard';
 
@@ -170,7 +172,7 @@ function RequireAuth({ children, skipShell = false }: { children: ReactNode; ski
 function UpgradeRequiredPage() {
   const { me } = useAuth();
   const billing = me?.billingAccess;
-  const expired = billing?.subscriptionStatus === 'trial' || (billing?.trialEndsAt ? new Date(billing.trialEndsAt).getTime() <= Date.now() : false);
+  const expired = billing?.subscriptionStatus === 'trialing' || (billing?.trialEndsAt ? new Date(billing.trialEndsAt).getTime() <= Date.now() : false);
   const title = expired ? 'Your 2-day trial has ended' : 'Subscription upgrade required';
   const message = expired
     ? 'Your 2-day trial has ended - upgrade to keep access. Your workspace is locked until an active subscription is in place.'
@@ -343,6 +345,16 @@ export default function App() {
                   }
                 />
                 <Route
+                  path="/org/billing/:section?"
+                  element={
+                    <RequireAuth>
+                      <RequireRole roles={['org_admin', 'platform_admin']}>
+                        <BillingSettingsPage />
+                      </RequireRole>
+                    </RequireAuth>
+                  }
+                />
+                <Route
                   path="/org/*"
                   element={
                     <RequireAuth>
@@ -355,6 +367,16 @@ export default function App() {
 
                 {/* Platform Operations (/platform/*) */}
                 <Route path="/platform" element={<Navigate to="/platform/tenants" replace />} />
+                <Route
+                  path="/platform/commercial/:section?"
+                  element={
+                    <RequireAuth>
+                      <RequireRole roles={['platform_admin']}>
+                        <CommercialAdminPage />
+                      </RequireRole>
+                    </RequireAuth>
+                  }
+                />
                 <Route
                   path="/platform/*"
                   element={

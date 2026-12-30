@@ -29,6 +29,7 @@ import { createAgentsRouter } from './src/server/routes/agents.ts';
 import { createAdminRouter } from './src/server/routes/admin.ts';
 import { ensureWebhookRetryPoller } from './src/server/services/webhookDispatcher.ts';
 import { createBillingRouter, createPaystackWebhookHandler } from './src/server/routes/billing.ts';
+import { createCommercialAdminRouter } from './src/server/routes/commercialAdmin.ts';
 import { createResendWebhookHandler } from './src/server/routes/resendWebhook.ts';
 import { createEnterpriseRouter, createScimRouter } from './src/server/routes/enterprise.ts';
 import { createWorkspaceRouter } from './src/server/routes/workspace.ts';
@@ -52,6 +53,7 @@ import { startLifecycleScheduler } from './src/server/services/lifecycle.ts';
 import { startHealthMonitor } from './src/server/services/healthMonitor.ts';
 import { tenantLocked } from './src/domain/edgeFallbacks.ts';
 import { subscriptionAccessGate } from './src/server/services/subscriptionGate.ts';
+import { getAddonCatalog, listCurrencyRates, listPublicPlans } from './src/server/services/commercial/catalog.ts';
 import type { RoleKey } from './src/domain/policyEngine.ts';
 
 const PORT = Number(process.env['PORT'] || 3000);
@@ -268,6 +270,18 @@ async function start() {
     } catch (err) {
       console.error('Public contact submit failed:', err instanceof Error ? err.message : err);
       res.status(500).json({ error: 'Unable to submit request right now.' });
+    }
+  });
+
+  // Public plan catalog (database-backed; never stale hard-coded pricing).
+  app.get('/api/public/plans', async (_req, res) => {
+    try {
+      const [plans, currencies, addons] = await Promise.all([listPublicPlans(), listCurrencyRates(), getAddonCatalog()]);
+      res.setHeader('Cache-Control', 'public, max-age=60');
+      res.json({ plans, currencies, addons });
+    } catch (err) {
+      console.error('GET /api/public/plans failed:', err instanceof Error ? err.message : err);
+      res.status(503).json({ error: 'Pricing is temporarily unavailable. Please try again shortly.' });
     }
   });
 
@@ -573,6 +587,7 @@ async function start() {
   app.use('/api/v1', createAgentsRouter());
   app.use('/api/v1', createAdminRouter());
   app.use('/api/v1', createBillingRouter());
+  app.use('/api/v1', createCommercialAdminRouter());
   ensureWebhookRetryPoller();
   ensureEmailOutboxPoller();
   app.use('/api/v1', createEnterpriseRouter());
@@ -701,7 +716,8 @@ async function start() {
       try {
         const raw = fs.readFileSync(path.resolve(process.cwd(), 'index.html'), 'utf8');
         const transformed = await vite.transformIndexHtml(req.originalUrl, raw);
-        res.status(200).set({ 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' }).end(injectSeoIntoHtml(transformed, req.path));
+        const pricingPlans = req.path === '/' || req.path === '/pricing' ? await listPublicPlans().catch(() => undefined) : undefined;
+        res.status(200).set({ 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' }).end(injectSeoIntoHtml(transformed, req.path, pricingPlans));
       } catch (err) {
         next(err);
       }
@@ -731,11 +747,12 @@ async function start() {
         },
       }),
     );
-    app.get('*', (req, res) => {
+    app.get('*', async (req, res) => {
+      const pricingPlans = req.path === '/' || req.path === '/pricing' ? await listPublicPlans().catch(() => undefined) : undefined;
       res
         .status(200)
         .set({ 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache, must-revalidate' })
-        .send(injectSeoIntoHtml(indexTemplate, req.path));
+        .send(injectSeoIntoHtml(indexTemplate, req.path, pricingPlans));
     });
   }
 

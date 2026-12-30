@@ -9,7 +9,7 @@ function normalizeRefCode(raw: unknown): string | null {
   return code.length >= 2 ? code : null;
 }
 
-export async function creditReferralSignup(rawRef: unknown): Promise<void> {
+export async function creditReferralSignup(rawRef: unknown, referredOrganizationId?: string): Promise<void> {
   const code = normalizeRefCode(rawRef);
   if (!code) return;
   try {
@@ -23,6 +23,13 @@ export async function creditReferralSignup(rawRef: unknown): Promise<void> {
       .update(s.referralLinks)
       .set({ signups: sql`${s.referralLinks.signups} + 1` })
       .where(eq(s.referralLinks.id, link.id));
+    await db.insert(s.referralEvents).values({
+      id: `refev_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+      organizationId: link.organizationId,
+      referredOrganizationId: referredOrganizationId ?? null,
+      eventType: 'signup',
+      metadata: { referralCode: code },
+    }).catch(() => undefined);
     await db
       .insert(s.notifications)
       .values({

@@ -1,0 +1,337 @@
+import crypto from 'node:crypto';
+import PDFDocument from 'pdfkit';
+import { and, desc, eq, sql } from 'drizzle-orm';
+import { db } from '../../../db/index.ts';
+import * as s from '../../../db/schema.ts';
+import { calculateTax, type TaxConfiguration } from '../../../domain/commercial/tax.ts';
+import { postLedgerEvent } from './ledger.ts';
+import { getPaymentProvider } from './paystackProvider.ts';
+
+export interface InvoiceItemInput {
+  description: string;
+  kind?: string;
+  quantity?: number;
+  unitAmountMinor: number;
+  metadata?: Record<string, unknown>;
+}
+
+export interface CreateInvoiceInput {
+  organizationId: string;
+  subscriptionId?: string | null;
+  periodStart: Date;
+  periodEnd: Date;
+  items: InvoiceItemInput[];
+  currency: string;
+  planName?: string;
+  billingCycle?: string;
+  dueAt?: Date | null;
+  isDemo?: boolean;
+}
+
+function firstSequenceValue(result: unknown): number {
+  if (result && typeof result === 'object' && 'rows' in result && Array.isArray(result.rows)) {
+    const row = result.rows[0];
+    if (row && typeof row === 'object' && 'n' in row) {
+      const n = Number(row.n);
+      if (Number.isFinite(n)) return n;
+    }
+  }
+  return Date.now() % 1_000_000;
+}
+
+export async function getTaxConfiguration(countryCode: string, region = ''): Promise<TaxConfiguration | null> {
+  const rows = await db
+    .select()
+    .from(s.taxConfigurations)
+    .where(and(eq(s.taxConfigurations.countryCode, countryCode.toUpperCase()), eq(s.taxConfigurations.active, true)))
+    .orderBy(desc(s.taxConfigurations.effectiveFrom));
+  const match = rows.find((r) => r.region === region) ?? rows.find((r) => r.region === '') ?? null;
+  if (!match) return null;
+  return {
+    countryCode: match.countryCode,
+    region: match.region,
+    taxName: match.taxName,
+    ratePercent: Number(match.ratePercent),
+    inclusive: match.inclusive,
+  };
+}
+
+export async function createInvoice(input: CreateInvoiceInput): Promise<typeof s.invoices.$inferSelect> {
+  const subtotal = input.items.reduce((sum, item) => sum + Math.round(item.unitAmountMinor * (item.quantity ?? 1)), 0);
+  return db.transaction(async (tx) => {
+    const seq = firstSequenceValue(await tx.execute(sql`SELECT nextval('public.invoice_number_seq')::int AS n`));
+    const year = new Date().getUTCFullYear();
+    const invoiceNumber = `TSR-${year}-${String(seq).padStart(6, '0')}`;
+    const [invoice] = await tx
+      .insert(s.invoices)
+      .values({
+        id: `inv_${crypto.randomBytes(8).toString('hex')}`,
+        organizationId: input.organizationId,
+        invoiceNumber,
+        amountUsd: Math.round(subtotal / 100),
+        currency: input.currency.toUpperCase(),
+        amountMinor: subtotal,
+        planName: input.planName ?? input.items[0]?.description ?? 'Tessera subscription',
+        billingCycle: input.billingCycle ?? 'monthly',
+        status: 'draft',
+        periodLabel: `${input.periodStart.toISOString().slice(0, 10)} to ${input.periodEnd.toISOString().slice(0, 10)}`,
+        subtotalMinor: subtotal,
+        amountDueMinor: subtotal,
+        dueAt: input.dueAt ?? null,
+        isDemo: Boolean(input.isDemo),
+      })
+      .returning();
+    if (input.items.length > 0) {
+      await tx.insert(s.invoiceItems).values(
+        input.items.map((item) => ({
+          id: `invi_${crypto.randomBytes(8).toString('hex')}`,
+          invoiceId: invoice.id,
+          description: item.description,
+          kind: item.kind ?? 'plan',
+          quantity: String(item.quantity ?? 1),
+          unitAmountMinor: Math.round(item.unitAmountMinor),
+          amountMinor: Math.round(item.unitAmountMinor * (item.quantity ?? 1)),
+          metadata: item.metadata ?? {},
+        })),
+      );
+    }
+    return invoice;
+  });
+}
+
+export async function issueInvoice(invoiceId: string, taxConfig?: TaxConfiguration | null): Promise<typeof s.invoices.$inferSelect> {
+  const outcome = await db.transaction(async (tx) => {
+    const [invoice] = await tx.select().from(s.invoices).where(eq(s.invoices.id, invoiceId)).limit(1).for('update');
+    if (!invoice) throw new Error('Invoice not found.');
+    if (invoice.status !== 'draft') return { invoice, alreadyIssued: true };
+    const items = await tx.select().from(s.invoiceItems).where(eq(s.invoiceItems.invoiceId, invoiceId));
+    const subtotal = items.length > 0
+      ? items.reduce((sum, item) => sum + Number(item.amountMinor), 0)
+      : Number(invoice.subtotalMinor || invoice.amountMinor);
+    const tax = calculateTax(subtotal, taxConfig ?? null);
+    const now = new Date();
+    const [updated] = await tx
+      .update(s.invoices)
+      .set({
+        subtotalMinor: tax.subtotalMinor,
+        taxMinor: tax.taxMinor,
+        amountMinor: tax.totalMinor,
+        amountDueMinor: tax.totalMinor,
+        amountUsd: Math.round(tax.totalMinor / 100),
+        status: 'issued',
+        issuedAt: now,
+        updatedAt: now,
+      })
+      .where(eq(s.invoices.id, invoiceId))
+      .returning();
+    return { invoice: updated, alreadyIssued: false };
+  });
+  if (!outcome.alreadyIssued) {
+    const invoice = outcome.invoice;
+    await postLedgerEvent({
+      organizationId: invoice.organizationId,
+      referenceType: 'invoice',
+      referenceId: invoice.id,
+      currency: invoice.currency,
+      idempotencyKey: `invoice-issued:${invoice.id}`,
+      entries: [
+        { account: 'accounts_receivable', debitMinor: Number(invoice.amountMinor), description: `Invoice ${invoice.invoiceNumber} issued` },
+        { account: 'deferred_revenue', creditMinor: Number(invoice.subtotalMinor), description: `Deferred revenue ${invoice.invoiceNumber}` },
+        { account: 'tax_payable', creditMinor: Number(invoice.taxMinor), description: `Tax on ${invoice.invoiceNumber}` },
+      ],
+    });
+  }
+  return outcome.invoice;
+}
+
+export async function recordPayment(input: {
+  invoiceId: string;
+  amountMinor: number;
+  providerReference: string;
+  feeMinor?: number;
+  paidAt?: Date;
+}): Promise<typeof s.invoices.$inferSelect> {
+  const amount = Math.max(0, Math.round(input.amountMinor));
+  const fee = Math.max(0, Math.round(input.feeMinor ?? 0));
+  const outcome = await db.transaction(async (tx) => {
+    const [invoice] = await tx.select().from(s.invoices).where(eq(s.invoices.id, input.invoiceId)).limit(1).for('update');
+    if (!invoice) throw new Error('Invoice not found.');
+    const paid = Number(invoice.amountPaidMinor) + amount;
+    const due = Math.max(0, Number(invoice.amountMinor) - paid);
+    const status = due === 0 ? 'paid' : paid > 0 ? 'partially_paid' : invoice.status;
+    const [updated] = await tx
+      .update(s.invoices)
+      .set({
+        amountPaidMinor: paid,
+        amountDueMinor: due,
+        status,
+        paidAt: due === 0 ? (input.paidAt ?? new Date()) : invoice.paidAt,
+        paystackReference: input.providerReference,
+        updatedAt: new Date(),
+      })
+      .where(eq(s.invoices.id, invoice.id))
+      .returning();
+    return { invoice: updated, alreadyPaid: paid === Number(invoice.amountPaidMinor) && amount === 0 };
+  });
+  if (amount > 0) {
+    const invoice = outcome.invoice;
+    await postLedgerEvent({
+      organizationId: invoice.organizationId,
+      referenceType: 'payment',
+      referenceId: input.providerReference,
+      currency: invoice.currency,
+      idempotencyKey: `payment:${input.providerReference}`,
+      entries: [
+        { account: 'cash', debitMinor: Math.max(0, amount - fee), description: `Payment ${input.providerReference}` },
+        { account: 'provider_fees', debitMinor: fee, description: `Provider fee ${input.providerReference}` },
+        { account: 'accounts_receivable', creditMinor: amount, description: `Settlement ${invoice.invoiceNumber}` },
+      ],
+    });
+  }
+  return outcome.invoice;
+}
+
+export async function issueCreditNote(input: {
+  invoiceId: string;
+  amountMinor: number;
+  reason: string;
+  actor?: string | null;
+}): Promise<typeof s.creditNotes.$inferSelect> {
+  const amount = Math.max(0, Math.round(input.amountMinor));
+  const note = await db.transaction(async (tx) => {
+    const [invoice] = await tx.select().from(s.invoices).where(eq(s.invoices.id, input.invoiceId)).limit(1);
+    if (!invoice) throw new Error('Invoice not found.');
+    if (amount > Number(invoice.amountPaidMinor) || amount <= 0) throw new Error('Credit note amount exceeds paid amount.');
+    const seq = firstSequenceValue(await tx.execute(sql`SELECT nextval('public.credit_note_number_seq')::int AS n`));
+    const [row] = await tx
+      .insert(s.creditNotes)
+      .values({
+        id: `cn_${crypto.randomBytes(8).toString('hex')}`,
+        organizationId: invoice.organizationId,
+        invoiceId: invoice.id,
+        number: `CN-${new Date().getUTCFullYear()}-${String(seq).padStart(6, '0')}`,
+        amountMinor: amount,
+        currency: invoice.currency,
+        reason: input.reason,
+        status: 'issued',
+        createdBy: input.actor ?? null,
+      })
+      .returning();
+    return { note: row, invoice };
+  });
+  await postLedgerEvent({
+    organizationId: note.invoice.organizationId,
+    referenceType: 'credit_note',
+    referenceId: note.note.id,
+    currency: note.invoice.currency,
+    idempotencyKey: `credit-note:${note.note.id}`,
+    entries: [
+      { account: 'refunds', debitMinor: amount, description: `Credit note ${note.note.number}` },
+      { account: 'cash', creditMinor: amount, description: `Refund liability ${note.note.number}` },
+    ],
+  });
+  return note.note;
+}
+
+export async function requestRefund(input: {
+  organizationId: string;
+  invoiceId: string;
+  amountMinor?: number;
+  reason: string;
+  idempotencyKey: string;
+  actor?: string | null;
+  isDemo?: boolean;
+}): Promise<{ ok: boolean; status: number; message?: string; adjustmentId?: string }> {
+  const [invoice] = await db
+    .select()
+    .from(s.invoices)
+    .where(and(eq(s.invoices.id, input.invoiceId), eq(s.invoices.organizationId, input.organizationId)))
+    .limit(1);
+  if (!invoice) return { ok: false, status: 404, message: 'Invoice not found.' };
+  if (!invoice.paystackReference) return { ok: false, status: 400, message: 'This invoice has no provider payment reference to refund.' };
+  const amount = Math.max(0, Math.round(input.amountMinor ?? Number(invoice.amountPaidMinor || invoice.amountMinor)));
+  if (amount <= 0) return { ok: false, status: 400, message: 'Refund amount must be positive.' };
+  const existing = await db
+    .select()
+    .from(s.billingAdjustments)
+    .where(and(eq(s.billingAdjustments.organizationId, input.organizationId), eq(s.billingAdjustments.reference, invoice.paystackReference), eq(s.billingAdjustments.kind, 'refund')))
+    .limit(1);
+  if (existing[0] && existing[0].amountMinor === amount) {
+    return { ok: true, status: 200, adjustmentId: existing[0].id, message: 'Refund already requested.' };
+  }
+  const provider = getPaymentProvider('paystack');
+  const result = await provider.initiateRefund({ reference: invoice.paystackReference, amountMinor: amount, reason: input.reason });
+  if (!result.ok) return { ok: false, status: 502, message: result.message || 'Provider refund failed.' };
+  const [adjustment] = await db
+    .insert(s.billingAdjustments)
+    .values({
+      id: `bad_${crypto.randomBytes(8).toString('hex')}`,
+      organizationId: input.organizationId,
+      reference: invoice.paystackReference,
+      kind: 'refund',
+      status: 'pending',
+      amountMinor: amount,
+      currency: invoice.currency,
+      reason: input.reason,
+      gatewayResponse: result.reference || 'Provider refund initiated',
+      isDemo: Boolean(input.isDemo),
+    })
+    .returning();
+  return { ok: true, status: 202, adjustmentId: adjustment.id, message: 'Refund requested; provider confirmation pending.' };
+}
+
+export async function generateInvoicePdf(invoiceId: string, organizationId: string): Promise<Buffer> {
+  const [invoice] = await db
+    .select()
+    .from(s.invoices)
+    .where(and(eq(s.invoices.id, invoiceId), eq(s.invoices.organizationId, organizationId)))
+    .limit(1);
+  if (!invoice) throw new Error('Invoice not found.');
+  const [org] = await db.select().from(s.organizations).where(eq(s.organizations.id, organizationId)).limit(1);
+  const [profile] = await db.select().from(s.billingProfiles).where(eq(s.billingProfiles.organizationId, organizationId)).limit(1);
+  const items = await db.select().from(s.invoiceItems).where(eq(s.invoiceItems.invoiceId, invoiceId));
+  const notes = await db.select().from(s.creditNotes).where(eq(s.creditNotes.invoiceId, invoiceId));
+
+  const doc = new PDFDocument({ size: 'A4', margin: 48 });
+  const chunks: Buffer[] = [];
+  doc.on('data', (chunk: Buffer) => chunks.push(chunk));
+  const { promise: done, resolve, reject } = Promise.withResolvers<Buffer>();
+  doc.on('end', () => resolve(Buffer.concat(chunks)));
+  doc.on('error', reject);
+  doc.fontSize(18).text('Tessera by AI Azimara', { continued: false });
+  doc.fontSize(10).fillColor('#555555').text('Agentic Relationship Intelligence');
+  doc.moveDown();
+  doc.fillColor('#000000').fontSize(14).text(`Invoice ${invoice.invoiceNumber}`);
+  doc.fontSize(10).text(`Status: ${invoice.status}`);
+  doc.text(`Issued: ${invoice.issuedAt.toISOString().slice(0, 10)}`);
+  if (invoice.dueAt) doc.text(`Due: ${invoice.dueAt.toISOString().slice(0, 10)}`);
+  doc.moveDown();
+  doc.fontSize(11).text('Bill to');
+  doc.fontSize(10).text(profile?.legalName || org?.name || organizationId);
+  if (profile?.addressLine) doc.text(profile.addressLine);
+  if (profile?.city || profile?.country) doc.text([profile?.city, profile?.country].filter(Boolean).join(', '));
+  if (profile?.taxId) doc.text(`Tax ID: ${profile.taxId}`);
+  doc.moveDown();
+  doc.fontSize(11).text('Line items');
+  if (items.length === 0) {
+    doc.fontSize(10).text(`${invoice.planName} (${invoice.billingCycle})`);
+  } else {
+    for (const item of items) {
+      doc.fontSize(10).text(`${item.description} x${Number(item.quantity)} — ${(Number(item.amountMinor) / 100).toFixed(2)} ${invoice.currency}`);
+    }
+  }
+  doc.moveDown();
+  doc.fontSize(10).text(`Subtotal: ${(Number(invoice.subtotalMinor) / 100).toFixed(2)} ${invoice.currency}`);
+  if (Number(invoice.discountMinor) > 0) doc.text(`Discount: -${(Number(invoice.discountMinor) / 100).toFixed(2)} ${invoice.currency}`);
+  doc.text(`Tax: ${(Number(invoice.taxMinor) / 100).toFixed(2)} ${invoice.currency}`);
+  doc.fontSize(12).text(`Total: ${(Number(invoice.amountMinor) / 100).toFixed(2)} ${invoice.currency}`);
+  doc.fontSize(10).text(`Paid: ${(Number(invoice.amountPaidMinor) / 100).toFixed(2)} ${invoice.currency}`);
+  doc.text(`Due: ${(Number(invoice.amountDueMinor) / 100).toFixed(2)} ${invoice.currency}`);
+  if (notes.length > 0) {
+    doc.moveDown().fontSize(11).text('Credit notes');
+    for (const note of notes) doc.fontSize(10).text(`${note.number}: ${(Number(note.amountMinor) / 100).toFixed(2)} ${note.currency} — ${note.reason}`);
+  }
+  doc.moveDown().fontSize(8).fillColor('#777777').text('Generated by Tessera. Payment provider references are retained on the invoice record.');
+  doc.end();
+  return done;
+}

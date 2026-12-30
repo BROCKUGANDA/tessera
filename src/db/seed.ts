@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { eq, sql } from 'drizzle-orm';
+import { and, desc, eq, sql } from 'drizzle-orm';
 import { db } from './index.ts';
 import * as s from './schema.ts';
 import { computeAuditEventHash, internalTestAgentBaseUrl } from '../domain/securityGuards.ts';
@@ -1002,8 +1002,8 @@ export async function seedDemoWorkspace(forceReset = false): Promise<void> {
 
   // 17. Billing, Usage, Invoices, Support Cases, Notifications
   await db.insert(s.subscriptions).values([
-    { id: 'sub_demo_meridian', organizationId: DEMO_ORG_ID, planKey: 'network', planName: 'Network', billingCycle: 'annual', seatLimit: 50, seatsUsed: 12, monthlyPriceUsd: 1400, status: 'active', renewsAt: daysFromNow(240), isDemo: true },
-    { id: 'sub_demo_helios', organizationId: DEMO_ORG_SECONDARY_ID, planKey: 'enterprise', planName: 'Enterprise', billingCycle: 'annual', seatLimit: 250, seatsUsed: 68, monthlyPriceUsd: 4200, status: 'active', renewsAt: daysFromNow(310), isDemo: true },
+    { id: 'sub_demo_meridian', organizationId: DEMO_ORG_ID, planKey: 'network', planName: 'Network', planVersionId: 'pv_network_v1', billingCycle: 'annual', seatLimit: 50, seatsUsed: 12, monthlyPriceUsd: 1400, status: 'active', renewsAt: daysFromNow(240), isDemo: true },
+    { id: 'sub_demo_helios', organizationId: DEMO_ORG_SECONDARY_ID, planKey: 'enterprise', planName: 'Enterprise', planVersionId: 'pv_enterprise_v1', billingCycle: 'annual', seatLimit: 250, seatsUsed: 68, monthlyPriceUsd: 4200, status: 'active', renewsAt: daysFromNow(310), isDemo: true },
   ]).onConflictDoNothing();
 
   await db.insert(s.usageRecords).values([
@@ -1132,16 +1132,23 @@ export async function provisionRealUserWorkspace(
   }).onConflictDoNothing();
 
   const trialStart = new Date();
+  const [proVersion] = await db
+    .select({ id: s.planVersions.id })
+    .from(s.planVersions)
+    .where(and(eq(s.planVersions.planKey, 'professional'), eq(s.planVersions.active, true)))
+    .orderBy(desc(s.planVersions.version))
+    .limit(1);
   await db.insert(s.subscriptions).values({
     id: `sub_${orgId}`,
     organizationId: orgId,
     planKey: 'professional',
-    planName: 'Professional',
+    planName: 'Pro',
+    planVersionId: proVersion?.id ?? null,
     billingCycle: 'monthly',
     seatLimit: 1,
     seatsUsed: 1,
     monthlyPriceUsd: 0,
-    status: 'trial',
+    status: 'trialing',
     renewsAt: daysFromNow(2),
     trialStartAt: trialStart,
     // Clamped trial window: exactly two days from the trial start

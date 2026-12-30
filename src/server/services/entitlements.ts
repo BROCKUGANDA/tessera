@@ -17,7 +17,9 @@ import {
   type UsageMetricKey,
 } from '../../domain/entitlements.ts';
 import { BILLING_PLANS, type PlanKey } from '../../domain/billingAndTools.ts';
-import { subscriptionKeepsAccess, trialActive } from '../../domain/subscriptionAccess.ts';
+import { subscriptionKeepsAccess } from '../../domain/subscriptionAccess.ts';
+import { requireEntitlement, resolveEntitlements, resolvedUsageLimit } from './commercial/entitlements.ts';
+import { recordUsage } from './commercial/usageLedger.ts';
 
 export interface Entitlement {
   planKey: PlanKey;
@@ -26,6 +28,7 @@ export interface Entitlement {
   extraSeats: number;
   subscriptionStatus: string;
   addons: string[];
+  features?: Record<string, { enabled: boolean; limitValue: number | null; unit: string; source: string }>;
 }
 
 export type JsonRes = { status: (code: number) => { json: (body: unknown) => void } };
@@ -36,52 +39,34 @@ export type JsonRes = { status: (code: number) => { json: (body: unknown) => voi
  * workspaces always carry a subscription row).
  */
 export async function loadEntitlement(organizationId: string): Promise<Entitlement | null> {
-  return bypassScope(async () => {
-  const [sub] = await db
-    .select()
-    .from(s.subscriptions)
-    .where(eq(s.subscriptions.organizationId, organizationId));
-  if (sub) {
-    // Active trial: Professional-plan-equivalent entitlements only, through the
-    // virtual professional plan (1 included seat, professional seat/usage/
-    // retention caps, no enterprise features). trialActive() itself checks the
-    // clamped two-day trial window; an expired trial keeps its real planKey so
-    // entitlement gates stay strict until the tenant upgrades.
-    if (sub.status === 'trial' && trialActive(sub)) {
-      const trialPlan = BILLING_PLANS.professional;
-      return {
-        planKey: 'professional',
-        planName: 'Trial - Professional',
-        seatLimit: trialPlan.includedSeats,
-        extraSeats: 0,
-        subscriptionStatus: sub.status,
-        addons: Array.isArray(sub.addons) ? (sub.addons as string[]) : [],
-      };
-    }
+  const resolved = await resolveEntitlements(organizationId);
+  if (resolved) {
     return {
-      planKey: (sub.planKey as PlanKey) || 'professional',
-      planName: sub.planName || sub.planKey || 'Professional',
-      seatLimit: typeof sub.seatLimit === 'number' ? sub.seatLimit : 0,
-      extraSeats: typeof sub.extraSeats === 'number' ? sub.extraSeats : 0,
-      subscriptionStatus: sub.status,
-      addons: Array.isArray(sub.addons) ? (sub.addons as string[]) : [],
+      planKey: resolved.planKey,
+      planName: resolved.planName,
+      seatLimit: resolved.seatLimit,
+      extraSeats: resolved.extraSeats,
+      subscriptionStatus: resolved.subscriptionStatus,
+      addons: resolved.addons,
+      features: resolved.features,
     };
   }
-  const [org] = await db
-    .select({ planTier: s.organizations.planTier })
-    .from(s.organizations)
-    .where(eq(s.organizations.id, organizationId));
-  const tier = ((org?.planTier as PlanKey) || 'professional') as PlanKey;
-  const planDef = BILLING_PLANS[tier] ?? BILLING_PLANS.professional;
+  const [org] = await bypassScope(() =>
+    db
+      .select({ planTier: s.organizations.planTier })
+      .from(s.organizations)
+      .where(eq(s.organizations.id, organizationId)),
+  );
+  const tier = ((org?.planTier as PlanKey) || 'free') as PlanKey;
+  const planDef = BILLING_PLANS[tier] ?? BILLING_PLANS.free;
   return {
     planKey: tier,
-    planName: tier.charAt(0).toUpperCase() + tier.slice(1),
+    planName: planDef.name,
     seatLimit: planDef.includedSeats,
     extraSeats: 0,
     subscriptionStatus: 'none',
     addons: [],
   };
-  });
 }
 
 export interface FeatureGate {
@@ -91,22 +76,7 @@ export interface FeatureGate {
 }
 
 export async function requireFeature(organizationId: string, feature: PlanFeature): Promise<FeatureGate> {
-  const ent = await loadEntitlement(organizationId);
-  if (!ent) return { ok: false, status: 403, message: planFeatureNotInPlanMessage(null, feature) };
-  const [subRow] = await bypassScope(() =>
-    db.select().from(s.subscriptions).where(eq(s.subscriptions.organizationId, organizationId)).limit(1),
-  );
-  if (!subscriptionKeepsAccess(subRow ?? null)) {
-    return {
-      ok: false,
-      status: 402,
-      message: 'Your subscription is not active right now; this feature requires an active subscription. Renew or upgrade to continue.',
-    };
-  }
-  if (!planFeatureAvailable(ent.planKey, feature)) {
-    return { ok: false, status: 403, message: planFeatureNotInPlanMessage(ent.planName, feature) };
-  }
-  return { ok: true, status: 200, message: '' };
+  return requireEntitlement(organizationId, feature);
 }
 
 /** Writes the 403 entitlement rejection and returns false when the feature is missing. */
@@ -271,7 +241,7 @@ export async function listUsage(organizationId: string, periodLabel: string = cu
     for (const row of rows) if (!byMetric.has(row.metricKey)) byMetric.set(row.metricKey, row);
     return USAGE_METRIC_KEYS.map((metricKey) => {
       const row = byMetric.get(metricKey);
-      const limitValue = usageLimitForPlan(planKey, metricKey, ent?.addons ?? []);
+      const limitValue = resolvedUsageLimit(ent, metricKey);
       const quantity = typeof row?.quantity === 'number' ? row.quantity : 0;
       const meta = usageMetricLabel(metricKey);
       return {
@@ -336,43 +306,16 @@ export async function incrementUsage(
   organizationId: string,
   metricKey: UsageMetricKey,
   delta: number = 1,
-  periodLabel: string = currentPeriodLabel(),
+  _periodLabel: string = currentPeriodLabel(),
 ): Promise<number> {
-  return bypassScope(async () => {
-    const ent = await loadEntitlement(organizationId);
-    const limitValue = usageLimitForPlan(ent?.planKey ?? 'professional', metricKey, ent?.addons ?? []);
-    if (!Number.isFinite(limitValue)) return 0;
-    const [existing] = await db
-      .select()
-      .from(s.usageRecords)
-      .where(
-        and(
-          eq(s.usageRecords.organizationId, organizationId),
-          eq(s.usageRecords.metricKey, metricKey),
-          eq(s.usageRecords.periodLabel, periodLabel),
-        ),
-      )
-      .limit(1);
-    if (existing) {
-      const [updated] = await db
-        .update(s.usageRecords)
-        .set({ quantity: existing.quantity + delta, limitValue, recordedAt: new Date() })
-        .where(eq(s.usageRecords.id, existing.id))
-        .returning();
-      return updated?.quantity ?? existing.quantity + delta;
-    }
-    const quantity = Math.max(0, delta);
-    await db.insert(s.usageRecords).values({
-      id: `use_${crypto.randomBytes(6).toString('hex')}`,
-      organizationId,
-      metricKey,
-      quantity,
-      limitValue,
-      periodLabel,
-      isDemo: false,
-    });
-    return quantity;
+  const reservation = await recordUsage({
+    organizationId,
+    featureKey: metricKey,
+    quantity: delta,
+    idempotencyKey: `legacy:${organizationId}:${metricKey}:${crypto.randomUUID()}`,
+    billable: true,
   });
+  return reservation.quantity;
 }
 
 /**
@@ -382,7 +325,7 @@ export async function incrementUsage(
 export async function syncActiveAgentsUsage(organizationId: string, periodLabel: string = currentPeriodLabel()): Promise<number> {
   return bypassScope(async () => {
     const ent = await loadEntitlement(organizationId);
-    const limitValue = usageLimitForPlan(ent?.planKey ?? 'professional', 'active_agents');
+    const limitValue = resolvedUsageLimit(ent, 'active_agents');
     const quantity = await activeAgentCount(organizationId);
     const [existing] = await db
       .select()
@@ -427,7 +370,7 @@ export async function syncUsageLimits(
 ): Promise<UsageRow[]> {
   await bypassScope(async () => {
     const ent = planKeyOverride ? null : await loadEntitlement(organizationId);
-    const planKey = planKeyOverride ?? ent?.planKey ?? 'professional';
+    const planKey = planKeyOverride ?? ent?.planKey ?? 'free';
     const effectiveAddons = addons.length > 0 ? addons : (ent?.addons ?? []);
     const existingRows = await db
       .select()
@@ -436,7 +379,7 @@ export async function syncUsageLimits(
     const byMetric = new Map(existingRows.map((row) => [row.metricKey, row]));
     const activeCount = await activeAgentCount(organizationId);
     for (const metricKey of USAGE_METRIC_KEYS) {
-      const limitValue = usageLimitForPlan(planKey, metricKey, effectiveAddons);
+      const limitValue = ent ? resolvedUsageLimit(ent, metricKey) : usageLimitForPlan(planKey, metricKey, effectiveAddons);
       const existing = byMetric.get(metricKey);
       const quantity = metricKey === 'active_agents' ? activeCount : existing?.quantity ?? 0;
       if (existing) {
@@ -498,7 +441,8 @@ export async function requireIntentRoom(
   excludeIntentId?: string,
 ): Promise<boolean> {
   const ent = await loadEntitlement(organizationId);
-  const limit = planActiveStandingIntentLimit(ent ? ent.planKey : null);
+  const configuredIntentLimit = ent?.features?.['active_standing_intents']?.limitValue;
+  const limit = configuredIntentLimit == null ? planActiveStandingIntentLimit(ent ? ent.planKey : null) : configuredIntentLimit;
   if (!Number.isFinite(limit)) return true;
   const current = await countActiveStandingIntents(organizationId, excludeIntentId);
   if (current >= limit) {

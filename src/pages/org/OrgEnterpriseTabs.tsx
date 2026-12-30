@@ -1307,7 +1307,7 @@ export function BillingEnterpriseTab({ onReload }: { onReload: () => Promise<voi
   const trialSub = data?.subscription;
   const trialEndAt = trialSub?.trialEndsAt ? new Date(trialSub.trialEndsAt).getTime() : null;
   const trialCountdown =
-    trialSub?.status === 'trial' && trialEndAt && trialEndAt > Date.now()
+    trialSub?.status === 'trialing' && trialEndAt && trialEndAt > Date.now()
       ? formatTrialCountdown(trialEndAt - Date.now())
       : null;
 

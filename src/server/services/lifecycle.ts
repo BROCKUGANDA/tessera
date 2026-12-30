@@ -11,6 +11,11 @@ import type { PlanKey } from '../../domain/billingAndTools.ts';
 import { computeAuditEventHash } from '../../domain/securityGuards.ts';
 import { trialWindowEndsAt } from '../../domain/subscriptionAccess.ts';
 import { cleanupSharedSecurityState } from './securityStateMaintenance.ts';
+import { transitionSubscription, applyScheduledChanges } from './commercial/subscriptionEngine.ts';
+import { getActivePlanVersion } from './commercial/catalog.ts';
+import { processDunningAttempts } from './commercial/dunning.ts';
+import { expireCredits } from './commercial/credits.ts';
+import { computeCustomerHealthScores } from './commercial/health.ts';
 
 function positiveDays(raw: string | undefined, fallback: number): number {
   const value = Number(raw || fallback);
@@ -21,7 +26,7 @@ export function dunningGraceDays(): number { return positiveDays(process.env['BI
 export function scheduledDeletionAt(from: Date = new Date(), graceDays: number = deletionGraceDays()): Date { return new Date(from.getTime() + graceDays * 86_400_000); }
 function splitCode(raw: string | null | undefined) { if (!raw) return null; const [code, token] = raw.split('|'); return code?.startsWith('SUB_') ? { code, token: token || null } : null; }
 
-export interface LifecycleResult { purgedAccounts: number; skippedAccounts: number; purgedOrganizations: number; retentionRowsDeleted: number; billingTransitions: number; expiredProposals?: number; expiredConsents?: number; expiredInvitations?: number; seatsSynced?: number; retentionAuditPurgeRefused?: number; errors: string[]; }
+export interface LifecycleResult { purgedAccounts: number; skippedAccounts: number; purgedOrganizations: number; retentionRowsDeleted: number; billingTransitions: number; dunningProcessed?: number; scheduledChangesApplied?: number; creditsExpired?: number; expiredProposals?: number; expiredConsents?: number; expiredInvitations?: number; seatsSynced?: number; retentionAuditPurgeRefused?: number; errors: string[]; }
 type SystemDb = Parameters<Parameters<typeof withSystemDb>[0]>[0];
 
 const USER_OWNERSHIP_FK_EXCLUDE_COLUMNS = new Set(['actor_user_id']);
@@ -356,6 +361,7 @@ export async function runLifecycleJobs(now: Date = new Date(), purgesEnabled: bo
     const subs = await sys.select().from(s.subscriptions).where(and(eq(s.subscriptions.isDemo, false), ne(s.subscriptions.status, 'cancelled')));
     for (const sub of subs) {
       try {
+        if (!sub.renewsAt) continue;
         const renewsAt = sub.renewsAt instanceof Date ? sub.renewsAt : new Date(sub.renewsAt);
         if (sub.cancelAtPeriodEnd && renewsAt.getTime() <= now.getTime()) {
           const parsed = splitCode(sub.paystackSubscriptionCode);
@@ -373,40 +379,74 @@ export async function runLifecycleJobs(now: Date = new Date(), purgesEnabled: bo
               }
             }
           }
-          if (sub.status === 'active' && !sub.cancelAtPeriodEnd && renewsAt.getTime() <= now.getTime()) {
-            // A paid period ended and no renewal charge/failure webhook arrived: stop
-            // granting access forever. past_due keeps the dunning grace window
-            // (subscriptionAccess) and the past_due branch below then cancels it (R3-C-03).
-            await sys.update(s.subscriptions).set({ status: 'past_due', updatedAt: now }).where(eq(s.subscriptions.id, sub.id));
-            await appendAuditEvent({ organizationId: sub.organizationId, actorLabel: 'Lifecycle worker', action: 'billing.renewal_lapsed', resourceType: 'subscription', resourceId: sub.id, summary: 'Paid period ended without a recorded renewal; subscription marked past_due.' }, sys);
+          if (sub.status === 'active') {
+            await transitionSubscription({ subscriptionId: sub.id, to: 'cancelled', reason: 'Cancellation reached period end', actorLabel: 'Lifecycle worker', dbInstance: sys });
             result.billingTransitions += 1;
-            continue;
           }
-          await sys.update(s.subscriptions).set({ status: 'cancelled', cancelledReason: 'Cancellation reached period end', updatedAt: now }).where(eq(s.subscriptions.id, sub.id));
-          await appendAuditEvent({ organizationId: sub.organizationId, actorLabel: 'Lifecycle worker', action: 'billing.cancellation_completed', resourceType: 'subscription', resourceId: sub.id, summary: 'Cancellation-at-period-end completed; data preserved.' }, sys);
+          continue;
+        }
+        if (sub.status === 'active' && !sub.cancelAtPeriodEnd && renewsAt.getTime() <= now.getTime()) {
+          await transitionSubscription({ subscriptionId: sub.id, to: 'past_due', reason: 'Paid period ended without a recorded renewal', actorLabel: 'Lifecycle worker', dbInstance: sys });
           result.billingTransitions += 1;
           continue;
         }
         const trialEnd = trialWindowEndsAt(sub) ?? renewsAt;
-        if (sub.status === 'trial' && trialEnd.getTime() > now.getTime() && trialEnd.getTime() - now.getTime() <= 6 * 3_600_000) {
-          // W-10: pre-expiry trial-will-end notice to the workspace admins before
-          // access is cut; sent once per trial window.
+        if (sub.status === 'trialing' && trialEnd.getTime() > now.getTime() && trialEnd.getTime() - now.getTime() <= 6 * 3_600_000) {
           await sendTrialWillEndNotice(sys, sub, trialEnd);
         }
-        if (sub.status === 'trial' && trialEnd.getTime() <= now.getTime()) {
-          // Trial ended without a paid plan: cancel (never past_due) so the tenant
-          // loses platform access immediately - no free fallback retry window.
-          await sys.update(s.subscriptions).set({ status: 'cancelled', cancelAtPeriodEnd: false, cancelledReason: 'Trial ended without a paid subscription', trialEndsAt: trialEnd, updatedAt: now }).where(eq(s.subscriptions.id, sub.id));
-          await notifyAdmins(sys, sub.organizationId, 'Your trial has ended', 'Your 2-day trial has ended - upgrade to keep access. Your data remains available for export.', '/org/billing');
+        if (sub.status === 'trialing' && trialEnd.getTime() <= now.getTime()) {
+          const freeVersion = await getActivePlanVersion('free');
+          const [org] = await sys
+            .select({ retentionDays: s.organizations.retentionDays })
+            .from(s.organizations)
+            .where(eq(s.organizations.id, sub.organizationId))
+            .limit(1);
+          await transitionSubscription({ subscriptionId: sub.id, to: 'active', reason: 'Trial ended; workspace moved to Free plan', actorLabel: 'Lifecycle worker', dbInstance: sys });
+          await sys
+            .update(s.subscriptions)
+            .set({
+              planKey: 'free',
+              planName: freeVersion?.planName ?? 'Free',
+              planVersionId: freeVersion?.id ?? null,
+              billingCycle: 'monthly',
+              seatLimit: freeVersion?.includedSeats ?? 1,
+              monthlyPriceUsd: 0,
+              extraSeats: 0,
+              addons: [],
+              renewsAt: null,
+              cancelAtPeriodEnd: false,
+              cancelledReason: null,
+              trialStartAt: null,
+              trialEndsAt: null,
+              paystackSubscriptionCode: null,
+              paystackCustomerCode: null,
+              providerSubscriptionId: null,
+              providerCustomerId: null,
+              updatedAt: now,
+            })
+            .where(eq(s.subscriptions.id, sub.id));
+          await sys
+            .update(s.organizations)
+            .set({ planTier: 'free', retentionDays: Math.min(org?.retentionDays ?? 30, 30), updatedAt: now })
+            .where(eq(s.organizations.id, sub.organizationId));
+          await notifyAdmins(sys, sub.organizationId, 'Your trial has ended', 'Your workspace is now on the Free plan. Upgrade any time to restore Pro intelligence and higher allowances.', '/org/billing');
           result.billingTransitions += 1;
           continue;
         }
         if (sub.status === 'past_due' && renewsAt.getTime() < now.getTime() - dunningGraceDays() * 86_400_000) {
-          await sys.update(s.subscriptions).set({ status: 'cancelled', cancelAtPeriodEnd: true, cancelledReason: 'Payment failed beyond dunning grace period', updatedAt: now }).where(eq(s.subscriptions.id, sub.id));
-          await notifyAdmins(sys, sub.organizationId, 'Subscription suspended after failed payment', 'Dunning grace ended. Data preserved for export; complete checkout to restore access.', '/org/billing');
+          await transitionSubscription({ subscriptionId: sub.id, to: 'unpaid', reason: 'Payment failed beyond dunning grace period', actorLabel: 'Lifecycle worker', dbInstance: sys });
+          await notifyAdmins(sys, sub.organizationId, 'Subscription suspended after failed payment', 'Dunning grace ended. Reads and export remain available; update your payment method to restore writes.', '/org/billing');
           result.billingTransitions += 1;
         }
       } catch (err) { result.errors.push(`billing ${sub.organizationId}: ${err instanceof Error ? err.message : String(err)}`); }
+    }
+    try {
+      result.scheduledChangesApplied = await applyScheduledChanges(now, sys);
+      result.dunningProcessed = await processDunningAttempts(now, sys);
+      result.creditsExpired = await expireCredits(now);
+      await computeCustomerHealthScores(now);
+    } catch (err) {
+      result.errors.push(`commercial lifecycle: ${err instanceof Error ? err.message : String(err)}`);
     }
     try {
       result.expiredProposals = await sweepExpiredIntroductions(now, sys);
