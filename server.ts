@@ -768,7 +768,7 @@ async function start() {
     if ((req.path || '').startsWith('/auth/')) {
       const reason = String(e?.message || 'auth_callback_failed').slice(0, 120);
       console.error(`[${req.correlationId || 'no-corr'}] Auth route failure: ${reason}`);
-      res.redirect(`/auth/sign-in?auth_error=${encodeURIComponent('Sign-in could not be completed. Please try again or contact founder@aiazimara.com.')}`);
+      res.redirect(`/auth/sign-in?auth_error=${encodeURIComponent(`Sign-in could not be completed. Please try again or contact ${supportOpsEmail()}.`)}`);
       return;
     }
     res.status(500).send('Unexpected server error.');

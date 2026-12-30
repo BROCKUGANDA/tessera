@@ -25,6 +25,32 @@ const linkHeaderSchema = z.object({
   'x-forwarded-proto': z.preprocess((v) => (Array.isArray(v) ? v[0] : v), z.string().max(32).optional()),
 });
 
+/** W-11: hash-chained record of a failed password sign-in (denied outcome). */
+async function auditSignInFailure(user: { id?: string; activeOrganizationId?: string | null; displayName?: string | null } | null, req: unknown, reason: string): Promise<void> {
+  try {
+    const correlationId = (req as { correlationId?: string }).correlationId;
+    const orgId = user?.activeOrganizationId ?? null;
+    if (orgId) {
+      await appendAuditEvent({
+        organizationId: orgId,
+        actorUserId: user?.id ?? null,
+        actorLabel: String(user?.displayName ?? 'Unknown account').slice(0, 120) || 'Unknown account',
+        action: 'auth.password_login_failed',
+        resourceType: 'user',
+        resourceId: user?.id ?? 'unknown',
+        outcome: 'denied',
+        summary: `Password sign-in denied: ${reason}.`,
+        correlationId,
+        isDemo: false,
+      }).catch(() => undefined);
+    } else {
+      await recordSecurityEvent({ organizationId: null, severity: 'low', eventType: 'auth.password_login_failed', summary: `Password sign-in denied for an unknown account: ${reason}.`, isDemo: false }).catch(() => undefined);
+    }
+  } catch {
+    /* audit is best-effort */
+  }
+}
+
 function verificationLink(userId: string, email: string, req?: { headers?: unknown; protocol?: unknown }): string {
   const token = mintEmailVerificationToken(userId, email);
   if (!token) return '';
@@ -55,7 +81,7 @@ export function createLocalAuthRouter(): Router {
   const router = Router();
 
   // POST /api/public/auth/sign-up
-  router.post('/sign-up', rateLimit({ capacity: 10, refillPerSecond: 0.2 }), async (req, res) => {
+  router.post('/sign-up', rateLimit({ name: 'auth.signup', capacity: 10, refillPerSecond: 0.2 }), async (req, res) => {
     try {
       const schema = z.object({
         fullName: z.string().min(2).max(120),
@@ -148,7 +174,7 @@ export function createLocalAuthRouter(): Router {
   });
 
   // POST /api/public/auth/sign-in
-  router.post('/sign-in', rateLimit({ capacity: 20, refillPerSecond: 0.4 }), async (req, res) => {
+  router.post('/sign-in', rateLimit({ name: 'auth.signin', capacity: 20, refillPerSecond: 0.4 }), async (req, res) => {
     try {
       const schema = z.object({
         email: z.string().max(160).regex(EMAIL_RE, 'Enter a valid email address.'),
@@ -163,7 +189,8 @@ export function createLocalAuthRouter(): Router {
       }
       const email = parsed.data.email.trim().toLowerCase();
       const lockKey = `signin:${email}`;
-      if (isLocked(lockKey)) {
+      if (await isLocked(lockKey)) {
+        await recordSecurityEvent({ organizationId: null, severity: 'low', eventType: 'auth.password_login_locked', summary: 'Sign-in blocked: temporary lockout active for this account.', isDemo: false }).catch(() => undefined);
         res.status(401).json({ error: 'Invalid email address or password.' });
         return;
       }
@@ -177,12 +204,14 @@ export function createLocalAuthRouter(): Router {
         timingEqualizer(parsed.data.password);
       }
       if (!user || !passwordOk) {
-        recordFailure(lockKey);
+        await recordFailure(lockKey);
+        await auditSignInFailure(user ?? null, req, 'invalid credentials');
         res.status(401).json({ error: 'Invalid email address or password.' });
         return;
       }
       if (user.status === 'deactivated' || user.status === 'pending_deletion') {
-        recordFailure(lockKey);
+        await recordFailure(lockKey);
+        await auditSignInFailure(user, req, `account ${user.status}`);
         res.status(401).json({ error: 'Invalid email address or password.' });
         return;
       }
@@ -199,6 +228,18 @@ export function createLocalAuthRouter(): Router {
         .from(s.organizationMembers)
         .where(and(eq(s.organizationMembers.organizationId, orgId), eq(s.organizationMembers.userId, user.id)));
       if ((!membership || membership.status !== 'active') && !isPlatformAdmin) {
+        await appendAuditEvent({
+          organizationId: orgId,
+          actorUserId: user.id,
+          actorLabel: String(user.displayName ?? 'Unknown').slice(0, 120) || 'Unknown',
+          action: 'auth.password_login_failed',
+          resourceType: 'user',
+          resourceId: user.id,
+          outcome: 'denied',
+          summary: membership ? 'Password sign-in denied: workspace membership is not active.' : 'Password sign-in denied: account is no longer a member of the workspace.',
+          correlationId: (req as { correlationId?: string }).correlationId,
+          isDemo: false,
+        }).catch(() => undefined);
         res.status(403).json({
           error: membership
             ? 'Your membership in this workspace is not active. Contact your workspace administrator.'
@@ -213,11 +254,35 @@ export function createLocalAuthRouter(): Router {
       if (user.mfaEnabled) {
         const outcome = await verifyMfaStepUpCode(user.id, user.mfaSecret, parsed.data.code);
         if (!outcome.ok) {
+          await appendAuditEvent({
+            organizationId: orgId,
+            actorUserId: user.id,
+            actorLabel: String(user.displayName ?? 'Unknown').slice(0, 120) || 'Unknown',
+            action: 'auth.password_login_failed',
+            resourceType: 'user',
+            resourceId: user.id,
+            outcome: 'denied',
+            summary: 'Password sign-in denied: MFA step-up code missing or invalid.',
+            correlationId: (req as { correlationId?: string }).correlationId,
+            isDemo: false,
+          }).catch(() => undefined);
           res.status(401).json({ error: friendlyReason(outcome.reason) || 'Authenticator code required.', mfaRequired: true });
           return;
         }
       }
-      resetFailures(lockKey);
+      await resetFailures(lockKey);
+      await appendAuditEvent({
+        organizationId: orgId,
+        actorUserId: user.id,
+        actorLabel: String(user.displayName ?? 'Unknown').slice(0, 120) || 'Unknown',
+        action: 'auth.password_login',
+        resourceType: 'user',
+        resourceId: user.id,
+        outcome: 'allowed',
+        summary: 'Signed in with email and password.',
+        correlationId: (req as { correlationId?: string }).correlationId,
+        isDemo: false,
+      }).catch(() => undefined);
       const { token } = await mintBoundSessionJwt({ sub: user.id, org: orgId, role, name: user.displayName, email: user.email }, 'password');
       void creditReferralSignup(parsed.data.ref || undefined);
       res.json({
@@ -232,7 +297,7 @@ export function createLocalAuthRouter(): Router {
   });
 
   // POST /api/public/auth/verify-email — confirm ownership of the sign-up address.
-  router.post('/verify-email', rateLimit({ capacity: 10, refillPerSecond: 0.2 }), async (req, res) => {
+  router.post('/verify-email', rateLimit({ name: 'auth.verify_email', capacity: 10, refillPerSecond: 0.2 }), async (req, res) => {
     try {
       const schema = z.object({ token: z.string().min(10).max(4000) });
       const parsed = schema.safeParse(req.body);
@@ -286,7 +351,7 @@ export function createLocalAuthRouter(): Router {
   });
 
   // POST /api/public/auth/forgot-password — generic response, no account enumeration.
-  router.post('/forgot-password', rateLimit({ capacity: 8, refillPerSecond: 0.2 }), async (req, res) => {
+  router.post('/forgot-password', rateLimit({ name: 'auth.forgot_password', capacity: 8, refillPerSecond: 0.2 }), async (req, res) => {
     try {
       const schema = z.object({ email: z.string().max(160).regex(EMAIL_RE, 'Enter a valid email address.') });
       const parsed = schema.safeParse(req.body);
@@ -335,7 +400,7 @@ export function createLocalAuthRouter(): Router {
   });
 
   // POST /api/public/auth/reset-password
-  router.post('/reset-password', rateLimit({ capacity: 10, refillPerSecond: 0.2 }), async (req, res) => {
+  router.post('/reset-password', rateLimit({ name: 'auth.reset_password', capacity: 10, refillPerSecond: 0.2 }), async (req, res) => {
     try {
       const schema = z.object({
         token: z.string().min(10).max(2000),

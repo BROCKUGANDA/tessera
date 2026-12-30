@@ -14,7 +14,7 @@ import { ASSETS, EditorialImage } from '../../lib/assets.tsx';
 import { Button, useToast } from '../../components/ui';
 import { useAuth } from '../../lib/auth';
 import { demoSandboxEnabled } from '../../lib/sandboxFlag';
-import { FOUNDER_EMAIL } from '../../seo/site';
+import { founderContactEmail } from '../../seo/site';
 
 const HOME_FAQS = [
   {
@@ -35,7 +35,7 @@ const HOME_FAQS = [
   },
   {
     q: 'How do I contact the founder?',
-    a: `Email ${FOUNDER_EMAIL} directly or use the contact or demo request form. Every inquiry is delivered to ${FOUNDER_EMAIL} and confirmed by branded email.`,
+    a: `Email ${founderContactEmail()} directly or use the contact or demo request form. Every inquiry is delivered to ${founderContactEmail()} and confirmed by branded email.`,
   },
 ];
 
@@ -205,7 +205,7 @@ export function HomePage() {
               <span aria-hidden="true">·</span>
               <span>No credit card to start</span>
               <span aria-hidden="true">·</span>
-              <span>Founder-led: {FOUNDER_EMAIL}</span>
+              <span>Founder-led: {founderContactEmail()}</span>
             </p>
           </div>
 
@@ -687,8 +687,8 @@ export function HomePage() {
             </h2>
             <p className="text-sm leading-relaxed text-[#4E3D41]">
               Prefer a direct conversation? Write to the founder at{' '}
-              <a href={`mailto:${FOUNDER_EMAIL}`} className="font-medium text-[#4B303B] underline decoration-[#8E623B]/50 underline-offset-2">
-                {FOUNDER_EMAIL}
+              <a href={`mailto:${founderContactEmail()}`} className="font-medium text-[#4B303B] underline decoration-[#8E623B]/50 underline-offset-2">
+                {founderContactEmail()}
               </a>
               .
             </p>
@@ -724,8 +724,8 @@ export function HomePage() {
             </h2>
             <p className="text-sm leading-relaxed text-salon-blush">
               Start your two-day free trial, compare plans, or write directly to the founder at{' '}
-              <a href={`mailto:${FOUNDER_EMAIL}`} className="text-salon-gold underline underline-offset-4">
-                {FOUNDER_EMAIL}
+              <a href={`mailto:${founderContactEmail()}`} className="text-salon-gold underline underline-offset-4">
+                {founderContactEmail()}
               </a>
               .
             </p>

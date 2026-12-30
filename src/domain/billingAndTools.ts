@@ -167,7 +167,7 @@ export function calculateBillingQuote(input: QuoteInput): BillingQuote {
   if (!plan || plan.monthlyUsd == null) {
     throw new Error(
       plan
-        ? `The ${plan.name} plan is custom-quote only - contact sales for a custom quote (founder@aiazimara.com).`
+        ? `The ${plan.name} plan is custom-quote only - contact sales for a custom quote (${String(process.env['FOUNDER_EMAIL'] || process.env['SUPPORT_OPS_EMAIL'] || 'founder@aiazimara.com').trim() || 'founder@aiazimara.com'}).`
         : 'Unknown plan.',
     );
   }

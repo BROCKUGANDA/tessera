@@ -227,7 +227,12 @@ async function dispatchOnce(item: RetryItem, attempt: number, key: string): Prom
         .where(and(eq(s.webhookEndpoints.id, item.epId), eq(s.webhookEndpoints.organizationId, item.orgId)))
         .limit(1),
     );
-    if (!fresh || !fresh.active) return; // endpoint disabled or removed: stop retrying
+    if (!fresh || !fresh.active) {
+      // Endpoint disabled or removed: stop retrying and drop the queue row so it
+      // is never re-POSTed by the poller (W-03).
+      dropRetry(item.orgId, key);
+      return;
+    }
     ep = fresh;
   } catch (err) {
     await recordDelivery(
@@ -238,12 +243,17 @@ async function dispatchOnce(item: RetryItem, attempt: number, key: string): Prom
       item.payloadSummary,
       false,
     );
+    scheduleRetry(key, item, attempt + 1);
     return;
   }
   const outcome = await postOnce(ep, item.envelope, item.eventType);
   await recordDelivery(ep, item.orgId, item.eventType, outcome, item.payloadSummary, ep.isDemo);
   if (!outcome.success && !outcome.noRetry) {
     scheduleRetry(key, item, attempt + 1);
+  } else {
+    // Delivered (or terminal non-retryable): the queue row must not survive, or
+    // the poller re-POSTs the same delivery every tick forever (W-03).
+    dropRetry(item.orgId, key);
   }
 }
 
@@ -300,21 +310,40 @@ let retryPoller: NodeJS.Timeout | null = null;
 
 async function drainDueRetries(): Promise<void> {
   try {
-    const due = await withSystemDb(async (sys) =>
-      sys
-        .select({
-          key: s.webhookRetryQueue.key,
-          endpointId: s.webhookRetryQueue.endpointId,
-          organizationId: s.webhookRetryQueue.organizationId,
-          eventType: s.webhookRetryQueue.eventType,
-          envelope: s.webhookRetryQueue.envelope,
-          payloadSummary: s.webhookRetryQueue.payloadSummary,
-          attempt: s.webhookRetryQueue.attempt,
-        })
-        .from(s.webhookRetryQueue)
-        .where(lt(s.webhookRetryQueue.nextAttemptAt, new Date()))
-        .limit(50),
+    // Claim due rows atomically (DELETE ... RETURNING under FOR UPDATE SKIP
+    // LOCKED) so exactly one delivery runs per due row: the poller and any
+    // in-process retry timer cannot double-dispatch the same key (W-03). A
+    // failed attempt is re-persisted by scheduleRetry; success/inactive drops
+    // the row inside dispatchOnce.
+    const claimed = await withSystemDb(async (sys) =>
+      sys.execute(sql`
+        DELETE FROM webhook_retry_queue
+        WHERE id IN (
+          SELECT id FROM webhook_retry_queue
+          WHERE next_attempt_at < now()
+          ORDER BY next_attempt_at
+          LIMIT 50
+          FOR UPDATE SKIP LOCKED
+        )
+        RETURNING
+          key,
+          endpoint_id AS "endpointId",
+          organization_id AS "organizationId",
+          event_type AS "eventType",
+          envelope,
+          payload_summary AS "payloadSummary",
+          attempt
+      `),
     );
+    const due = (claimed.rows ?? []) as Array<{
+      key: string;
+      endpointId: string;
+      organizationId: string;
+      eventType: string;
+      envelope: string;
+      payloadSummary: string;
+      attempt: number;
+    }>;
     for (const row of due) {
       const item: RetryItem = {
         epId: row.endpointId,

@@ -16,7 +16,7 @@ import {
   type CurrencyCode,
 } from '../../domain/billingAndTools';
 import { PLAN_USAGE_LIMITS, USAGE_METRIC_LABELS, USAGE_METRIC_KEYS, formatUsageLimit } from '../../domain/entitlements';
-import { FOUNDER_EMAIL } from '../../seo/site';
+import { founderContactEmail } from '../../seo/site';
 
 function EditorialHero({
   eyebrow,
@@ -622,7 +622,7 @@ export function PricingPage() {
                   </div>
                   {p.monthlyUsd == null ? (
                     <a
-                      href={`mailto:${FOUNDER_EMAIL}?subject=Enterprise%20custom%20quote%20%E2%80%94%20Tessera`}
+                      href={`mailto:${founderContactEmail()}?subject=Enterprise%20custom%20quote%20%E2%80%94%20Tessera`}
                       className="w-full"
                     >
                       <Button variant={isFeatured ? 'champagne' : 'primary'} size="sm" className="w-full">
@@ -683,8 +683,8 @@ export function PricingPage() {
             Direct Bank). NGN, USD, GHS, KES, and ZAR settle directly; {!curDef.paystackSupported ? `${curDef.code} quotes are indicative and settle in USD. ` : 'GBP and EUR display indicative conversions settled in USD. '}
             Live Paystack charges require server-side Paystack secret key configuration. Questions about
             procurement or Enterprise? Write to{' '}
-            <a href="mailto:founder@aiazimara.com" className="font-medium text-[#4B303B] underline">
-              founder@aiazimara.com
+            <a href={`mailto:${founderContactEmail()}`} className="font-medium text-[#4B303B] underline">
+              {founderContactEmail()}
             </a>
             .
           </p>

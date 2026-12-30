@@ -16,7 +16,7 @@ import {
   Tag,
 } from 'lucide-react';
 import { apiJson } from '../../lib/firebase';
-import { FOUNDER_EMAIL } from '../../seo/site';
+import { founderContactEmail } from '../../seo/site';
 import {
   BILLING_ADDONS,
   BILLING_PLANS,
@@ -499,7 +499,7 @@ export function CheckoutPage() {
                 <p className="text-xs font-semibold text-ink">Enterprise</p>
                 <p className="text-xs text-ink-muted">Custom quote only — dedicated governance, SAML/SCIM readiness, and retention.</p>
                 <a
-                  href={`mailto:${FOUNDER_EMAIL}?subject=Enterprise%20custom%20quote%20%E2%80%94%20Tessera`}
+                  href={`mailto:${founderContactEmail()}?subject=Enterprise%20custom%20quote%20%E2%80%94%20Tessera`}
                   className="mt-2 inline-flex items-center gap-1.5 text-xs font-medium text-accent underline"
                 >
                   Contact sales for a custom quote

@@ -41,7 +41,7 @@ export function createMfaRouter(): Router {
   });
 
   // POST /api/v1/me/mfa/enroll — create a pending TOTP enrollment; secret + otpauth URI returned exactly once
-  router.post('/me/mfa/enroll', rateLimit({ capacity: 10, refillPerSecond: 0.2 }), async (req: AuthedRequest, res) => {
+  router.post('/me/mfa/enroll', rateLimit({ name: 'mfa.enroll', capacity: 10, refillPerSecond: 0.2 }), async (req: AuthedRequest, res) => {
     try {
       if (!mfaEncryptionConfigured()) {
         mfaUnconfigured(res);
@@ -76,7 +76,7 @@ export function createMfaRouter(): Router {
   });
 
   // POST /api/v1/me/mfa/verify — confirm the pending code (enables MFA) or re-check the active code
-  router.post('/me/mfa/verify', rateLimit({ capacity: 15, refillPerSecond: 0.25 }), async (req: AuthedRequest, res) => {
+  router.post('/me/mfa/verify', rateLimit({ name: 'mfa.verify', capacity: 15, refillPerSecond: 0.25 }), async (req: AuthedRequest, res) => {
     try {
       if (!mfaEncryptionConfigured()) {
         mfaUnconfigured(res);
@@ -103,13 +103,13 @@ export function createMfaRouter(): Router {
           return;
         }
         const lockKey = `mfa:${actor.userId}`;
-        if (isLocked(lockKey)) {
+        if (await isLocked(lockKey)) {
           res.status(429).json({ error: 'Too many invalid authenticator codes. Try again later.' });
           return;
         }
         const result = verifyTotp(pendingSecret, code, MFA_WINDOW_STEPS);
         if (!result.valid) {
-          recordFailure(lockKey);
+          await recordFailure(lockKey);
           await appendAuditEvent({
             organizationId: actor.organizationId,
             actorUserId: actor.userId,
@@ -125,11 +125,11 @@ export function createMfaRouter(): Router {
           res.status(400).json({ error: 'Invalid authenticator code. Check your device clock and try again.' });
           return;
         }
-        if (typeof result.matchedStep === 'number' && !consumeTotpStep(actor.userId, result.matchedStep)) {
+        if (typeof result.matchedStep === 'number' && !(await consumeTotpStep(actor.userId, result.matchedStep))) {
           res.status(400).json({ error: 'This authenticator code was already used. Wait for the next code.' });
           return;
         }
-        resetFailures(lockKey);
+        await resetFailures(lockKey);
         await db
           .update(s.users)
           .set({
@@ -162,13 +162,13 @@ export function createMfaRouter(): Router {
           return;
         }
         const lockKey = `mfa:${actor.userId}`;
-        if (isLocked(lockKey)) {
+        if (await isLocked(lockKey)) {
           res.status(429).json({ error: 'Too many invalid authenticator codes. Try again later.' });
           return;
         }
         const result = verifyTotp(storedSecret, code, MFA_WINDOW_STEPS);
         if (!result.valid) {
-          recordFailure(lockKey);
+          await recordFailure(lockKey);
           await appendAuditEvent({
             organizationId: actor.organizationId,
             actorUserId: actor.userId,
@@ -184,12 +184,12 @@ export function createMfaRouter(): Router {
           res.status(400).json({ error: 'Invalid authenticator code.' });
           return;
         }
-        if (typeof result.matchedStep === 'number' && !consumeTotpStep(actor.userId, result.matchedStep)) {
-          recordFailure(lockKey);
+        if (typeof result.matchedStep === 'number' && !(await consumeTotpStep(actor.userId, result.matchedStep))) {
+          await recordFailure(lockKey);
           res.status(400).json({ error: 'This authenticator code was already used. Wait for the next code.' });
           return;
         }
-        resetFailures(lockKey);
+        await resetFailures(lockKey);
         res.json({ mfaEnabled: true, valid: true });
         return;
       }
@@ -201,7 +201,7 @@ export function createMfaRouter(): Router {
   });
 
   // POST /api/v1/me/mfa/disable — turn MFA off; requires the active code so a stolen session cannot silently drop the second factor
-  router.post('/me/mfa/disable', rateLimit({ capacity: 10, refillPerSecond: 0.2 }), async (req: AuthedRequest, res) => {
+  router.post('/me/mfa/disable', rateLimit({ name: 'mfa.disable', capacity: 10, refillPerSecond: 0.2 }), async (req: AuthedRequest, res) => {
     try {
       if (!mfaEncryptionConfigured()) {
         mfaUnconfigured(res);
@@ -226,13 +226,13 @@ export function createMfaRouter(): Router {
         return;
       }
       const lockKey = `mfa:${actor.userId}`;
-      if (isLocked(lockKey)) {
+      if (await isLocked(lockKey)) {
         res.status(429).json({ error: 'Too many invalid authenticator codes. Try again later.' });
         return;
       }
       const result = verifyTotp(storedSecret, parsed.data.code, MFA_WINDOW_STEPS);
       if (!result.valid) {
-        recordFailure(lockKey);
+        await recordFailure(lockKey);
         await appendAuditEvent({
           organizationId: actor.organizationId,
           actorUserId: actor.userId,
@@ -248,11 +248,11 @@ export function createMfaRouter(): Router {
         res.status(400).json({ error: 'Invalid authenticator code.' });
         return;
       }
-      if (typeof result.matchedStep === 'number' && !consumeTotpStep(actor.userId, result.matchedStep)) {
+      if (typeof result.matchedStep === 'number' && !(await consumeTotpStep(actor.userId, result.matchedStep))) {
         res.status(400).json({ error: 'This authenticator code was already used. Wait for the next code.' });
         return;
       }
-      resetFailures(lockKey);
+      await resetFailures(lockKey);
       await db
         .update(s.users)
         .set({ mfaEnabled: false, mfaSecret: null, mfaPendingSecret: null, updatedAt: new Date() })
@@ -276,7 +276,7 @@ export function createMfaRouter(): Router {
   });
 
   // DELETE pending enrollment without enabling (abandon a half-finished enroll)
-  router.post('/me/mfa/enroll/cancel', rateLimit({ capacity: 10, refillPerSecond: 0.2 }), async (req: AuthedRequest, res) => {
+  router.post('/me/mfa/enroll/cancel', rateLimit({ name: 'mfa.enroll_cancel', capacity: 10, refillPerSecond: 0.2 }), async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
       await db

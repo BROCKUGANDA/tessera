@@ -3,6 +3,14 @@ import { BILLING_PLANS } from '../domain/billingAndTools.ts';
 export const SITE_ORIGIN = 'https://tessera.aiazimara.com';
 export const SITE_NAME = 'Tessera by AI Azimara';
 export const FOUNDER_EMAIL = 'founder@aiazimara.com';
+
+/** Routed founder inbox: env reroute (FOUNDER_EMAIL / SUPPORT_OPS_EMAIL) wins over
+ *  the compile-time default so ops reroutes reach every mailto and refusal copy. */
+export function founderContactEmail(): string {
+  if (typeof process === 'undefined' || !process.env) return FOUNDER_EMAIL;
+  const raw = process.env['FOUNDER_EMAIL'] || process.env['SUPPORT_OPS_EMAIL'] || FOUNDER_EMAIL;
+  return String(raw ?? '').trim() || FOUNDER_EMAIL;
+}
 export const OG_IMAGE = `${SITE_ORIGIN}/og-image.png`;
 
 export interface RouteSeoEntry {
@@ -134,7 +142,7 @@ export const PUBLIC_ROUTES: Record<string, RouteSeoEntry> = {
   '/contact': {
     title: 'Contact Tessera — Speak with the Founder | AI Azimara',
     description:
-      'Questions about architecture, partnerships, security reviews or licensing? Contact Tessera founder at founder@aiazimara.com or send a concise note through the contact form.',
+      `Questions about architecture, partnerships, security reviews or licensing? Contact Tessera founder at ${founderContactEmail()} or send a concise note through the contact form.`,
     keywords: 'contact Tessera, AI Azimara contact, founder email, relationship intelligence inquiry',
     priority: 0.6,
     changefreq: 'monthly',
@@ -142,7 +150,7 @@ export const PUBLIC_ROUTES: Record<string, RouteSeoEntry> = {
   '/request-demo': {
     title: 'Request a Private Tessera Walkthrough | AI Azimara',
     description:
-      'Request a tailored Tessera briefing for your organization. Share governance requirements and network scope; every request reaches founder@aiazimara.com.',
+      `Request a tailored Tessera briefing for your organization. Share governance requirements and network scope; every request reaches ${founderContactEmail()}.`,
     keywords: 'Tessera demo, request walkthrough, enterprise relationship intelligence demo, private briefing',
     priority: 0.8,
     changefreq: 'monthly',
@@ -241,7 +249,7 @@ function faqJsonLd() {
         name: 'How much does Tessera cost?',
         acceptedAnswer: {
           '@type': 'Answer',
-          text: 'Tessera offers Professional at $95 per month (1 seat), Team at $490 per month (15 seats), Network at $1,400 per month (50 seats). Enterprise is custom-quote only - contact sales for a custom quote at founder@aiazimara.com. Annual billing saves 20%. Tessera never sells introduction priority or ranking boosts.',
+          text: `Tessera offers Professional at $95 per month (1 seat), Team at $490 per month (15 seats), Network at $1,400 per month (50 seats). Enterprise is custom-quote only - contact sales for a custom quote at ${founderContactEmail()}. Annual billing saves 20%. Tessera never sells introduction priority or ranking boosts.`,
         },
       },
       {
@@ -249,7 +257,7 @@ function faqJsonLd() {
         name: 'How can I contact Tessera?',
         acceptedAnswer: {
           '@type': 'Answer',
-          text: 'Email the founder directly at founder@aiazimara.com or use the contact or demo request form on tessera.aiazimara.com. Every inquiry is delivered to founder@aiazimara.com.',
+          text: `Email the founder directly at ${founderContactEmail()} or use the contact or demo request form on tessera.aiazimara.com. Every inquiry is delivered to ${founderContactEmail()}.`,
         },
       },
     ],

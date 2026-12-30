@@ -2,7 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { CheckCircle2, Mail, ShieldCheck } from 'lucide-react';
 import { PublicShell } from '../../components/layout/PublicShell';
 import { Alert, Button, Field, Input, Select, Textarea } from '../../components/ui';
-import { FOUNDER_EMAIL } from '../../seo/site';
+import { founderContactEmail } from '../../seo/site';
 
 export function ContactPage({ mode }: { mode: 'contact' | 'demo' }) {
   const isDemo = mode === 'demo';
@@ -99,8 +99,8 @@ export function ContactPage({ mode }: { mode: 'contact' | 'demo' }) {
                       <>
                         A branded confirmation email is on its way to your inbox. If it does not arrive within a few
                         minutes, check spam or write directly to{' '}
-                        <a href={`mailto:${FOUNDER_EMAIL}`} className="font-medium text-[#4B303B] underline">
-                          {FOUNDER_EMAIL}
+                        <a href={`mailto:${founderContactEmail()}`} className="font-medium text-[#4B303B] underline">
+                          {founderContactEmail()}
                         </a>
                         .
                       </>
@@ -190,10 +190,10 @@ export function ContactPage({ mode }: { mode: 'contact' | 'demo' }) {
                 <span>Direct to the founder</span>
               </div>
               <a
-                href={`mailto:${FOUNDER_EMAIL}`}
+                href={`mailto:${founderContactEmail()}`}
                 className="mt-3 block font-display text-2xl text-salon-ivory underline decoration-salon-gold/50 underline-offset-4 transition-colors hover:text-salon-gold"
               >
-                {FOUNDER_EMAIL}
+                {founderContactEmail()}
               </a>
               <p className="mt-3 text-xs leading-relaxed text-salon-blush/80">
                 Every contact, demo and compliance inquiry is delivered to this inbox and receives a
@@ -204,7 +204,7 @@ export function ContactPage({ mode }: { mode: 'contact' | 'demo' }) {
               <h2 className="text-base font-semibold text-[#211B1D]">What happens next</h2>
               <p className="leading-relaxed">
                 Your note is saved to the operations queue and emailed immediately to{' '}
-                <span className="font-medium text-[#211B1D]">{FOUNDER_EMAIL}</span>. You receive a
+                <span className="font-medium text-[#211B1D]">{founderContactEmail()}</span>. You receive a
                 branded confirmation with your reference ID. No drip sequence, newsletter enrollment or
                 contact resale occurs.
               </p>

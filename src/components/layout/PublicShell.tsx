@@ -5,7 +5,7 @@ import { ArrowUpRight, Mail, Menu, X } from 'lucide-react';
 import { TesseraMark } from '../brand/TesseraMark';
 import { Button } from '../ui';
 import { useAuth } from '../../lib/auth';
-import { FOUNDER_EMAIL } from '../../seo/site';
+import { founderContactEmail } from '../../seo/site';
 
 const PRIMARY_NAV = [
   { to: '/product', label: 'Product' },
@@ -211,11 +211,11 @@ export function PublicShell({
               </div>
               <div className="mt-5 space-y-3 border-t border-salon-ivory/10 pt-5">
                 <a
-                  href={`mailto:${FOUNDER_EMAIL}`}
+                  href={`mailto:${founderContactEmail()}`}
                   className="flex items-center gap-2 text-sm text-salon-blush/85 hover:text-salon-gold"
                 >
                   <Mail className="h-4 w-4 text-salon-gold" aria-hidden="true" />
-                  <span>{FOUNDER_EMAIL}</span>
+                  <span>{founderContactEmail()}</span>
                 </a>
                 <Link to={me ? '/app/home' : '/auth/sign-in'} className="block">
                   <Button variant="champagne" className="w-full" size="lg">
@@ -244,11 +244,11 @@ export function PublicShell({
                 An independent venture by AI Azimara.
               </p>
               <a
-                href={`mailto:${FOUNDER_EMAIL}`}
+                href={`mailto:${founderContactEmail()}`}
                 className="inline-flex items-center gap-2 text-sm text-salon-gold transition-colors hover:text-salon-ivory"
               >
                 <Mail className="h-4 w-4" aria-hidden="true" />
-                <span>{FOUNDER_EMAIL}</span>
+                <span>{founderContactEmail()}</span>
               </a>
             </div>
             <div className="grid grid-cols-2 gap-8 sm:grid-cols-4 lg:col-span-8">

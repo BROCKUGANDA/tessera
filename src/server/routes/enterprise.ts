@@ -115,6 +115,38 @@ function hasEnv(name: string): boolean {
 export function createScimRouter(): Router {
   const router = Router();
 
+  // Directory role attribute -> workspace RoleKey mapping for SCIM provisioning
+  // (W-16). A directory user carrying a known role is provisioned with it; an
+  // unknown role is rejected explicitly instead of silently falling back to member.
+  const DIRECTORY_ROLE_ALIASES: Record<string, string[]> = {
+    org_admin: ['org_admin', 'admin', 'administrator', 'owner', 'super_admin'],
+    member: ['member', 'user', 'employee', 'staff', ''],
+    relationship_manager: ['relationship_manager', 'relationship manager', 'rm'],
+    external_participant: ['external_participant', 'external', 'guest', 'contractor'],
+  };
+  function scimDirectoryRole(payload: Record<string, unknown>): { roleKey: string; rejected?: string } {
+    const rawRoles: unknown[] = Array.isArray(payload['roles']) ? (payload['roles'] as unknown[]) : [];
+    const values: string[] = [];
+    for (const r of rawRoles) {
+      if (r && typeof r === 'object' && typeof (r as { value?: unknown }).value === 'string') values.push(String((r as { value: unknown }).value));
+      else if (typeof r === 'string') values.push(r);
+    }
+    const top = typeof payload['role'] === 'string' ? payload['role'] : '';
+    const ext = payload['urn:ietf:params:scim:schemas:extension:enterprise:2.0:User'];
+    if (ext && typeof ext === 'object' && typeof (ext as { role?: unknown }).role === 'string') values.push(String((ext as { role: unknown }).role));
+    if (top) values.push(top);
+    const seen = values.map((v) => String(v ?? '').trim().toLowerCase()).filter((v) => v.length > 0);
+    if (seen.length === 0) return { roleKey: 'member' };
+    let mapped: string | null = null;
+    for (const v of seen) {
+      const hit = Object.entries(DIRECTORY_ROLE_ALIASES).find(([, aliases]) => aliases.includes(v));
+      if (!hit) return { roleKey: 'member', rejected: `Unsupported directory role ${v}; supported roles: org_admin, member, relationship_manager, external_participant.` };
+      if (mapped === null) mapped = hit[0];
+      else if (mapped !== hit[0]) return { roleKey: 'member', rejected: `Conflicting directory roles ${seen.join(', ')}; provision one role per user.` };
+    }
+    return { roleKey: mapped ?? 'member' };
+  }
+
   // Verifies signed JWT bearer tokens (FortiOS-style gen-token):
   //   - HS256/384/512 with SCIM_JWT_SECRET (pre-shared key)
   //   - RS256/384/512 with SCIM_JWT_PUBLIC_KEY (certificate public key)
@@ -365,6 +397,13 @@ export function createScimRouter(): Router {
       const body = parsedScimUser.data;
       const email = String(body.userName || '').trim().toLowerCase();
       const displayName = String(body.displayName || email.split('@')[0] || 'Provisioned User').trim().slice(0, 120);
+      // W-16: the directory role attribute maps to a workspace roleKey; an
+      // unmappable role is rejected explicitly instead of silently provisioning member.
+      const directoryRole = scimDirectoryRole(req.body as Record<string, unknown>);
+      if (directoryRole.rejected) {
+        res.status(400).json({ schemas: ['urn:ietf:params:scim:api:messages:2.0:Error'], detail: directoryRole.rejected, status: '400' });
+        return;
+      }
       // Re-provisioning guard: users.email is unique, so an existing row for this
       // userName is reused instead of creating a duplicate shadow account. A
       // provisioned user never becomes the tenant org's activeOrganizationId owner
@@ -383,65 +422,85 @@ export function createScimRouter(): Router {
             .limit(1)
         : [];
       const alreadySeated = Boolean(existingMember && existingMember.status === 'active' && roleConsumesSeat(existingMember.roleKey));
-      if (body.active !== false && !alreadySeated) {
-        if (!(await seatRoom(res, tok.organizationId, 1))) return;
-      }
-      let created: { id: string; email: string; displayName: string };
-      if (existing) {
-        created = { id: existing.id, email: existing.email ?? email, displayName: existing.displayName ?? displayName };
-        await db
-          .update(s.users)
-          .set({ displayName, updatedAt: new Date() })
-          .where(eq(s.users.id, existing.id));
-        if (existingMember) {
-          await db
-            .update(s.organizationMembers)
-            .set({ status: body.active === false ? 'suspended' : 'active' })
-            .where(and(eq(s.organizationMembers.organizationId, tok.organizationId), eq(s.organizationMembers.userId, existing.id)));
+      // W-06: seat-consuming writes run inside seatRoom's advisory-locked
+      // callback so check-and-reserve and the membership insert/update commit in
+      // one transaction; concurrent SCIM creates cannot oversell seats.
+      let created: { id: string; email: string; displayName: string } | null = null;
+      let scimVerifyToken: string | null = null;
+      const seatWrites = async (tx: typeof db): Promise<void> => {
+        if (existing) {
+          created = { id: existing.id, email: existing.email ?? email, displayName: existing.displayName ?? displayName };
+          await tx
+            .update(s.users)
+            .set({ displayName, updatedAt: new Date() })
+            .where(eq(s.users.id, existing.id));
+          if (existingMember) {
+            await tx
+              .update(s.organizationMembers)
+              .set({ status: body.active === false ? 'suspended' : 'active' })
+              .where(and(eq(s.organizationMembers.organizationId, tok.organizationId), eq(s.organizationMembers.userId, existing.id)));
+          } else {
+            await tx.insert(s.organizationMembers).values({
+              id: `om_${crypto.randomBytes(6).toString('hex')}`,
+              organizationId: tok.organizationId,
+              userId: existing.id,
+              roleKey: directoryRole.roleKey,
+              department: 'Directory Synced',
+              status: body.active === false ? 'suspended' : 'active',
+            });
+          }
         } else {
-          await db.insert(s.organizationMembers).values({
+          const userId = `usr_scim_${crypto.randomBytes(8).toString('hex')}`;
+          const [row] = await tx
+            .insert(s.users)
+            .values({
+              id: userId,
+              uid: `scim_${crypto.randomBytes(8).toString('hex')}`,
+              email,
+              displayName,
+              emailVerified: false,
+              platformRole: 'user',
+              status: body.active === false ? 'deactivated' : 'active',
+              onboardingCompleted: false,
+              isDemo: tok.isDemo,
+            })
+            .returning();
+          created = { id: row.id, email: row.email ?? email, displayName: row.displayName ?? displayName };
+          await tx.insert(s.organizationMembers).values({
             id: `om_${crypto.randomBytes(6).toString('hex')}`,
             organizationId: tok.organizationId,
-            userId: existing.id,
-            roleKey: 'member',
+            userId: row.id,
+            roleKey: directoryRole.roleKey,
             department: 'Directory Synced',
             status: body.active === false ? 'suspended' : 'active',
           });
-        }
-      } else {
-        const userId = `usr_scim_${crypto.randomBytes(8).toString('hex')}`;
-        const [row] = await db
-          .insert(s.users)
-          .values({
-            id: userId,
-            uid: `scim_${crypto.randomBytes(8).toString('hex')}`,
-            email,
-            displayName,
-            emailVerified: false,
-            platformRole: 'user',
-            status: body.active === false ? 'deactivated' : 'active',
-            onboardingCompleted: false,
-            isDemo: tok.isDemo,
-          })
-          .returning();
-        created = { id: row.id, email: row.email ?? email, displayName: row.displayName ?? displayName };
-        await db.insert(s.organizationMembers).values({
-          id: `om_${crypto.randomBytes(6).toString('hex')}`,
-          organizationId: tok.organizationId,
-          userId: row.id,
-          roleKey: 'member',
-          department: 'Directory Synced',
-          status: body.active === false ? 'suspended' : 'active',
-        });
-        if (!tok.isDemo) {
-          const token = mintEmailVerificationToken(row.id, email);
-          if (token) {
-            const base = localDevOrigin(req) ?? (process.env['APP_URL'] || 'https://tessera.aiazimara.com').replace(/\/$/, '');
-            const link = `${base}/auth/verify?token=${encodeURIComponent(token)}`;
-            fireAndForget('scim-verify', () => sendVerificationEmail(email, link));
+          if (!tok.isDemo) {
+            const token = mintEmailVerificationToken(row.id, email);
+            if (token) scimVerifyToken = token;
           }
         }
+      };
+      if (body.active !== false && !alreadySeated) {
+        if (!(await seatRoom(res, tok.organizationId, 1, seatWrites))) return;
+      } else {
+        await seatWrites(db);
       }
+      if (scimVerifyToken) {
+        const base = localDevOrigin(req) ?? (process.env['APP_URL'] || 'https://tessera.aiazimara.com').replace(/\/$/, '');
+        const link = `${base}/auth/verify?token=${encodeURIComponent(scimVerifyToken)}`;
+        fireAndForget('scim-verify', () => sendVerificationEmail(email, link));
+      }
+      await appendAuditEvent({
+        organizationId: tok.organizationId,
+        actorUserId: null,
+        actorLabel: 'SCIM Provisioning',
+        action: body.active === false ? 'scim.user_suspended' : existing ? 'scim.user_reactivated' : 'scim.user_provisioned',
+        resourceType: 'organization_member',
+        resourceId: created!.id,
+        summary: `SCIM ${body.active === false ? 'suspended' : existing ? 'reactivated' : 'provisioned'} directory user ${email} as member.`,
+        correlationId: (req as { correlationId?: string }).correlationId,
+        isDemo: tok.isDemo,
+      });
       await db.insert(s.scimSyncLogs).values({
         id: `scim_log_${crypto.randomBytes(6).toString('hex')}`,
         organizationId: tok.organizationId,
@@ -453,9 +512,9 @@ export function createScimRouter(): Router {
       });
       res.status(201).setHeader('Content-Type', 'application/scim+json').json({
         schemas: ['urn:ietf:params:scim:schemas:core:2.0:User'],
-        id: created.id,
-        userName: created.email,
-        displayName: created.displayName,
+        id: created!.id,
+        userName: created!.email,
+        displayName: created!.displayName,
         active: body.active !== false,
       });
     } catch {
@@ -546,19 +605,38 @@ export function createScimRouter(): Router {
         return;
       }
       const activating = body.active !== false && before.status !== 'active' && roleConsumesSeat(before.roleKey);
-      if (activating && !(await seatRoom(res, tok.organizationId, 1))) return;
-      const displayName = String(body.displayName ?? '').trim().slice(0, 120) || undefined;
-      if (displayName) {
-        await db.update(s.users).set({ displayName, updatedAt: new Date() }).where(eq(s.users.id, targetUserId));
+      // W-06: reactivation's seat-consuming status writes run inside the locked
+      // callback so concurrent reactivations cannot oversell seats.
+      const seatWrites = async (tx: typeof db): Promise<void> => {
+        const displayName = String(body.displayName ?? '').trim().slice(0, 120) || undefined;
+        if (displayName) {
+          await tx.update(s.users).set({ displayName, updatedAt: new Date() }).where(eq(s.users.id, targetUserId));
+        }
+        await tx
+          .update(s.organizationMembers)
+          .set({ status: body.active === false ? 'suspended' : 'active' })
+          .where(and(eq(s.organizationMembers.organizationId, tok.organizationId), eq(s.organizationMembers.userId, targetUserId)));
+        await tx.update(s.users).set({ status: body.active === false ? 'deactivated' : 'active', updatedAt: new Date() }).where(eq(s.users.id, targetUserId));
+      };
+      if (activating) {
+        if (!(await seatRoom(res, tok.organizationId, 1, seatWrites))) return;
+      } else {
+        await seatWrites(db);
       }
-      await db
-        .update(s.organizationMembers)
-        .set({ status: body.active === false ? 'suspended' : 'active' })
-        .where(and(eq(s.organizationMembers.organizationId, tok.organizationId), eq(s.organizationMembers.userId, targetUserId)));
-      await db.update(s.users).set({ status: body.active === false ? 'deactivated' : 'active', updatedAt: new Date() }).where(eq(s.users.id, targetUserId));
       if (body.active === false) {
         await syncSeatsUsed(tok.organizationId).catch((e) => console.error('Seat sync after SCIM deactivate failed:', e instanceof Error ? e.message : e));
       }
+      await appendAuditEvent({
+        organizationId: tok.organizationId,
+        actorUserId: null,
+        actorLabel: 'SCIM Provisioning',
+        action: body.active === false ? 'scim.user_suspended' : before.status === 'active' ? 'scim.user_updated' : 'scim.user_reactivated',
+        resourceType: 'organization_member',
+        resourceId: targetUserId,
+        summary: `SCIM replaced directory user ${targetUserId} (active=${body.active !== false}).`,
+        correlationId: (req as { correlationId?: string }).correlationId,
+        isDemo: tok.isDemo,
+      });
       await db.insert(s.scimSyncLogs).values({
         id: `scim_log_${crypto.randomBytes(6).toString('hex')}`,
         organizationId: tok.organizationId,
@@ -601,6 +679,17 @@ export function createScimRouter(): Router {
         .where(and(eq(s.organizationMembers.organizationId, tok.organizationId), eq(s.organizationMembers.userId, targetUserId)));
       // Deprovision frees the seat symmetrically with activation.
       await syncSeatsUsed(tok.organizationId).catch((e) => console.error('Seat sync after SCIM delete failed:', e instanceof Error ? e.message : e));
+      await appendAuditEvent({
+        organizationId: tok.organizationId,
+        actorUserId: null,
+        actorLabel: 'SCIM Provisioning',
+        action: 'scim.user_deprovisioned',
+        resourceType: 'organization_member',
+        resourceId: targetUserId,
+        summary: `SCIM deprovisioned directory user ${targetUserId}; membership removed and seat freed.`,
+        correlationId: (req as { correlationId?: string }).correlationId,
+        isDemo: tok.isDemo,
+      });
       await db.insert(s.scimSyncLogs).values({
         id: `scim_log_${crypto.randomBytes(6).toString('hex')}`,
         organizationId: tok.organizationId,
@@ -658,17 +747,28 @@ export function createScimRouter(): Router {
         )
         .limit(1);
       const activating = active !== false && before && before.status !== 'active' && roleConsumesSeat(before.roleKey);
-      if (activating && !(await seatRoom(res, tok.organizationId, 1))) return;
-      const [updated] = await db
-        .update(s.organizationMembers)
-        .set({ status: active === false ? 'suspended' : 'active' })
-        .where(
-          and(
-            eq(s.organizationMembers.organizationId, tok.organizationId),
-            eq(s.organizationMembers.userId, targetUserId),
-          ),
-        )
-        .returning();
+      // W-06: reactivation's seat-consuming status write runs inside the locked
+      // callback so concurrent reactivations cannot oversell seats.
+      const seatResult: { row?: { status: string } } = {};
+      const seatWrites = async (tx: typeof db): Promise<void> => {
+        const rows = await tx
+          .update(s.organizationMembers)
+          .set({ status: active === false ? 'suspended' : 'active' })
+          .where(
+            and(
+              eq(s.organizationMembers.organizationId, tok.organizationId),
+              eq(s.organizationMembers.userId, targetUserId),
+            ),
+          )
+          .returning({ status: s.organizationMembers.status });
+        seatResult.row = rows[0] ?? undefined;
+      };
+      if (activating) {
+        if (!(await seatRoom(res, tok.organizationId, 1, seatWrites))) return;
+      } else {
+        await seatWrites(db);
+      }
+      const updated: { status: string } | null = seatResult.row ?? null;
       if (!updated) {
         res.status(404).json({ schemas: ['urn:ietf:params:scim:api:messages:2.0:Error'], detail: 'User not found in tenant.', status: '404' });
         return;
@@ -678,6 +778,17 @@ export function createScimRouter(): Router {
       if (active === false) {
         await syncSeatsUsed(tok.organizationId).catch((e) => console.error('Seat sync after SCIM deactivate failed:', e instanceof Error ? e.message : e));
       }
+      await appendAuditEvent({
+        organizationId: tok.organizationId,
+        actorUserId: null,
+        actorLabel: 'SCIM Provisioning',
+        action: active === false ? 'scim.user_suspended' : before?.status === 'active' ? 'scim.user_updated' : 'scim.user_reactivated',
+        resourceType: 'organization_member',
+        resourceId: targetUserId,
+        summary: `SCIM updated directory user ${targetUserId} status to ${String(updated.status ?? '').replace(/_/g, ' ')}.`,
+        correlationId: (req as { correlationId?: string }).correlationId,
+        isDemo: tok.isDemo,
+      });
       await db.insert(s.scimSyncLogs).values({
         id: `scim_log_${crypto.randomBytes(6).toString('hex')}`,
         organizationId: tok.organizationId,
@@ -695,6 +806,33 @@ export function createScimRouter(): Router {
     } catch {
       res.status(500).json({ schemas: ['urn:ietf:params:scim:api:messages:2.0:Error'], detail: 'Unable to update user.', status: '500' });
     }
+  });
+
+  // RFC 7644 Groups surface (W-16): directory group -> role sync is not
+  // supported; the endpoints answer explicitly so SCIM discovery never 404s.
+  router.get('/Groups', async (req, res) => {
+    const tok = await authScim(req, res);
+    if (!tok) return;
+    if (!(await featureGate(res, tok.organizationId, 'samlScim'))) return;
+    res.setHeader('Content-Type', 'application/scim+json').json({
+      schemas: ['urn:ietf:params:scim:api:messages:2.0:ListResponse'],
+      totalResults: 0,
+      startIndex: 1,
+      itemsPerPage: 0,
+      Resources: [],
+    });
+  });
+  router.post('/Groups', async (req, res) => {
+    const tok = await authScim(req, res);
+    if (!tok) return;
+    if (!(await featureGate(res, tok.organizationId, 'samlScim'))) return;
+    res.status(501).json({ schemas: ['urn:ietf:params:scim:api:messages:2.0:Error'], detail: 'Group provisioning is not supported; provision directory users and map roles per user.', status: '501' });
+  });
+  router.get('/Groups/:id', async (req, res) => {
+    const tok = await authScim(req, res);
+    if (!tok) return;
+    if (!(await featureGate(res, tok.organizationId, 'samlScim'))) return;
+    res.status(404).json({ schemas: ['urn:ietf:params:scim:api:messages:2.0:Error'], detail: 'Group not found in tenant.', status: '404' });
   });
 
   return router;
@@ -935,6 +1073,7 @@ export function createEnterpriseRouter(): Router {
       }
       // Entitlement: reactivating a seat-consuming member (or converting an
       // external participant into a paid seat) must fit the plan's seats.
+      let updated: typeof s.organizationMembers.$inferSelect | null = null;
       const [before] = await db
         .select({ roleKey: s.organizationMembers.roleKey, status: s.organizationMembers.status })
         .from(s.organizationMembers)
@@ -971,18 +1110,39 @@ export function createEnterpriseRouter(): Router {
         }
         const wasSeat = before.status === 'active' && roleConsumesSeat(before.roleKey);
         const willSeat = nextStatus === 'active' && roleConsumesSeat(nextRole);
-        if (!wasSeat && willSeat && !(await seatRoom(res, actor.organizationId, 1))) return;
+        // W-06: a seat-granting role change writes inside the locked callback so
+        // concurrent role changes cannot oversell seats.
+        const seatWrites = async (tx: typeof db): Promise<void> => {
+          const rows = await tx
+            .update(s.organizationMembers)
+            .set(parsed.data)
+            .where(
+              and(
+                eq(s.organizationMembers.id, parsedParams.data.memberId),
+                eq(s.organizationMembers.organizationId, actor.organizationId),
+              ),
+            )
+            .returning();
+          updated = rows[0] ?? null;
+        };
+        if (!wasSeat && willSeat) {
+          if (!(await seatRoom(res, actor.organizationId, 1, seatWrites))) return;
+        } else {
+          await seatWrites(db);
+        }
+      } else {
+        const rows = await db
+          .update(s.organizationMembers)
+          .set(parsed.data)
+          .where(
+            and(
+              eq(s.organizationMembers.id, parsedParams.data.memberId),
+              eq(s.organizationMembers.organizationId, actor.organizationId),
+            ),
+          )
+          .returning();
+        updated = rows[0] ?? null;
       }
-      const [updated] = await db
-        .update(s.organizationMembers)
-        .set(parsed.data)
-        .where(
-          and(
-            eq(s.organizationMembers.id, parsedParams.data.memberId),
-            eq(s.organizationMembers.organizationId, actor.organizationId),
-          ),
-        )
-        .returning();
       if (!updated) {
         res.status(404).json({ error: 'Member not found.' });
         return;

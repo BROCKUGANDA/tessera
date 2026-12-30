@@ -20,41 +20,41 @@ export async function verifyMfaStepUpCode(
   code: string | undefined,
 ): Promise<MfaCodeOutcome> {
   const lockKey = `mfa:${userId}`;
-  if (isLocked(lockKey)) {
+  if (await isLocked(lockKey)) {
     return { ok: false, locked: true, reason: 'Too many invalid authenticator codes. Try again later.' };
   }
   if (!code) {
     return { ok: false, locked: false, reason: 'Authenticator code required.' };
   }
   if (!/^\d{6,8}$/.test(String(code).replace(/\s/g, ''))) {
-    recordFailure(lockKey);
+    await recordFailure(lockKey);
     return { ok: false, locked: false, reason: 'Authenticator code required.' };
   }
   if (!mfaSecretEnvelope) {
-    recordFailure(lockKey);
+    await recordFailure(lockKey);
     return { ok: false, locked: false, reason: 'MFA is not configured for this account.' };
   }
   let secret: string;
   try {
     secret = decryptMfaSecret(mfaSecretEnvelope);
   } catch {
-    recordFailure(lockKey);
+    await recordFailure(lockKey);
     return { ok: false, locked: false, reason: 'Unable to verify the authenticator code.' };
   }
   const result = verifyTotp(secret, String(code).replace(/\s/g, ''), 1);
   if (!result.valid) {
-    const failures = recordFailure(lockKey);
+    const failures = await recordFailure(lockKey);
     return {
       ok: false,
       locked: failures >= 5,
       reason: 'Invalid authenticator code.',
     };
   }
-  if (typeof result.matchedStep === 'number' && !consumeTotpStep(userId, result.matchedStep)) {
-    recordFailure(lockKey);
+  if (typeof result.matchedStep === 'number' && !(await consumeTotpStep(userId, result.matchedStep))) {
+    await recordFailure(lockKey);
     return { ok: false, locked: false, reason: 'This authenticator code was already used. Wait for the next code.' };
   }
-  resetFailures(lockKey);
+  await resetFailures(lockKey);
   return { ok: true, locked: false };
 }
 

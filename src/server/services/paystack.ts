@@ -470,6 +470,11 @@ export async function settleSeatPurchaseTransaction(
       .for('update')
       .limit(1);
     if (!sub || sub.status === 'cancelled') throw new Error('Subscription is not active for seat purchase grant.');
+    // W-17: re-check the plan's extra-seat cap at settle time - plan/addon config
+    // can change between initialize and settle - before granting the seats.
+    const planDefSeat = BILLING_PLANS[(sub.planKey as PlanKey)] ?? BILLING_PLANS.professional;
+    const currentCapacity = typeof sub.seatLimit === 'number' ? sub.seatLimit : planDefSeat.includedSeats;
+    if (currentCapacity + seats > planDefSeat.includedSeats + planDefSeat.maxExtraSeats) throw new Error(`Extra-seat purchase exceeds the plan's seat cap at settlement (${currentCapacity} + ${seats} > ${planDefSeat.includedSeats + planDefSeat.maxExtraSeats}); settlement refused.`);
     await txDb
       .update(s.subscriptions)
       .set({ seatLimit: sql`${s.subscriptions.seatLimit} + ${seats}`, updatedAt: paidAt })
@@ -507,5 +512,10 @@ export async function settleSeatPurchaseTransaction(
     correlationId: meta.correlationId,
     isDemo: false,
   });
+  // W-17: keep seatsUsed and usage meters in sync right after settlement instead
+  // of waiting for the next lifecycle tick; plan/addon config may have changed.
+  await syncSeatsUsed(settled.transaction.organizationId).catch((e) => console.error('Seats sync after seat purchase failed:', e instanceof Error ? e.message : e));
+  const [subAfter] = await db.select({ planKey: s.subscriptions.planKey, addons: s.subscriptions.addons }).from(s.subscriptions).where(eq(s.subscriptions.organizationId, settled.transaction.organizationId)).limit(1);
+  await syncUsageLimits(settled.transaction.organizationId, (subAfter?.planKey as PlanKey) ?? 'professional', currentPeriodLabel(), Array.isArray(subAfter?.addons) ? (subAfter.addons as string[]) : []).catch((e) => console.error('Usage sync after seat purchase failed:', e instanceof Error ? e.message : e));
   return settled;
 }

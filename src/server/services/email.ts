@@ -54,7 +54,7 @@ function resendFrom(): string {
   return FALLBACK_SENDER;
 }
 function resendReplyTo(): string {
-  return process.env['RESEND_REPLY_TO'] || FOUNDER_EMAIL;
+  return process.env['RESEND_REPLY_TO'] || supportOpsEmail();
 }
 export function appUrl(): string {
   return (process.env['APP_URL'] || 'https://tessera.aiazimara.com').trim().replace(/\/$/, '');
@@ -681,6 +681,20 @@ export async function sendPaymentFailedEmail(
       ])}`,
       'Billing',
       { label: 'Update billing', url: `${appUrl()}/org/billing` },
+    ),
+  );
+}
+
+export async function sendTrialWillEndEmail(to: string, plan: string, endsAt: Date, details?: { orgName?: string; hoursLeft?: number }): Promise<boolean> {
+  const hours = typeof details?.hoursLeft === 'number' ? details.hoursLeft : Math.max(1, Math.ceil((endsAt.getTime() - Date.now()) / 3_600_000));
+  return send(
+    to,
+    `Your ${escHtml(plan)} trial ends soon — Tessera`,
+    shell(
+      'Your trial will end soon',
+      `${paragraph(`Your <strong>${escHtml(plan)}</strong> trial ends <strong>${endsAt.toISOString().slice(0, 10)}</strong> (about ${hours} hour${hours === 1 ? '' : 's'} left). Choose a plan to keep full access — your workspace data stays available for export.`)}${detailTable([['Workspace', details?.orgName], ['Trial ends', endsAt.toISOString().slice(0, 10)]])}`,
+      'Billing',
+      { label: 'Upgrade to keep access', url: `${appUrl()}/org/billing` },
     ),
   );
 }

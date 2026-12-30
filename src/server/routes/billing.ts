@@ -298,6 +298,20 @@ export function createPaystackWebhookHandler() {
           }
           if (tx) {
             orgId = tx.organizationId;
+            // W-02: a pre-existing transaction row must not resurrect a cancelled or
+            // cancel-at-period-end subscription. Webhook-initialized renewal rows
+            // carry no payer (userId null); a deliberate checkout row keeps userId
+            // set and legitimately reactivates cancelled rows (R3-C-02). Refuse the
+            // stale renewal before any grant.
+            {
+              const [subForTx] = await db.select().from(s.subscriptions).where(eq(s.subscriptions.organizationId, tx.organizationId)).limit(1);
+              if (subForTx && !tx.userId && (subForTx.status === 'cancelled' || subForTx.cancelAtPeriodEnd === true)) {
+                await db.update(s.webhookEvents).set({ status: 'rejected', organizationId: tx.organizationId, payloadSummary: `Rejected stale renewal for cancelled subscription ${reference}.` }).where(eq(s.webhookEvents.id, eventId));
+                await recordSecurityEvent({ organizationId: tx.organizationId, severity: 'medium', eventType: 'billing.renewal_cancelled_subscription', summary: `Refused stale Paystack renewal ${reference}: subscription is cancelled or scheduled to cancel; renewal not applied.` });
+                fireAndForget('renewal-cancelled-founder', () => sendOpsNotificationEmail(supportOpsEmail(), `Refused stale Paystack renewal for cancelled subscription`, reference || eventId, [['Subscription', subForTx.id], ['Reference', reference || '']], `Renewal charge ${reference} refused: subscription is cancelled or scheduled to cancel.`));
+                return { status: 200, body: { received: true, rejected: true } };
+              }
+            }
             if (currency !== tx.currency.toUpperCase() || paid !== tx.amountMinor) {
               await bypassScope(() => db.update(s.webhookEvents).set({ status: 'rejected', organizationId: tx.organizationId, payloadSummary: `Rejected charge.success amount/currency ${currency}/${paid} vs expected ${tx.currency}/${tx.amountMinor}.` }).where(eq(s.webhookEvents.id, eventId)));
               await recordSecurityEvent({ organizationId: tx.organizationId, severity: 'medium', eventType: 'billing.charge_amount_mismatch', summary: `Rejected charge.success ${reference}: paid ${currency} ${paid} does not equal expected ${tx.currency} ${tx.amountMinor}; transaction left retryable.` });
@@ -426,6 +440,66 @@ export function createPaystackWebhookHandler() {
           await recordSecurityEvent({ organizationId: orgId, severity: 'low', eventType: 'billing.payout_event', summary: `Paystack payout/transfer event ${eventType} received for ${transferCode}; recorded for payout reconciliation.` });
           fireAndForget('paystack-transfer', () => sendOpsNotificationEmail(supportOpsEmail(), `Paystack payout event ${eventType}`, transferCode, [['Event', eventType], ['Transfer code', transferCode]], `Payout event ${eventType} received for ${transferCode}; reconcile payouts.`));
         }
+        else if (eventType === 'invoice.create' && (resolved.organizationId || orgId)) {
+          // W-09: Paystack's own invoice events update the invoice ledger; they never
+          // re-grant entitlements (charge.success owns that) so no double settlement.
+          const invOrg: string = (resolved.organizationId ?? orgId) ?? '';
+          const invRef = webhookString(data['reference']) || reference || '';
+          const amountMinor = Number(data['amount'] || 0);
+          const [existingInv] = invRef ? await db.select().from(s.invoices).where(eq(s.invoices.paystackReference, invRef)).limit(1) : [];
+          if (existingInv) {
+            await db.update(s.invoices).set({ status: 'open' }).where(eq(s.invoices.id, existingInv.id));
+          } else {
+            await db
+              .insert(s.invoices)
+              .values({
+                id: `inv_${crypto.randomBytes(6).toString('hex')}`,
+                organizationId: invOrg,
+                invoiceNumber: `INV-WH-${crypto.randomBytes(4).toString('hex').toUpperCase()}`,
+                amountUsd: Math.max(0, Math.round((amountMinor / 100) * (webhookString(data['currency'] || 'USD').toUpperCase() === 'USD' ? 1 : 1))),
+                currency: (webhookString(data['currency'] || 'USD').toUpperCase().slice(0, 8) || 'USD'),
+                amountMinor,
+                planName: webhookString(data['plan'] || data['plan_name'] || 'Network').slice(0, 80) || 'Network',
+                billingCycle: 'annual',
+                paystackReference: invRef || null,
+                status: 'open',
+                periodLabel: `Paystack invoice ${invRef || eventType} ${new Date().toISOString().slice(0, 7)}`,
+                issuedAt: new Date(),
+                isDemo: false,
+              })
+              .onConflictDoNothing();
+          }
+          await appendAuditEvent({ organizationId: invOrg, actorUserId: null, actorLabel: 'Paystack Webhook', action: 'billing.invoice_created', resourceType: 'invoice', resourceId: invRef || eventType, summary: `Paystack invoice.create recorded for ${invRef || 'unknown reference'}; ledger row opened without entitlement changes.`, correlationId: (req as { correlationId?: string }).correlationId, isDemo: false });
+        }
+        else if (eventType === 'invoice.paid' && (resolved.organizationId || orgId)) {
+          // W-09: mark the invoice paid in the ledger only; entitlements stay owned by
+          // charge.success so a retried invoice.paid never double-grants.
+          const invOrg: string = (resolved.organizationId ?? orgId) ?? '';
+          const invRef = webhookString(data['reference']) || reference || '';
+          if (invRef) {
+            const [existingPaidInv] = await db.select({ id: s.invoices.id }).from(s.invoices).where(and(eq(s.invoices.paystackReference, invRef), eq(s.invoices.organizationId, invOrg))).limit(1);
+            if (existingPaidInv) {
+              await db.update(s.invoices).set({ status: 'paid' }).where(eq(s.invoices.id, existingPaidInv.id));
+            } else {
+              await db.insert(s.invoices).values({
+                id: `inv_${crypto.randomBytes(6).toString('hex')}`,
+                organizationId: invOrg,
+                invoiceNumber: `INV-WH-${crypto.randomBytes(4).toString('hex').toUpperCase()}`,
+                amountUsd: Math.max(0, Math.round(Number(data['amount'] || 0) / 100)),
+                currency: (webhookString(data['currency'] || 'USD').toUpperCase().slice(0, 8) || 'USD'),
+                amountMinor: Number(data['amount'] || 0),
+                planName: 'Network',
+                billingCycle: 'annual',
+                paystackReference: invRef,
+                status: 'paid',
+                periodLabel: `Paystack invoice ${invRef} paid ${new Date().toISOString().slice(0, 7)}`,
+                issuedAt: new Date(),
+                isDemo: false,
+              }).onConflictDoNothing();
+            }
+          }
+          await appendAuditEvent({ organizationId: invOrg, actorUserId: null, actorLabel: 'Paystack Webhook', action: 'billing.invoice_paid', resourceType: 'invoice', resourceId: invRef || eventType, summary: `Paystack invoice.paid recorded for ${invRef || 'unknown reference'}; ledger marked paid without re-granting entitlements.`, correlationId: (req as { correlationId?: string }).correlationId, isDemo: false });
+        }
         else { unhandledEvent = eventType; }
         if (unhandledEvent) {
           await bypassScope(() => db.update(s.webhookEvents).set({ organizationId: orgId, status: 'rejected', payloadSummary: `Unhandled Paystack event ${unhandledEvent}` }).where(eq(s.webhookEvents.id, eventId)));
@@ -459,7 +533,11 @@ async function revokeSubscriptionAfterRefund(organizationId: string, reason: str
         await disablePaystackSubscription({ code: parsed.code, emailToken: parsed.token }).catch(() => undefined);
       }
     }
-    await db.update(s.subscriptions).set({ status: 'cancelled', cancelAtPeriodEnd: true, cancelledReason: reason.slice(0, 400), seatLimit: 0, extraSeats: 0, addons: [], seatsUsed: 0, updatedAt: new Date() }).where(eq(s.subscriptions.organizationId, organizationId));
+    // A refund revokes prepaid time now: push renewsAt into the past so the
+    // subscription gate blocks access immediately instead of keeping the tenant
+    // inside until the old period end (W-01). cancelAtPeriodEnd is cleared too so
+    // no cancelled-with-period shape survives the revocation.
+    await db.update(s.subscriptions).set({ status: 'cancelled', cancelAtPeriodEnd: false, cancelledReason: reason.slice(0, 400), seatLimit: 0, extraSeats: 0, addons: [], seatsUsed: 0, renewsAt: new Date(0), updatedAt: new Date() }).where(eq(s.subscriptions.organizationId, organizationId));
     await syncSeatsUsed(organizationId).catch((e) => console.error('Seat re-sync after refund revocation failed:', e instanceof Error ? e.message : e));
     await appendAuditEvent({ organizationId, actorUserId: null, actorLabel: 'Paystack Webhook', action: 'billing.subscription_revoked_refund', resourceType: 'subscription', resourceId: organizationId, summary: `Access revoked after refund${reference ? ` (${reference})` : ''}: ${reason}; seats and entitlements re-synced to cancelled state.`, isDemo: false });
   } catch (err) {
@@ -530,7 +608,7 @@ export function createBillingRouter(): Router {
       const d = parsed.data;
       if (d.planKey === 'enterprise') {
         res.status(400).json({
-          error: 'Enterprise is custom-quote only - contact sales for a custom quote (founder@aiazimara.com).',
+          error: `Enterprise is custom-quote only - contact sales for a custom quote (${supportOpsEmail()}).`,
           code: 'ENTERPRISE_CUSTOM_QUOTE',
         });
         return;
@@ -648,7 +726,7 @@ export function createBillingRouter(): Router {
       const d = parsed.data;
       if (d.planKey === 'enterprise') {
         res.status(400).json({
-          error: 'Enterprise is custom-quote only - contact sales for a custom quote (founder@aiazimara.com).',
+          error: `Enterprise is custom-quote only - contact sales for a custom quote (${supportOpsEmail()}).`,
           code: 'ENTERPRISE_CUSTOM_QUOTE',
         });
         return;

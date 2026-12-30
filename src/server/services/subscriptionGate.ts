@@ -26,12 +26,22 @@ const EXEMPT_PREFIXES = [
   '/api/v1/billing',
   '/api/v1/platform',
   '/api/v1/privacy',
-  '/auth/',
+  '/api/v1/auth/',
 ];
 
-function isExempt(url: string): boolean {
+/** Method-agnostic exemptions that apply regardless of HTTP verb. */
+const EXEMPT_ROUTES = ['/api/v1/org/support'];
+
+function isExempt(url: string, method: string): boolean {
   const p = url.split('?')[0];
-  return EXEMPT_PREFIXES.some((pre) => p === pre || p.startsWith(pre.endsWith('/') ? pre : `${pre}/`));
+  if (EXEMPT_PREFIXES.some((pre) => p === pre || p.startsWith(pre.endsWith('/') ? pre : `${pre}/`))) return true;
+  if (EXEMPT_ROUTES.some((route) => p === route || p.startsWith(`${route}/`))) return true;
+  // Read-only org reads stay reachable for an expired tenant so the upgrade
+  // funnel (/org/billing workspace page, checkout) can render instead of a
+  // permanent skeleton; writes stay gated.
+  const readOnly = method === 'GET' || method === 'HEAD';
+  if (readOnly && p.startsWith('/api/v1/org')) return true;
+  return false;
 }
 
 /**
@@ -42,7 +52,10 @@ function isExempt(url: string): boolean {
  * blocked entirely - no free fallback read-only access - until the tenant
  * holds an active subscription again. Sandbox previews and platform operations
  * are exempt; /me (shell banner) plus billing/checkout, webhooks, public and
- * health stay reachable so an expired tenant can still upgrade.
+ * health stay reachable so an expired tenant can still upgrade. Read-only
+ * /api/v1/org reads and the support route (/api/v1/org/support, available to
+ * every workspace member) stay reachable while locked out so the upgrade page
+ * renders and a locked-out tenant can still open a support case.
  */
 export function subscriptionAccessGate(req: AuthedRequest, res: Response, next: NextFunction): void {
   const actor = req.actor;
@@ -55,7 +68,7 @@ export function subscriptionAccessGate(req: AuthedRequest, res: Response, next: 
     return;
   }
   const url = req.originalUrl || req.path || '';
-  if (isExempt(url)) {
+  if (isExempt(url, req.method || 'GET')) {
     next();
     return;
   }

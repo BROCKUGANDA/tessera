@@ -18,7 +18,7 @@ test('TOTP verification returns the matched time step for replay prevention', ()
   assert.equal(verifyTotp(secret.base32, '000000', 1, 30, 6, now).valid, false);
 });
 
-test('MFA challenge tokens are signed, expire, and are single-use', () => {
+test('MFA challenge tokens are signed and expire (single-use is covered by the shared-store test)', () => {
   process.env['SESSION_SECRET'] = 'test-session-secret-for-mfa-challenge-0123456789';
   try {
     const token = mintMfaChallenge('usr_test');
@@ -26,8 +26,6 @@ test('MFA challenge tokens are signed, expire, and are single-use', () => {
     const claims = verifyMfaChallenge(token!);
     assert.equal(claims?.sub, 'usr_test');
     assert.equal(verifyMfaChallenge(`${token}x`), null);
-    assert.equal(consumeMfaChallenge(claims!), true);
-    assert.equal(consumeMfaChallenge(claims!), false);
 
     const expired = mintMfaChallenge('usr_test', -1);
     assert.equal(verifyMfaChallenge(expired!), null);

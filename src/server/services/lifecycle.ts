@@ -1,9 +1,9 @@
-import { and, asc, eq, inArray, lt, ne, or, sql } from 'drizzle-orm';
+import { and, asc, eq, gt, inArray, lt, ne, or, sql } from 'drizzle-orm';
 import { withSystemDb } from '../../db/index.ts';
 import * as s from '../../db/schema.ts';
 import { appendAuditEvent } from './audit.ts';
 import { emitWebhookEvent } from './webhookDispatcher.ts';
-import { fireAndForget, sendOpsNotificationEmail, supportOpsEmail } from './email.ts';
+import { fireAndForget, sendOpsNotificationEmail, sendTrialWillEndEmail, supportOpsEmail } from './email.ts';
 import { disablePaystackSubscription, isPaystackConfigured } from './paystack.ts';
 import { syncSeatsUsed } from './entitlements.ts';
 import { planRetentionCapDays } from '../../domain/entitlements.ts';
@@ -69,6 +69,36 @@ async function purgeOrgScopedRows(organizationId: string, sys: SystemDb): Promis
   }
 }
 
+/** W-10: pre-expiry trial-will-end email to the workspace admins (tenant owner
+ *  notice), sent once per trial window while the trial is inside its final hours. */
+async function sendTrialWillEndNotice(sys: SystemDb, sub: { id: string; organizationId: string; planName?: string | null; isDemo?: boolean | null; trialStartAt?: Date | string | null; updatedAt?: Date | string | null }, trialEnd: Date): Promise<void> {
+  try {
+    const since = sub.trialStartAt instanceof Date ? sub.trialStartAt : sub.trialStartAt ? new Date(sub.trialStartAt) : sub.updatedAt instanceof Date ? sub.updatedAt : new Date(0);
+    const already = await sys
+      .select({ id: s.securityEvents.id })
+      .from(s.securityEvents)
+      .where(and(eq(s.securityEvents.organizationId, sub.organizationId), eq(s.securityEvents.eventType, 'billing.trial_will_end_email_sent'), gt(s.securityEvents.createdAt, since)))
+      .limit(1);
+    if (already.length > 0) return;
+    const adminRows = await sys
+      .select({ email: s.users.email })
+      .from(s.organizationMembers)
+      .innerJoin(s.users, eq(s.organizationMembers.userId, s.users.id))
+      .where(and(eq(s.organizationMembers.organizationId, sub.organizationId), eq(s.organizationMembers.roleKey, 'org_admin'), eq(s.organizationMembers.status, 'active')))
+      .limit(10);
+    const [orgRow] = await sys.select({ name: s.organizations.name }).from(s.organizations).where(eq(s.organizations.id, sub.organizationId)).limit(1);
+    const emails = [...new Set(adminRows.map((r) => String(r.email ?? '').trim()).filter(Boolean))];
+    for (const email of emails) {
+      fireAndForget('trial-will-end', () => sendTrialWillEndEmail(email, String(sub.planName ?? 'Tessera').slice(0, 80) || 'Tessera', trialEnd, { orgName: orgRow?.name ?? undefined }));
+    }
+    if (emails.length > 0) {
+      await sys.insert(s.securityEvents).values({ id: `sec_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`, organizationId: sub.organizationId, severity: 'low', eventType: 'billing.trial_will_end_email_sent', summary: `Trial-will-end notice queued to ${emails.length} workspace admin(s) before ${trialEnd.toISOString()}.`, isDemo: sub.isDemo ?? false }).catch(() => undefined);
+    }
+  } catch (err) {
+    console.error('Trial will end notice failed:', err instanceof Error ? err.message : err);
+  }
+}
+
 async function notifyAdmins(sys: SystemDb, organizationId: string, title: string, body: string, actionUrl: string) {
   const admins = await sys.select({ userId: s.organizationMembers.userId }).from(s.organizationMembers).where(and(eq(s.organizationMembers.organizationId, organizationId), eq(s.organizationMembers.status, 'active'), eq(s.organizationMembers.roleKey, 'org_admin')));
   for (const admin of admins) {
@@ -98,7 +128,65 @@ async function auditCutoffFor(orgId: string, orgCutoff: Date, now: Date, sys: Sy
   }
 }
 
-async function rechainAuditLedger(organizationId: string, sys: SystemDb): Promise<void> {
+/** Flag a broken audit chain at most once per org per day so a persistent
+ *  tamper cannot spam security events on every hourly lifecycle tick. */
+async function flagAuditChainOnce(organizationId: string, sys: SystemDb, eventType: string, severity: 'low' | 'medium' | 'high', summary: string): Promise<void> {
+  try {
+    const recent = await sys.select({ id: s.securityEvents.id }).from(s.securityEvents).where(and(eq(s.securityEvents.organizationId, organizationId), eq(s.securityEvents.eventType, eventType), gt(s.securityEvents.createdAt, new Date(Date.now() - 86_400_000)))).limit(1);
+    if (recent.length > 0) return;
+    await sys.insert(s.securityEvents).values({ id: `sec_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`, organizationId, severity, eventType, summary, isDemo: false }).catch(() => undefined);
+  } catch {
+    /* best-effort */
+  }
+}
+
+interface AuditPurgeOutcome { deleted: number; refused: boolean }
+
+/**
+ * Retention purge for one org: deletes audit rows aged past the plan-capped
+ * cutoff and re-anchors the retained chain from GENESIS inside the same
+ * transaction (delete + rechain atomic, W-04/S3). Refuses - keeping every row -
+ * only when the chain cannot re-anchor (tamper or linkage break detected by
+ * rechainAuditLedger); a refusal inside the transaction rolls the delete back.
+ */
+async function purgeOrgAuditRows(organizationId: string, cutoff: Date, sys: SystemDb): Promise<AuditPurgeOutcome> {
+  const chainOk = await rechainAuditLedger(organizationId, sys);
+  if (!chainOk) return { deleted: 0, refused: true };
+  try {
+    return await sys.transaction(async (tx) => {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${organizationId}))`);
+      const deleted = await tx.delete(s.auditEvents).where(and(eq(s.auditEvents.organizationId, organizationId), lt(s.auditEvents.createdAt, cutoff))).returning({ id: s.auditEvents.id });
+      if (deleted.length > 0) {
+        const rows = await tx.select().from(s.auditEvents).where(eq(s.auditEvents.organizationId, organizationId)).orderBy(asc(s.auditEvents.createdAt), asc(s.auditEvents.id));
+        let expectedPrev = 'GENESIS';
+        for (const ev of rows) {
+          const payload = { id: ev.id, organizationId: ev.organizationId, action: ev.action, resourceType: ev.resourceType, resourceId: ev.resourceId, outcome: ev.outcome, summary: ev.summary, correlationId: ev.correlationId, actorUserId: ev.actorUserId ?? null, actorLabel: ev.actorLabel ?? '', createdAt: ev.createdAt, isDemo: ev.isDemo ?? false };
+          const recomputed = computeAuditEventHash(expectedPrev, payload);
+          const selfConsistent = computeAuditEventHash(ev.prevHash, payload);
+          if (selfConsistent !== ev.eventHash) throw new Error(`Audit tamper at ${ev.id}; purge rolled back.`);
+          if (ev.prevHash !== expectedPrev || ev.eventHash !== recomputed) {
+            await tx.update(s.auditEvents).set({ prevHash: expectedPrev, eventHash: recomputed }).where(eq(s.auditEvents.id, ev.id));
+          }
+          expectedPrev = recomputed;
+        }
+        await tx.update(s.organizations).set({ auditExpectedCount: sql`greatest(0, ${s.organizations.auditExpectedCount} - ${deleted.length})` }).where(eq(s.organizations.id, organizationId));
+        await tx.insert(s.securityEvents).values({ id: `sec_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`, organizationId, severity: 'low', eventType: 'retention.audit_purge', summary: `Audit retention purge removed ${deleted.length} aged row(s) past the plan-capped cutoff; retained chain re-anchored from GENESIS.`, isDemo: false }).catch(() => undefined);
+      }
+      return { deleted: deleted.length, refused: false };
+    });
+  } catch (err) {
+    console.error(`Audit retention purge failed for ${organizationId}:`, err instanceof Error ? err.message : err);
+    return { deleted: 0, refused: true };
+  }
+}
+
+/**
+ * Walks an org's audit chain and returns true when every event is self-consistent
+ * and linkage holds from GENESIS (the chain can re-anchor). Tamper or linkage
+ * breaks stop the walk loudly (security events, hashes untouched) and return
+ * false: retention purge must refuse while the chain cannot re-anchor.
+ */
+async function rechainAuditLedger(organizationId: string, sys: SystemDb): Promise<boolean> {
   try {
     const rows = await sys.select().from(s.auditEvents).where(eq(s.auditEvents.organizationId, organizationId)).orderBy(asc(s.auditEvents.createdAt), asc(s.auditEvents.id));
     let expectedPrev = 'GENESIS';
@@ -108,20 +196,22 @@ async function rechainAuditLedger(organizationId: string, sys: SystemDb): Promis
       if (selfConsistent !== ev.eventHash) {
         // Tampered (or un-migrated) event: never silently rewrite hashes.
         console.error(`Audit ledger tamper detected at ${ev.id} for org ${organizationId}; rechain stopped.`);
-        await sys.insert(s.securityEvents).values({ id: `sec_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`, organizationId, severity: 'high', eventType: 'audit.chain_tamper_detected', summary: `Audit chain verification failed at event ${ev.id} during retention rechain; hashes left untouched.`, isDemo: false }).catch(() => undefined);
-        return;
+        await flagAuditChainOnce(organizationId, sys, 'audit.chain_tamper_detected', 'high', `Audit chain verification failed at event ${ev.id} during retention rechain; hashes left untouched.`);
+        return false;
       }
       if (ev.prevHash !== expectedPrev) {
         // Self-consistent row that does not chain: linkage tamper (or an unmarked
         // gap). Never silently relink or rewrite retained hashes; flag and stop.
         console.error(`Audit ledger linkage gap/tamper at ${ev.id} for org ${organizationId}; rechain stopped, hashes untouched.`);
-        await sys.insert(s.securityEvents).values({ id: `sec_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`, organizationId, severity: 'high', eventType: 'audit.chain_linkage_tamper_detected', summary: `Audit chain linkage broken at event ${ev.id} during rechain; hashes left untouched.`, isDemo: false }).catch(() => undefined);
-        return;
+        await flagAuditChainOnce(organizationId, sys, 'audit.chain_linkage_tamper_detected', 'high', `Audit chain linkage broken at event ${ev.id} during rechain; hashes left untouched.`);
+        return false;
       }
       expectedPrev = ev.eventHash;
     }
+    return true;
   } catch (err) {
     console.error('Audit ledger rechain failed:', err instanceof Error ? err.message : err);
+    return false;
   }
 }
 
@@ -237,13 +327,19 @@ export async function runLifecycleJobs(now: Date = new Date(), purgesEnabled: bo
         const auditCutoff = await auditCutoffFor(org.id, orgCutoff, now, sys);
         const auditStale = await sys.select({ id: s.auditEvents.id }).from(s.auditEvents).where(and(eq(s.auditEvents.organizationId, org.id), lt(s.auditEvents.createdAt, auditCutoff))).limit(1);
         if (auditStale.length > 0) {
-          // Retention purge of audit rows would force rechain rewrites of retained
-          // signed hashes (H10): refuse instead, flagging the skipped purge.
-          result.retentionAuditPurgeRefused = (result.retentionAuditPurgeRefused ?? 0) + 1;
-          await sys.insert(s.securityEvents).values({ id: `sec_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`, organizationId: org.id, severity: 'medium', eventType: 'retention.audit_purge_refused', summary: 'Audit retention purge refused: rechain would rewrite retained signed hashes; audit rows kept.', isDemo: false }).catch(() => undefined);
-        } else {
-          const auditDeleted = await sys.delete(s.auditEvents).where(and(eq(s.auditEvents.organizationId, org.id), lt(s.auditEvents.createdAt, auditCutoff))).returning({ id: s.auditEvents.id });
-          result.retentionRowsDeleted += auditDeleted.length;
+          // Purge aged rows per plan cap and re-anchor the retained chain; refuse
+          // only when the chain cannot re-anchor (W-04) so a healthy org purges
+          // instead of spamming retention.audit_purge_refused every tick.
+          const purged = await purgeOrgAuditRows(org.id, auditCutoff, sys);
+          if (purged.refused) {
+            result.retentionAuditPurgeRefused = (result.retentionAuditPurgeRefused ?? 0) + 1;
+            const alreadyAlerted = await sys.select({ id: s.securityEvents.id }).from(s.securityEvents).where(and(eq(s.securityEvents.organizationId, org.id), eq(s.securityEvents.eventType, 'retention.audit_purge_refused'), gt(s.securityEvents.createdAt, new Date(now.getTime() - 86_400_000)))).limit(1);
+            if (!alreadyAlerted.length) {
+              await sys.insert(s.securityEvents).values({ id: `sec_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`, organizationId: org.id, severity: 'medium', eventType: 'retention.audit_purge_refused', summary: 'Audit retention purge refused: the audit chain cannot re-anchor (tamper or linkage break); audit rows kept.', isDemo: false }).catch(() => undefined);
+            }
+          } else {
+            result.retentionRowsDeleted += purged.deleted;
+          }
         }
         const expiredInvites = await sys.update(s.workspaceInvitations).set({ status: 'expired' }).where(and(eq(s.workspaceInvitations.organizationId, org.id), eq(s.workspaceInvitations.status, 'pending'), lt(s.workspaceInvitations.expiresAt, now))).returning({ id: s.workspaceInvitations.id });
         result.expiredInvitations = (result.expiredInvitations ?? 0) + expiredInvites.length;
@@ -291,6 +387,11 @@ export async function runLifecycleJobs(now: Date = new Date(), purgesEnabled: bo
           continue;
         }
         const trialEnd = trialWindowEndsAt(sub) ?? renewsAt;
+        if (sub.status === 'trial' && trialEnd.getTime() > now.getTime() && trialEnd.getTime() - now.getTime() <= 6 * 3_600_000) {
+          // W-10: pre-expiry trial-will-end notice to the workspace admins before
+          // access is cut; sent once per trial window.
+          await sendTrialWillEndNotice(sys, sub, trialEnd);
+        }
         if (sub.status === 'trial' && trialEnd.getTime() <= now.getTime()) {
           // Trial ended without a paid plan: cancel (never past_due) so the tenant
           // loses platform access immediately - no free fallback retry window.

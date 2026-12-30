@@ -921,7 +921,7 @@ export function createAgentsRouter(): Router {
     try {
       const actor = req.actor!;
       const actorEmail = String(actor.email || '').toLowerCase();
-      const [profile, intents, offers, consents, blocks, memories, notes, tasks, meetings, savedViews, relationships, introParticipants, supportCases, notificationPrefs, consentRevocations, agentTasks] = await Promise.all([
+      const [profile, intents, offers, consents, blocks, memories, notes, tasks, meetings, savedViews, relationships, introParticipants, supportCases, notificationPrefs, consentRevocations, agentTasks, billingTxRows, notificationRows, sessionRows] = await Promise.all([
         db.select().from(s.userProfiles).where(eq(s.userProfiles.userId, actor.userId)),
         db.select().from(s.intents).where(eq(s.intents.userId, actor.userId)),
         db.select().from(s.offers).where(eq(s.offers.userId, actor.userId)),
@@ -941,6 +941,9 @@ export function createAgentsRouter(): Router {
         db.select().from(s.notificationPreferences).where(eq(s.notificationPreferences.userId, actor.userId)),
         db.select().from(s.consentRevocations).where(eq(s.consentRevocations.revokedByUserId, actor.userId)),
         db.select().from(s.agentTasks).where(eq(s.agentTasks.userId, actor.userId)),
+        db.select().from(s.paystackTransactions).where(eq(s.paystackTransactions.userId, actor.userId)),
+        db.select().from(s.notifications).where(eq(s.notifications.userId, actor.userId)),
+        db.select().from(s.sessions).where(eq(s.sessions.userId, actor.userId)),
       ]);
       await appendAuditEvent({
         organizationId: actor.organizationId,
@@ -974,6 +977,9 @@ export function createAgentsRouter(): Router {
         notificationPreferences: notificationPrefs,
         consentRevocations,
         agentTasks,
+        paystackTransactions: billingTxRows,
+        notifications: notificationRows,
+        sessions: sessionRows,
       });
     } catch {
       res.status(500).json({ error: 'Unable to export data.' });

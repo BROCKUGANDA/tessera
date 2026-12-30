@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { Router } from 'express';
-import { and, count, desc, eq, gte, inArray, sql } from 'drizzle-orm';
+import { and, asc, count, desc, eq, gte, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { firstFieldMessage } from '../zodFriendly.ts';
 import { db, platformQuery, pool } from '../../db/index.ts';
@@ -247,7 +247,7 @@ export function createAdminRouter(): Router {
       // Enterprise is custom-quote only: no self-serve price, no retier price.
       if (planDef.monthlyUsd == null) {
         res.status(400).json({
-          error: 'Enterprise is custom-quote only - contact sales for a custom quote (founder@aiazimara.com).',
+          error: `Enterprise is custom-quote only - contact sales for a custom quote (${supportOpsEmail()}).`,
           code: 'ENTERPRISE_CUSTOM_QUOTE',
         });
         return;
@@ -436,17 +436,20 @@ export function createAdminRouter(): Router {
   router.get('/org/export', requireRole('org_admin', 'platform_admin'), async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
-      const [orgRows, teamRows, memberRows, subRows, invoiceRows, auditRows] = await Promise.all([
+      const [orgRows, teamRows, memberRows, subRows, invoiceRows, auditRows, txRows, adjustmentRows, profileRows] = await Promise.all([
         db.select().from(s.organizations).where(eq(s.organizations.id, actor.organizationId)),
         db.select().from(s.teams).where(eq(s.teams.organizationId, actor.organizationId)),
         db.select().from(s.organizationMembers).where(eq(s.organizationMembers.organizationId, actor.organizationId)),
         db.select().from(s.subscriptions).where(eq(s.subscriptions.organizationId, actor.organizationId)),
         db.select().from(s.invoices).where(eq(s.invoices.organizationId, actor.organizationId)),
-        db.select().from(s.auditEvents).where(eq(s.auditEvents.organizationId, actor.organizationId)).orderBy(desc(s.auditEvents.createdAt)).limit(500),
+        db.select().from(s.auditEvents).where(eq(s.auditEvents.organizationId, actor.organizationId)).orderBy(asc(s.auditEvents.createdAt), asc(s.auditEvents.id)),
+        db.select().from(s.paystackTransactions).where(eq(s.paystackTransactions.organizationId, actor.organizationId)),
+        db.select().from(s.billingAdjustments).where(eq(s.billingAdjustments.organizationId, actor.organizationId)),
+        db.select().from(s.billingProfiles).where(eq(s.billingProfiles.organizationId, actor.organizationId)),
       ]);
       await appendAuditEvent({ organizationId: actor.organizationId, actorUserId: actor.userId, actorLabel: actor.displayName, action: 'organization.data_exported', resourceType: 'organization', resourceId: actor.organizationId, summary: 'Exported organization configuration, membership, billing and audit records.', correlationId: req.correlationId, isDemo: actor.isSandbox });
       res.setHeader('Content-Disposition', 'attachment; filename="tessera-organization-export.json"');
-      res.json({ exportedAt: new Date().toISOString(), organization: orgRows[0] ? { id: orgRows[0].id, slug: orgRows[0].slug, name: orgRows[0].name, domain: orgRows[0].domain, planTier: orgRows[0].planTier, status: orgRows[0].status, retentionDays: orgRows[0].retentionDays, policies: orgRows[0].policies } : null, teams: teamRows, members: memberRows, subscription: subRows[0] ?? null, invoices: invoiceRows, auditEvents: auditRows });
+      res.json({ exportedAt: new Date().toISOString(), organization: orgRows[0] ? { id: orgRows[0].id, slug: orgRows[0].slug, name: orgRows[0].name, domain: orgRows[0].domain, planTier: orgRows[0].planTier, status: orgRows[0].status, retentionDays: orgRows[0].retentionDays, policies: orgRows[0].policies } : null, teams: teamRows, members: memberRows, subscription: subRows[0] ?? null, invoices: invoiceRows, paystackTransactions: txRows, billingAdjustments: adjustmentRows, billingProfiles: profileRows, auditEvents: auditRows });
     } catch { res.status(500).json({ error: 'Unable to export organization data.' }); }
   });
 
