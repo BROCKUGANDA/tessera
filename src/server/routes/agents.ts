@@ -6,7 +6,7 @@ import { z } from 'zod';
 import { firstFieldMessage } from '../zodFriendly.ts';
 import { db } from '../../db/index.ts';
 import * as s from '../../db/schema.ts';
-import type { AuthedRequest } from '../middleware/auth.ts';
+import { requireRole, type AuthedRequest } from '../middleware/auth.ts';
 import { clampAutonomyLevel, evaluatePolicy } from '../../domain/policyEngine.ts';
 import { validateExternalUrl } from '../../domain/securityGuards.ts';
 import { appendAuditEvent } from '../services/audit.ts';
@@ -60,7 +60,7 @@ export function createAgentsRouter(): Router {
     }
   });
 
-  router.patch('/agents/:id', async (req: AuthedRequest, res) => {
+  router.patch('/agents/:id', requireRole('org_admin', 'platform_admin'), async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
       const paramsParsed = z.object({ id: idField }).safeParse(req.params);
@@ -133,7 +133,7 @@ export function createAgentsRouter(): Router {
     }
   });
 
-  router.patch('/agents/authorizations/:authId', async (req: AuthedRequest, res) => {
+  router.patch('/agents/authorizations/:authId', requireRole('org_admin', 'platform_admin'), async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
       const paramsParsed = z.object({ authId: idField }).safeParse(req.params);
