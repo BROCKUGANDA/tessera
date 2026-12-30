@@ -13,8 +13,11 @@ export async function pushNotification(userId: string, organizationId: string, t
 }
 
 export async function unreadCount(userId: string): Promise<number> {
-  const rows = await db.select().from(s.notifications).where(eq(s.notifications.userId, userId));
-  return rows.filter((n: any) => !n.readAt).length;
+  const rows = await db
+    .select({ read: s.notifications.read })
+    .from(s.notifications)
+    .where(eq(s.notifications.userId, userId));
+  return rows.filter((n) => !n.read).length;
 }
 
 export async function markAllRead(userId: string): Promise<void> {
