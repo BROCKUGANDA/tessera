@@ -1,5 +1,7 @@
 import 'dotenv/config';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { emailApiKey } from './emailTransport.ts';
+import { enqueueEmail } from './emailOutbox.ts';
 
 /** Default founder / operations inbox for every inquiry, alert and account event. */
 export const FOUNDER_EMAIL = 'founder@aiazimara.com';
@@ -18,44 +20,6 @@ export function escHtml(value: unknown): string {
 export function cleanHeader(value: unknown): string {
   return String(value ?? '').replace(/[\r\n]+/g, ' ').trim();
 }
-
-function resendApiKey(): string {
-  return (process.env['RESEND_API_KEY'] || '').trim();
-}
-// Resend domains verified on this account: sends from any other domain are
-// rejected 403 before delivery, so an unverified RESEND_FROM falls back to the
-// verified branded sender instead of silently failing every transactional email.
-const VERIFIED_SEND_DOMAINS: string[] = (() => {
-  const fromEnv = (process.env['RESEND_VERIFIED_DOMAINS'] || '')
-    .split(',')
-    .map((d) => d.trim().toLowerCase())
-    .filter(Boolean);
-  return fromEnv.length > 0 ? fromEnv : ['aiazimara.com'];
-})();
-const FALLBACK_SENDER = 'Tessera by AI Azimara <contact@aiazimara.com>';
-
-function senderDomain(raw: string): string | null {
-  const angle = /<([^<>]+)>/.exec(raw);
-  const bare = angle ? null : /\S+@\S+/.exec(raw);
-  const local = angle ? angle[1] : bare ? bare[0] : null;
-  if (!local) return null;
-  const at = local.lastIndexOf('@');
-  if (at < 0) return null;
-  return local.slice(at + 1).replace(/[<>]/g, '').trim().toLowerCase();
-}
-
-function resendFrom(): string {
-  const raw = (process.env['RESEND_FROM'] || '').trim() || FALLBACK_SENDER;
-  const domain = senderDomain(raw);
-  if (domain && VERIFIED_SEND_DOMAINS.includes(domain)) return raw;
-  console.warn(
-    `RESEND_FROM domain ${domain ? `"${domain}"` : 'missing'} is not verified on Resend; falling back to ${FALLBACK_SENDER} so transactional mail can deliver.`,
-  );
-  return FALLBACK_SENDER;
-}
-function resendReplyTo(): string {
-  return process.env['RESEND_REPLY_TO'] || supportOpsEmail();
-}
 export function appUrl(): string {
   return (process.env['APP_URL'] || 'https://tessera.aiazimara.com').trim().replace(/\/$/, '');
 }
@@ -66,7 +30,7 @@ export function supportOpsEmail(): string {
 }
 
 export function isEmailConfigured(): boolean {
-  return resendApiKey().length > 0;
+  return emailApiKey().length > 0;
 }
 
 /**
@@ -222,14 +186,7 @@ function greeting(name: string): string {
   return paragraph(`Hello ${escHtml(name)},`);
 }
 
-const SEND_MAX_ATTEMPTS = 3;
-const SEND_BACKOFF_MS = [400, 1600];
 const DEAD_LETTER_COOLDOWN_MS = 60_000;
-
-/** Resend 5xx / rate-limit / network failures are retried; other statuses fail fast. */
-function resendFailureIsTransient(status: number): boolean {
-  return status === 429 || status >= 500;
-}
 
 let deadLetterAt: Record<string, number> = {};
 let deadLetterInFlight = false;
@@ -264,54 +221,18 @@ async function reportDeadLetter(label: string, detail: string): Promise<void> {
 }
 
 async function send(to: string, subject: string, html: string, text?: string, label: string = emailLabelAls.getStore() ?? 'email'): Promise<boolean> {
-  const key = resendApiKey();
-  if (!key) return false;
+  if (!emailApiKey()) return false;
   const recipient = cleanHeader(to);
   if (!recipient) return false;
-  let lastStatus = 0;
-  let lastError = '';
-  for (let attempt = 0; attempt < SEND_MAX_ATTEMPTS; attempt += 1) {
-    if (attempt > 0) {
-      await new Promise((resolve) => setTimeout(resolve, SEND_BACKOFF_MS[attempt - 1] ?? SEND_BACKOFF_MS[SEND_BACKOFF_MS.length - 1]));
-    }
-    try {
-      const res = await fetch('https://api.resend.com/emails', {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          from: resendFrom(),
-          to: [recipient],
-          reply_to: resendReplyTo(),
-          subject: cleanHeader(subject),
-          html,
-          ...(text ? { text } : {}),
-        }),
-        signal: AbortSignal.timeout(10000),
-      });
-      if (res.ok) return true;
-      lastStatus = res.status;
-      // Log status + label only (never recipient/content) so delivery failures are visible.
-      // The provider's refusal reason (for example a test-domain policy 422) is
-      // included so a refused send is logged honestly instead of as a bare status.
-      let providerReason = '';
-      try {
-        const body = (await res.json()) as { message?: unknown; error?: unknown } | null;
-        if (body && typeof body === 'object') {
-          const raw = String((body as { message?: unknown }).message ?? (body as { error?: unknown }).error ?? '').trim();
-          providerReason = raw.slice(0, 160);
-        }
-      } catch {
-        /* non-JSON refusal body */
-      }
-      console.error(`Email send failed (Resend HTTP ${res.status}) [${label}]${providerReason ? `: ${providerReason}` : ''}.`);
-      if (!resendFailureIsTransient(res.status)) break;
-    } catch (err) {
-      lastError = err instanceof Error ? err.message : String(err);
-      console.error(`Email send attempt ${attempt + 1} failed [${label}]:`, lastError);
-    }
-  }
-  void reportDeadLetter(label, lastStatus ? `Resend HTTP ${lastStatus}` : lastError || 'network error');
-  return false;
+  // CR-015: render now, deliver from the Postgres outbox worker. The provider
+  // call no longer runs inside a detached request promise.
+  return enqueueEmail({
+    label,
+    to: recipient,
+    subject: cleanHeader(subject),
+    html,
+    ...(text ? { text } : {}),
+  });
 }
 
 function plainText(title: string, lines: string[]): string {

@@ -10,6 +10,7 @@ import { planRetentionCapDays } from '../../domain/entitlements.ts';
 import type { PlanKey } from '../../domain/billingAndTools.ts';
 import { computeAuditEventHash } from '../../domain/securityGuards.ts';
 import { trialWindowEndsAt } from '../../domain/subscriptionAccess.ts';
+import { cleanupSharedSecurityState } from './securityStateMaintenance.ts';
 
 function positiveDays(raw: string | undefined, fallback: number): number {
   const value = Number(raw || fallback);
@@ -412,6 +413,11 @@ export async function runLifecycleJobs(now: Date = new Date(), purgesEnabled: bo
       result.expiredConsents = await sweepExpiredConsents(now, sys);
     } catch (err) {
       result.errors.push(`expiry sweep: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    try {
+      await cleanupSharedSecurityState();
+    } catch (err) {
+      result.errors.push(`security-state cleanup: ${err instanceof Error ? err.message : String(err)}`);
     }
     return result;
   });

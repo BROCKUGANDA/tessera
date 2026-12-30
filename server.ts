@@ -47,6 +47,7 @@ import { createLocalAuthRouter } from './src/server/routes/localAuth.ts';
 import { fireAndForget, isEmailConfigured, sendComplianceRequestConfirmationEmail, sendContactConfirmationEmail, sendContactInquiryEmail, sendOpsNotificationEmail, supportOpsEmail } from './src/server/services/email.ts';
 import { getSitemapXml, injectSeoIntoHtml } from './src/seo/site.ts';
 import { startRetryConsumer } from './src/server/services/agentTaskRetry.ts';
+import { ensureEmailOutboxPoller } from './src/server/services/emailOutbox.ts';
 import { startLifecycleScheduler } from './src/server/services/lifecycle.ts';
 import { startHealthMonitor } from './src/server/services/healthMonitor.ts';
 import { tenantLocked } from './src/domain/edgeFallbacks.ts';
@@ -573,6 +574,7 @@ async function start() {
   app.use('/api/v1', createAdminRouter());
   app.use('/api/v1', createBillingRouter());
   ensureWebhookRetryPoller();
+  ensureEmailOutboxPoller();
   app.use('/api/v1', createEnterpriseRouter());
   app.use('/api/v1', createWorkspaceRouter());
   app.use('/api/v1', createExtensionsRouter());
