@@ -1,9 +1,9 @@
 import crypto from 'node:crypto';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, or, sql } from 'drizzle-orm';
 import { db } from '../../db/index.ts';
 import * as s from '../../db/schema.ts';
 import { evaluatePolicy, type RoleKey } from '../../domain/policyEngine.ts';
-import { humanApprovalGate } from '../../domain/edgeFallbacks.ts';
+import { humanApprovalGate, taskBudgetGate } from '../../domain/edgeFallbacks.ts';
 import { appendAuditEvent } from './audit.ts';
 
 export interface McpToolDefinition {
@@ -65,6 +65,56 @@ export async function executeMcpTool(params: {
   const tool = MCP_TOOL_CATALOG.find((t) => t.key === params.toolKey);
   if (!tool) {
     return { ok: false, status: 404, error: 'Unknown MCP tool.' };
+  }
+
+  // R3-E-02: enforce the agent's monthly task budget before doing any work, and
+  // consume one unit atomically so concurrent calls cannot overshoot.
+  const [agentRow] = await db
+    .select({
+      id: s.agents.id,
+      status: s.agents.status,
+      monthlyTaskBudget: s.agents.monthlyTaskBudget,
+      tasksUsedThisMonth: s.agents.tasksUsedThisMonth,
+      updatedAt: s.agents.updatedAt,
+    })
+    .from(s.agents)
+    .where(and(eq(s.agents.id, params.agentId), eq(s.agents.organizationId, params.organizationId)))
+    .limit(1);
+  if (!agentRow) {
+    return { ok: false, status: 404, error: 'Agent not found in this workspace.' };
+  }
+  if (agentRow.status !== 'active') {
+    return { ok: false, status: 403, error: 'Agent is not active; task execution is disabled.' };
+  }
+  const now = new Date();
+  const periodStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+  const usedThisPeriod =
+    agentRow.updatedAt && new Date(agentRow.updatedAt).getTime() >= periodStart.getTime()
+      ? agentRow.tasksUsedThisMonth
+      : 0;
+  const budgetDecision = taskBudgetGate(agentRow.monthlyTaskBudget, usedThisPeriod, 1);
+  if (!budgetDecision.ok) {
+    return { ok: false, status: 429, error: budgetDecision.reason, code: budgetDecision.code };
+  }
+  const [charged] = await db
+    .update(s.agents)
+    .set({
+      tasksUsedThisMonth: sql`CASE WHEN ${s.agents.updatedAt} < ${periodStart} THEN 1 ELSE ${s.agents.tasksUsedThisMonth} + 1 END`,
+      updatedAt: now,
+    })
+    .where(
+      and(
+        eq(s.agents.id, params.agentId),
+        eq(s.agents.organizationId, params.organizationId),
+        or(
+          sql`${s.agents.updatedAt} < ${periodStart}`,
+          sql`${s.agents.tasksUsedThisMonth} < ${s.agents.monthlyTaskBudget}`,
+        ),
+      ),
+    )
+    .returning({ id: s.agents.id });
+  if (!charged) {
+    return { ok: false, status: 429, error: 'Agent monthly task budget was exhausted by a concurrent task.', code: 'BUDGET_EXCEEDED' };
   }
 
   const authRows = await db
