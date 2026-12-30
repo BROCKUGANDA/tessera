@@ -7,7 +7,7 @@ import crypto from 'node:crypto';
 import { verifyOrgAuditChain } from '../services/audit.ts';
 import { listUsage } from '../services/entitlements.ts';
 import { fireAndForget, sendOpsNotificationEmail, supportOpsEmail } from '../services/email.ts';
-import type { AuthedRequest } from '../middleware/auth.ts';
+import { requireRole, type AuthedRequest } from '../middleware/auth.ts';
 import { createSafeRouter } from '../middleware/safeRouter.ts';
 import { rateLimit } from '../middleware/rateLimit.ts';
 import { firstFieldMessage } from '../zodFriendly.ts';
@@ -180,7 +180,7 @@ export function createExtensionsRouter(): Router {
   });
 
   // 31. Email test (platform admin only)
-  r.post('/extensions/email-test', async (req: AuthedRequest, res) => {
+  r.post('/extensions/email-test', requireRole('org_admin', 'platform_admin'), async (req: AuthedRequest, res) => {
     if (req.actor!.platformRole !== 'platform_admin') {
       res.status(403).json({ error: 'Platform administrator access required.' });
       return;
@@ -295,7 +295,7 @@ export function createExtensionsRouter(): Router {
   });
 
   // 24. Feature flag toggle (platform admin only; flags are global)
-  r.post('/extensions/feature-flag', async (req: AuthedRequest, res) => {
+  r.post('/extensions/feature-flag', requireRole('org_admin', 'platform_admin'), async (req: AuthedRequest, res) => {
     if (req.actor!.platformRole !== 'platform_admin') {
       res.status(403).json({ error: 'Platform administrator access required.' });
       return;

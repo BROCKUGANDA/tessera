@@ -463,6 +463,9 @@ export function createAgentsRouter(): Router {
           and(
             eq(s.agentTasks.id, id),
             eq(s.agentTasks.organizationId, actor.organizationId),
+            // R3-E-13: terminal tasks (completed/denied/failed/cancelled) cannot be
+            // rewritten to cancelled by a late HTTP request.
+            inArray(s.agentTasks.status, ['queued', 'running']),
             or(eq(s.agentTasks.userId, actor.userId), sql`${s.agentTasks.userId} IS NULL`),
           ),
         )
@@ -743,7 +746,9 @@ export function createAgentsRouter(): Router {
         db.select().from(s.consentRecords).where(eq(s.consentRecords.userId, actor.userId)).orderBy(desc(s.consentRecords.createdAt)),
         db.select().from(s.blocks).where(eq(s.blocks.userId, actor.userId)).orderBy(desc(s.blocks.createdAt)),
         db.select().from(s.suppressionRules).where(eq(s.suppressionRules.organizationId, actor.organizationId)),
-        db.select().from(s.auditEvents).where(eq(s.auditEvents.organizationId, actor.organizationId)).orderBy(desc(s.auditEvents.createdAt)).limit(25),
+        // R3-D-12: this is the personal privacy center; only the caller's own
+        // audit events belong here, never org-wide actor actions.
+        db.select().from(s.auditEvents).where(and(eq(s.auditEvents.organizationId, actor.organizationId), eq(s.auditEvents.actorUserId, actor.userId))).orderBy(desc(s.auditEvents.createdAt)).limit(25),
         db.select().from(s.connectedIntegrations).where(eq(s.connectedIntegrations.organizationId, actor.organizationId)),
         db.select().from(s.sessions).where(eq(s.sessions.userId, actor.userId)),
       ]);

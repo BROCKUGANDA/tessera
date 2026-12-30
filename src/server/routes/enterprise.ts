@@ -2272,7 +2272,7 @@ export function createEnterpriseRouter(): Router {
     res.json({ configured: true, authorizationUrl: url.toString(), redirectUri });
   });
 
-  router.patch('/integrations/scopes/:scopeId', async (req: AuthedRequest, res) => {
+  router.patch('/integrations/scopes/:scopeId', requireRole('org_admin', 'platform_admin'), async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
       const paramsSchema = z.object({ scopeId: idParam });
