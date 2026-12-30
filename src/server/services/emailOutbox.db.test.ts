@@ -26,9 +26,9 @@ test(
       await insertRow(ids[1], 1);
       await insertRow(ids[2]);
 
-      const firstClaim = await claimEmailBatch(10);
+      const firstClaim = await claimEmailBatch(10, label);
       assert.equal(firstClaim.length, 3);
-      assert.equal((await claimEmailBatch(10)).length, 0);
+      assert.equal((await claimEmailBatch(10, label)).length, 0);
 
       const rowA = firstClaim.find((row) => row.id === ids[0]);
       const rowB = firstClaim.find((row) => row.id === ids[1]);
@@ -71,7 +71,7 @@ test(
       // Success path on a new row.
       const successId = `${ids[0]}_ok`;
       await insertRow(successId);
-      const [successRow] = await claimEmailBatch(50);
+      const [successRow] = await claimEmailBatch(50, label);
       assert.ok(successRow);
       assert.equal(
         await deliverClaimedEmail(successRow!, async () => ({

@@ -47,11 +47,18 @@ test('escaping and header cleaning neutralize markup and header injection', () =
 });
 
 test('fireAndForget dispatches asynchronously and absorbs rejections', async () => {
-  let called = false;
-  fireAndForget('test-rejection', async () => {
-    called = true;
-    throw new Error('provider down');
-  });
-  await new Promise((resolve) => setTimeout(resolve, 10));
-  assert.equal(called, true);
+  const previousKey = process.env['RESEND_API_KEY'];
+  delete process.env['RESEND_API_KEY'];
+  try {
+    let called = false;
+    fireAndForget('test-rejection', async () => {
+      called = true;
+      throw new Error('provider down');
+    });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(called, true);
+  } finally {
+    if (previousKey === undefined) delete process.env['RESEND_API_KEY'];
+    else process.env['RESEND_API_KEY'] = previousKey;
+  }
 });

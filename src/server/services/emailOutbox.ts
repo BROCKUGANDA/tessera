@@ -44,13 +44,14 @@ export interface ClaimedEmailRow {
  * worker/instance cannot claim the same row until the lease expires or it is
  * returned to pending.
  */
-export async function claimEmailBatch(limit = 25): Promise<ClaimedEmailRow[]> {
+export async function claimEmailBatch(limit = 25, label?: string): Promise<ClaimedEmailRow[]> {
   const { rows } = await pool.query<ClaimedEmailRow>(
     `WITH due AS (
        SELECT id FROM email_outbox
         WHERE status IN ('pending', 'sending')
           AND next_attempt_at <= now()
           AND (status = 'pending' OR locked_until IS NULL OR locked_until <= now())
+          AND ($2::text IS NULL OR label = $2)
         ORDER BY next_attempt_at ASC
         LIMIT $1
         FOR UPDATE SKIP LOCKED
@@ -60,7 +61,7 @@ export async function claimEmailBatch(limit = 25): Promise<ClaimedEmailRow[]> {
        FROM due
       WHERE o.id = due.id
      RETURNING o.id, o.label, o.recipient, o.subject, o.html_body, o.text_body, o.attempts, o.max_attempts`,
-    [limit],
+    [limit, label ?? null],
   );
   return rows;
 }
