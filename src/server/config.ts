@@ -129,3 +129,21 @@ export function validateProductionConfig(env: Environment): string[] {
 
   return problems;
 }
+
+/**
+ * Parse TRUST_PROXY: a positive hop count or an explicit truthy token enables
+ * proxy trust; everything else (including "false", "0", "off", "no", junk) is
+ * off. Without this, a natural "TRUST_PROXY=false" landed in the truthy branch
+ * and enabled trust-all-proxy (spoofable X-Forwarded-For → rate-limit bypass).
+ */
+export function parseTrustProxy(raw: string | undefined): boolean | number {
+  const value = (raw || '').trim().toLowerCase();
+  if (!value) return false;
+  if (value === 'true' || value === 'on' || value === 'yes') return true;
+  if (value === 'false' || value === 'off' || value === 'no') return false;
+  if (/^\d+$/.test(value)) {
+    const hops = Number(value);
+    return hops > 0 ? hops : false;
+  }
+  return false;
+}

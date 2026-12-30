@@ -2,7 +2,8 @@ import 'dotenv/config';
 import pg from 'pg';
 
 const { Client } = pg;
-const ssl = /^(require|verify-ca|verify-full|true)$/i.test(process.env['SQL_SSL'] || '') ? { rejectUnauthorized: false } : undefined;
+const sslModeVerify = (process.env['SQL_SSL'] || '').trim().toLowerCase();
+const ssl = sslModeVerify === 'require' ? { rejectUnauthorized: false } : sslModeVerify === 'verify-ca' || sslModeVerify === 'verify-full' ? { rejectUnauthorized: true } : false;
 const client = new Client({
   host: process.env['SQL_HOST'],
   port: Number(process.env['SQL_PORT'] || process.env['PGPORT'] || 5432),

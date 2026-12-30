@@ -1,6 +1,14 @@
 import 'dotenv/config';
 import pg from 'pg';
 
+/** Mirror the app pool TLS rules: require = TLS without cert verify; verify-ca/verify-full = verify. */
+function pgSslOption(mode: string | undefined): false | { rejectUnauthorized: boolean } {
+  const m = (mode || '').trim().toLowerCase();
+  if (m === 'require') return { rejectUnauthorized: false };
+  if (m === 'verify-ca' || m === 'verify-full') return { rejectUnauthorized: true };
+  return false;
+}
+
 function argValue(prefix: string): string | undefined {
   const match = process.argv.find((arg) => arg.startsWith(`${prefix}=`));
   return match ? match.slice(prefix.length + 1) : undefined;
@@ -40,7 +48,7 @@ async function main(): Promise<void> {
     user: process.env['SQL_USER'],
     password: process.env['SQL_PASSWORD'],
     database: process.env['SQL_DB_NAME'],
-    ssl: /^(require|verify-ca|verify-full|true)$/i.test(process.env['SQL_SSL'] || '') ? { rejectUnauthorized: false } : undefined,
+    ssl: pgSslOption(process.env['SQL_SSL']),
     connectionTimeoutMillis: 15_000,
   });
   await client.connect();

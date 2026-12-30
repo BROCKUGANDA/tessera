@@ -5,6 +5,7 @@ const ssl = process.env['SQL_SSL'] === 'require' ? { rejectUnauthorized: false }
 const client = new Client({ host: process.env['SQL_HOST'], port: Number(process.env['SQL_PORT'] || 5432), user: process.env['SQL_ADMIN_USER'] || process.env['SQL_USER'], password: process.env['SQL_ADMIN_PASSWORD'] || process.env['SQL_PASSWORD'], database: process.env['SQL_DB_NAME'], ssl });
 const PUBLIC_TABLES = ['roles','permissions','promo_codes','feature_flags'];
 const APP_ROLE = (process.env['APP_DB_USER'] || '').trim();
+let clientConnected = false;
 
 // Narrow bypass tables for the app_bypass role (granted ONLY to the app role, never
 // platform_admin). Lookup tables are read cross-tenant before the row's organization is
@@ -53,7 +54,11 @@ const CHILD_TENANT_TABLES = {
 };
 
 async function main() {
+  if (!APP_ROLE && process.env['NODE_ENV'] === 'production') {
+    throw new Error('APP_DB_USER is required in production: apply-rls would otherwise silently skip the runtime-role grants (table DML + app_bypass membership).');
+  }
   await client.connect();
+  clientConnected = true;
   const { rows: tenantTables } = await client.query(`SELECT table_name FROM information_schema.columns WHERE table_schema='public' AND column_name='organization_id' ORDER BY table_name`);
   const { rows: globalTables } = await client.query(`SELECT table_name FROM information_schema.tables WHERE table_schema='public' AND table_name = ANY($1::text[])`, [PUBLIC_TABLES]);
   await client.query('BEGIN');
@@ -132,4 +137,4 @@ async function main() {
   await client.query('COMMIT');
   console.log(JSON.stringify({ ok: true, tenantTables: tenantTables.length, childTables: childPolicies, publicTables: globalTables.length, appRole: APP_ROLE || null }));
 }
-main().catch(async (err) => { await client.query('ROLLBACK').catch(() => undefined); console.error('RLS apply failed:', err instanceof Error ? err.message : err); process.exitCode = 1; }).finally(async () => { await client.end().catch(() => undefined); });
+main().catch(async (err) => { if (clientConnected) await client.query('ROLLBACK').catch(() => undefined); console.error('RLS apply failed:', err instanceof Error ? err.message : err); process.exitCode = 1; }).finally(async () => { await client.end().catch(() => undefined); });

@@ -42,7 +42,7 @@ import { buildOpenApiSpec } from './src/server/services/openapi.ts';
 import { isAiConfigured } from './src/server/services/ai.ts';
 import { getPaystackMode, isPaystackConfigured } from './src/server/services/paystack.ts';
 import { ensureWebhookEncryptionKey, webhookEncryptionConfigured } from './src/server/services/webhookSecrets.ts';
-import { founderOpsRoutingAmbiguous, validateNumericEnv, validateProductionConfig } from './src/server/config.ts';
+import { founderOpsRoutingAmbiguous, parseTrustProxy, validateNumericEnv, validateProductionConfig } from './src/server/config.ts';
 import { createLocalAuthRouter } from './src/server/routes/localAuth.ts';
 import { fireAndForget, isEmailConfigured, sendComplianceRequestConfirmationEmail, sendContactConfirmationEmail, sendContactInquiryEmail, sendOpsNotificationEmail, supportOpsEmail } from './src/server/services/email.ts';
 import { getSitemapXml, injectSeoIntoHtml } from './src/seo/site.ts';
@@ -95,12 +95,8 @@ async function start() {
   // X-Forwarded-* headers are ignored unless TRUST_PROXY is set (default off): with
   // no trusted proxy in front, req.ip must stay the direct peer so header spoofing
   // cannot rotate rate-limit buckets. Set TRUST_PROXY=1 (or hop count) behind a real proxy.
-  const trustProxyRaw = (process.env['TRUST_PROXY'] || '').trim();
-  let trustProxy: boolean | number = false;
-  if (trustProxyRaw) {
-    const parsed = Number(trustProxyRaw);
-    trustProxy = Number.isFinite(parsed) && parsed > 0 ? parsed : true;
-  }
+  // false/0/off/no/junk all mean OFF (R3-A-05: "false" must not enable trust-all-proxy).
+  const trustProxy = parseTrustProxy(process.env['TRUST_PROXY']);
   app.set('trust proxy', trustProxy);
   // Escape <, >, & in JSON responses (mitigates HTML-embedding/XSSI).
   app.set('json escape', true);

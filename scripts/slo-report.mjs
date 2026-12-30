@@ -3,13 +3,19 @@ import pg from 'pg';
 
 const rawDaysSlo = Number(process.env['SLO_REPORT_DAYS'] || 30);
 const days = Number.isFinite(rawDaysSlo) ? Math.max(1, Math.min(90, Math.floor(rawDaysSlo))) : 30;
+function sslFromEnv() {
+  const m = (process.env['SQL_SSL'] || '').trim().toLowerCase();
+  if (m === 'require') return { rejectUnauthorized: false };
+  if (m === 'verify-ca' || m === 'verify-full') return { rejectUnauthorized: true };
+  return false;
+}
 const client = new pg.Client({
   host: process.env['SQL_HOST'],
   port: Number(process.env['SQL_PORT'] || process.env['PGPORT'] || 5432),
   user: process.env['SQL_USER'],
   password: process.env['SQL_PASSWORD'],
   database: process.env['SQL_DB_NAME'],
-  ssl: /^(require|verify-ca|verify-full|true)$/i.test(process.env['SQL_SSL'] || '') ? { rejectUnauthorized: false } : undefined,
+  ssl: sslFromEnv(),
   connectionTimeoutMillis: 15_000,
 });
 

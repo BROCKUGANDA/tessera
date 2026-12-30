@@ -12,7 +12,11 @@ const adminUser = (process.env['SQL_ADMIN_USER'] || '').trim();
 const adminPassword = (process.env['SQL_ADMIN_PASSWORD'] || '').trim();
 
 if (!adminUser || !adminPassword) {
-  console.error('[db-pre-deploy] WARNING: SQL_ADMIN_USER/SQL_ADMIN_PASSWORD not configured; skipping migration/RLS/role pre-deploy. Production DB migrations, RLS policies and platform_admin role must be applied manually (node scripts/migrate.mjs && node scripts/apply-rls.mjs) before enterprise traffic.');
+  if (process.env['NODE_ENV'] === 'production') {
+    console.error('[db-pre-deploy] FAILED: SQL_ADMIN_USER/SQL_ADMIN_PASSWORD are required in production; refusing to deploy without applying migrations and RLS policies.');
+    process.exit(1);
+  }
+  console.error('[db-pre-deploy] WARNING: SQL_ADMIN_USER/SQL_ADMIN_PASSWORD not configured; skipping migration/RLS/role pre-deploy (non-production only - production fails closed). Set both to run migrations and RLS before deploys.');
   process.exit(0);
 }
 

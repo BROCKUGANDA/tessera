@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { validateProductionConfig } from './config.ts';
+import { parseTrustProxy, validateProductionConfig } from './config.ts';
 
 const validProductionConfig = {
   NODE_ENV: 'production',
@@ -72,4 +72,20 @@ test('non-production configuration retains local development defaults', () => {
     WEBAUTHN_RP_ID: 'localhost',
     WEBAUTHN_ORIGIN: 'http://localhost:3000',
   }), []);
+});
+
+test('TRUST_PROXY parsing keeps false-like values disabled and only enables explicit hop counts or true (R3-A-05)', () => {
+  assert.equal(parseTrustProxy(undefined), false);
+  assert.equal(parseTrustProxy(''), false);
+  assert.equal(parseTrustProxy('false'), false);
+  assert.equal(parseTrustProxy('FALSE'), false);
+  assert.equal(parseTrustProxy('0'), false);
+  assert.equal(parseTrustProxy('off'), false);
+  assert.equal(parseTrustProxy('no'), false);
+  assert.equal(parseTrustProxy('nonsense'), false);
+  assert.equal(parseTrustProxy('-1'), false);
+  assert.equal(parseTrustProxy('1'), 1);
+  assert.equal(parseTrustProxy('2'), 2);
+  assert.equal(parseTrustProxy('true'), true);
+  assert.equal(parseTrustProxy('TRUE'), true);
 });

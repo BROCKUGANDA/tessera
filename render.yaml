@@ -4,7 +4,7 @@ services:
     runtime: node
     region: frankfurt
     plan: starter
-    buildCommand: npm ci --legacy-peer-deps && npm run build
+    buildCommand: npm ci --legacy-peer-deps --include=dev && npm run build
     preDeployCommand: node scripts/db-pre-deploy.mjs
     startCommand: npm start
     healthCheckPath: /api/health
@@ -32,6 +32,8 @@ services:
       - key: SQL_ADMIN_USER
         sync: false
       - key: SQL_ADMIN_PASSWORD
+        sync: false
+      - key: APP_DB_USER
         sync: false
       - key: GEMINI_API_KEY
         sync: false
@@ -84,8 +86,6 @@ services:
       - key: ENABLE_SLO_SAMPLES
         value: "true"
       - key: ENABLE_LIFECYCLE_JOBS
-        value: "true"
-      - key: LIFECYCLE_SCHEDULER_CONFIRMED
         value: "true"
       - key: PRIVACY_DELETION_GRACE_DAYS
         value: "30"
