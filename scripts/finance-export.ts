@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import pg from 'pg';
+import { csvEscape } from './lib/csv.mjs';
 
 /** Mirror the app pool TLS rules: require = TLS without cert verify; verify-ca/verify-full = verify. */
 function pgSslOption(mode: string | undefined): false | { rejectUnauthorized: boolean } {
@@ -32,11 +33,6 @@ function parseWindow(): { from: Date; to: Date } {
     throw new Error('Provide valid --from=YYYY-MM-DD and --to=YYYY-MM-DD values (from must precede to).');
   }
   return { from: fromDate, to: toDate };
-}
-
-function csvEscape(value: unknown): string {
-  const s = value === null || value === undefined ? '' : String(value);
-  return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 
 async function main(): Promise<void> {
