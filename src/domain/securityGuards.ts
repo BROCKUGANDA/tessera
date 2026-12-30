@@ -685,6 +685,7 @@ const EXTERNAL_PARTICIPANT_GET = [
 ];
 const EXTERNAL_PARTICIPANT_WRITE = [
   /^\/api\/v1\/privacy(?:\/|$)/,
+  /^\/api\/v1\/auth\/logout$/,
   /^\/api\/v1\/introductions\/[^/]+\/(?:approve|decline|withdraw|cancel|block|fail|contact-share|messages|schedule|feedback|brief)$/,
 ];
 

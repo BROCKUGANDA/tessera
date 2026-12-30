@@ -76,6 +76,24 @@ const idParamSchema = z.object({
 export function createCoreRouter(): Router {
   const router = Router();
 
+  // POST /api/v1/auth/logout — revoke the current server session (B-10/G-04).
+  // Client sign-out alone left the 7-day JWT valid; the auth middleware already
+  // re-checks sessions.revoked, so flipping it here ends the session server-side.
+  router.post('/auth/logout', async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      if (actor.sessionId) {
+        await db
+          .update(s.sessions)
+          .set({ revoked: true })
+          .where(and(eq(s.sessions.id, actor.sessionId), eq(s.sessions.userId, actor.userId)));
+      }
+      res.json({ ok: true });
+    } catch {
+      res.status(500).json({ error: 'Unable to sign out right now.' });
+    }
+  });
+
   // POST /api/v1/me/verify-email/resend — authenticated resend of the sign-up verification link
   router.post('/me/verify-email/resend', async (req: AuthedRequest, res) => {
     try {

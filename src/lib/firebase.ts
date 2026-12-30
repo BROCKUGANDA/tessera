@@ -36,6 +36,8 @@ export function getSsoSessionToken(): string | null {
 }
 
 export async function logOut(): Promise<void> {
+  // B-10/G-04: revoke the server session while the bearer token is still present.
+  await apiFetch('/api/v1/auth/logout', { method: 'POST' }).catch(() => undefined);
   setSandboxToken(null);
   setSsoSessionToken(null);
 }

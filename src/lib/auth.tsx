@@ -271,8 +271,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [refreshMe]);
 
   const signOutAll = useCallback(async () => {
-    setSandboxToken(null);
-    setSsoSessionToken(null);
+    // logOut() calls the server revoke endpoint before clearing the local tokens.
     await logOut().catch((e) => console.error('[Tessera] sign-out failed:', e));
     if (mountedRef.current) {
       setMe(null);
