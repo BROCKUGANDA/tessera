@@ -35,6 +35,7 @@ test(
         userId: agent.ownerUserId,
         organizationId: agent.organizationId,
         actorRole: 'org_admin',
+        actorLabel: 'Budget Test Admin',
         query: 'budget probe',
       });
       assert.equal(outcome.ok, false);

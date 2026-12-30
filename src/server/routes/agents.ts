@@ -355,7 +355,7 @@ export function createAgentsRouter(): Router {
       }
       const [trusted] = await db
         .update(s.remoteAgents)
-        .set({ trustStatus: 'trusted', updatedAt: new Date() })
+        .set({ trustStatus: 'trusted' })
         .where(
           and(
             eq(s.remoteAgents.id, paramsParsed.data.id),
