@@ -501,6 +501,10 @@ async function runBypassRetryPass(opts: RetryConsumerOptions = {}): Promise<void
 
 export function startRetryConsumer(opts: RetryConsumerOptions = {}): RetryConsumerHandle {
   if (process.env['AGENT_TASK_RETRY_CONSUMER_ENABLED'] === 'false') return noopHandle();
+  // R3-E-01: without a real re-dispatch executor the default one always fails.
+  // Do not run a consumer that can only churn rows into dead-letter; callers
+  // must pass an executor for a task type that can actually be re-dispatched.
+  if (!opts.executor) return noopHandle();
   let stopped = false;
   const tick = () => {
     runBypassRetryPass(opts).catch((err) => {
