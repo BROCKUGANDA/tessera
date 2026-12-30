@@ -5,7 +5,9 @@ import {
   PLAN_RETENTION_DAY_CAPS,
   PLAN_USAGE_LIMITS,
   USAGE_METRIC_KEYS,
+  clampRetentionDays,
   formatUsageLimit,
+  planRetentionCapDays,
   planFeatureAvailable,
   usageBarPercent,
   usageLimitForPlan,
@@ -60,4 +62,12 @@ test('plan features, seat counts and retention match the public billing catalog'
   assert.equal(PLAN_RETENTION_DAY_CAPS.professional, 90);
   assert.equal(PLAN_RETENTION_DAY_CAPS.network, 730);
   assert.equal(PLAN_ACTIVE_STANDING_INTENTS.team, 40);
+});
+
+test('enterprise retention cap handles leap-day starts and non-finite input (R3-D-17)', () => {
+  const leapDay = new Date(Date.UTC(2024, 1, 29));
+  const cap = planRetentionCapDays('enterprise', leapDay);
+  assert.ok(cap <= 3652, `leap-day 10-year cap should not add a day (got ${cap})`);
+  assert.equal(clampRetentionDays('enterprise', Number.NaN), 30);
+  assert.equal(clampRetentionDays('enterprise', Number.POSITIVE_INFINITY), 30);
 });

@@ -59,13 +59,21 @@ export function planRetentionCapDays(planKey: PlanKey | string | null | undefine
   if (plan in PLAN_RETENTION_DAY_CAPS) {
     if (plan !== 'enterprise') return PLAN_RETENTION_DAY_CAPS[plan];
     const end = new Date(from.getTime());
+    const startMonth = from.getMonth();
+    const startDay = from.getDate();
     end.setFullYear(end.getFullYear() + 10);
+    // Feb 29 + 10 non-leap years rolls to Mar 1; cap at Feb 28 instead of adding a day.
+    if (startMonth === 1 && startDay === 29 && end.getMonth() !== 1) {
+      end.setMonth(1);
+      end.setDate(28);
+    }
     return Math.max(3650, Math.round((end.getTime() - from.getTime()) / 86_400_000));
   }
   return 365;
 }
 
 export function clampRetentionDays(planKey: PlanKey | string | null | undefined, days: number, from: Date = new Date()): number {
+  if (!Number.isFinite(days)) return 30;
   const cap = planRetentionCapDays(planKey, from);
   return Math.max(30, Math.min(cap, Math.floor(days)));
 }
