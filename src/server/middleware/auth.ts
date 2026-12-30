@@ -13,7 +13,7 @@ import {
   provisionRealUserWorkspace,
 } from '../../db/seed.ts';
 import type { RoleKey } from '../../domain/policyEngine.ts';
-import { hashSecretToken } from '../../domain/securityGuards.ts';
+import { externalParticipantAllowed, hashSecretToken } from '../../domain/securityGuards.ts';
 import { shouldBootstrapPlatformAdmin } from '../services/adminBootstrap.ts';
 import { resolveActiveApiKeyOwner } from '../services/apiKeyOwner.ts';
 import { verifySessionJwt } from '../services/sessionJwt.ts';
@@ -31,6 +31,14 @@ const SANDBOX_DEMO_TENANTS: Record<string, { userId: string; uid: string; email:
   [DEMO_ORG_ID]: { userId: DEMO_USER_ID, uid: 'demo_elena_vance', email: 'elena.vance@meridian.example', displayName: 'Elena Vance' },
   [DEMO_ORG_SECONDARY_ID]: { userId: DEMO_HELIOS_USER_ID, uid: 'demo_amara_diallo', email: 'amara.diallo@helios.example', displayName: 'Dr. Amara Diallo' },
 };
+
+/** R3-F-06: guests are confined to their proposal surface and privacy rights. */
+function enforceExternalParticipantScope(req: AuthedRequest, res: Response): boolean {
+  if (req.actor?.role !== 'external_participant') return true;
+  if (externalParticipantAllowed(req.method, req.originalUrl || req.path || '')) return true;
+  res.status(403).json({ error: 'Guest access is limited to your introduction proposals and privacy settings.' });
+  return false;
+}
 
 /**
  * Demonstration-sandbox preview feature flag. The sandbox is OFF by default in
@@ -217,6 +225,7 @@ export async function requireAuth(
         isSandbox: keyRow.isDemo,
         accountStatus: 'active',
       };
+      if (!enforceExternalParticipantScope(req, res)) return;
       next();
       return;
     } catch {
@@ -264,6 +273,7 @@ export async function requireAuth(
         sandboxPersona: verified.persona,
         accountStatus: 'active',
       };
+      if (!enforceExternalParticipantScope(req, res)) return;
       next();
       return;
     } catch (err) {
@@ -351,6 +361,7 @@ export async function requireAuth(
           accountStatus: (userRow.status as AuthActor['accountStatus']) || 'active',
           sessionId: typeof sessionClaims.sid === 'string' ? sessionClaims.sid : undefined,
         };
+        if (!enforceExternalParticipantScope(req, res)) return;
         next();
         return;
       } catch (err) {

@@ -675,3 +675,33 @@ export function verifyResendWebhookRequest(
   }
   return { ok: false, reason: 'Invalid svix-signature.' };
 }
+
+const EXTERNAL_PARTICIPANT_GET = [
+  /^\/api\/v1\/me$/,
+  /^\/api\/v1\/notifications$/,
+  /^\/api\/v1\/privacy(?:\/|$)/,
+  /^\/api\/v1\/introductions$/,
+  /^\/api\/v1\/introductions\/[^/]+$/,
+];
+const EXTERNAL_PARTICIPANT_WRITE = [
+  /^\/api\/v1\/privacy(?:\/|$)/,
+  /^\/api\/v1\/introductions\/[^/]+\/(?:approve|decline|withdraw|cancel|block|fail|contact-share|messages|schedule|feedback|brief)$/,
+];
+
+/**
+ * R3-F-06: an external_participant (guest) may only read their own proposal
+ * surface and privacy data, and may only act on a proposal they participate in.
+ * Route-level participant checks still enforce ownership; this gate prevents the
+ * guest role from reaching org-wide CRM/network/export/workspace surfaces at all.
+ */
+export function externalParticipantAllowed(method: string, rawPath: string): boolean {
+  const verb = String(method || '').toUpperCase();
+  const path = String(rawPath || '').split('?')[0].replace(/\/+$/, '') || '/';
+  if (verb === 'GET' || verb === 'HEAD' || verb === 'OPTIONS') {
+    return EXTERNAL_PARTICIPANT_GET.some((pattern) => pattern.test(path));
+  }
+  if (verb === 'POST' || verb === 'PATCH' || verb === 'PUT' || verb === 'DELETE') {
+    return EXTERNAL_PARTICIPANT_WRITE.some((pattern) => pattern.test(path));
+  }
+  return false;
+}
