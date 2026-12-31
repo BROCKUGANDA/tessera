@@ -2,21 +2,30 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { recordSecurityEvent } from './audit.ts';
+import { decryptFieldV2, encryptFieldV2 } from './fieldEncryption.ts';
 
-// Webhook signing secrets are needed in plaintext to HMAC outgoing pings, but
-// they must not sit raw in the database/backups. AES-256-GCM envelope when a
-// key is configured; deployments without WEBHOOK_SECRET_ENCRYPTION_KEY keep
-// legacy raw storage (back-compat) with a startup warning.
+// Webhook signing secrets and remote-agent OAuth client secrets must be available
+// in plaintext to sign outgoing requests / exchange tokens, but they must not sit
+// raw in the database or backups. v2 envelopes use HKDF-SHA256 purpose-derived
+// keys and AAD; legacy enc:v1 envelopes remain readable and are upgraded by
+// scripts/reencrypt-secrets.ts.
 //
 // Key rotation: encryption always uses WEBHOOK_SECRET_ENCRYPTION_KEY. Decryption
 // also accepts WEBHOOK_SECRET_ENCRYPTION_KEY_PREVIOUS so a key can be rotated
 // without losing stored webhook/OAuth secrets (set the old key as *_PREVIOUS for
-// one deploy, re-encrypt rows with scripts/rotate-secret-keys.mjs, then clear
+// one deploy, re-encrypt rows with scripts/reencrypt-secrets.ts, then clear
 // *_PREVIOUS). See docs/commercial-readiness/evidence/operations/secret_rotation_runbook.md.
 
 const KEY_ENV = 'WEBHOOK_SECRET_ENCRYPTION_KEY';
 const PREVIOUS_KEY_ENV = 'WEBHOOK_SECRET_ENCRYPTION_KEY_PREVIOUS';
 const GENERATED_KEY_FILE = '.local/webhook-encryption.key';
+const LEGACY_PREFIX = 'enc:v1:';
+const V2_PREFIX = 'enc:v2:';
+
+export const WEBHOOK_SIGNING_SECRET_PURPOSE = 'webhook-signing-secret';
+export const OAUTH_CLIENT_SECRET_PURPOSE = 'a2a-oauth-client-secret';
+
+export type SecretEnvelopeState = 'raw' | 'v1' | 'v2-current' | 'v2-previous' | 'undecryptable';
 
 /**
  * Boot-time key bootstrap: when WEBHOOK_SECRET_ENCRYPTION_KEY is unset outside
@@ -45,34 +54,18 @@ export function ensureWebhookEncryptionKey(): void {
   }
 }
 
-function deriveKeyFrom(raw: string): Buffer {
+function rawKey(name: string): string {
+  return (process.env[name] || '').trim();
+}
+
+/** Legacy v1 key derivation (SHA-256 of the raw env value). Read-only compatibility. */
+function deriveLegacyKey(raw: string): Buffer {
   return crypto.createHash('sha256').update(raw).digest();
 }
 
-function deriveKey(): Buffer | null {
-  const raw = (process.env[KEY_ENV] || '').trim();
-  if (!raw) return null;
-  return deriveKeyFrom(raw);
-}
-
-function derivePreviousKey(): Buffer | null {
-  const raw = (process.env[PREVIOUS_KEY_ENV] || '').trim();
-  if (!raw) return null;
-  return deriveKeyFrom(raw);
-}
-
-export function encryptWebhookSecret(plaintext: string): string {
-  const key = deriveKey();
-  if (!key) return plaintext;
-  const iv = crypto.randomBytes(12);
-  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
-  const enc = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
-  const tag = cipher.getAuthTag();
-  const envelope = Buffer.concat([iv, tag, enc]).toString('base64');
-  return `enc:v1:${envelope}`;
-}
-
-function decryptWithKey(blob: Buffer, key: Buffer): string {
+function decryptLegacy(stored: string, key: Buffer): string {
+  const blob = Buffer.from(stored.slice(LEGACY_PREFIX.length), 'base64');
+  if (blob.length < 28) throw new Error('Webhook secret envelope truncated.');
   const iv = blob.subarray(0, 12);
   const tag = blob.subarray(12, 28);
   const enc = blob.subarray(28);
@@ -81,21 +74,35 @@ function decryptWithKey(blob: Buffer, key: Buffer): string {
   return Buffer.concat([decipher.update(enc), decipher.final()]).toString('utf8');
 }
 
-export function decryptWebhookSecret(stored: string): string | null {
-  if (!stored.startsWith('enc:v1:')) return stored; // legacy raw row
-  const key = deriveKey();
-  if (!key) {
+export function encryptWebhookSecret(plaintext: string, purpose = WEBHOOK_SIGNING_SECRET_PURPOSE): string {
+  const rootKey = rawKey(KEY_ENV);
+  if (!rootKey) return plaintext;
+  const sealed = encryptFieldV2(plaintext, { rootKey, purpose }); // v2:<payload>
+  return `${V2_PREFIX}${sealed.slice(3)}`;
+}
+
+function decryptWebhookWithRoot(stored: string, rootKey: string, purpose: string): string {
+  if (stored.startsWith(V2_PREFIX)) {
+    return decryptFieldV2(`v2:${stored.slice(V2_PREFIX.length)}`, { rootKey, purpose });
+  }
+  if (stored.startsWith(LEGACY_PREFIX)) return decryptLegacy(stored, deriveLegacyKey(rootKey));
+  throw new Error('Unsupported webhook secret envelope.');
+}
+
+export function decryptWebhookSecret(stored: string, purpose = WEBHOOK_SIGNING_SECRET_PURPOSE): string | null {
+  if (!stored.startsWith(V2_PREFIX) && !stored.startsWith(LEGACY_PREFIX)) return stored; // legacy raw row
+  const current = rawKey(KEY_ENV);
+  if (!current) {
     flagUndecryptable('WEBHOOK_SECRET_ENCRYPTION_KEY is not configured');
     return null;
   }
-  const blob = Buffer.from(stored.slice('enc:v1:'.length), 'base64');
   try {
-    return decryptWithKey(blob, key);
+    return decryptWebhookWithRoot(stored, current, purpose);
   } catch {
-    const previous = derivePreviousKey();
-    if (previous) {
+    const previous = rawKey(PREVIOUS_KEY_ENV);
+    if (previous && previous !== current) {
       try {
-        return decryptWithKey(blob, previous);
+        return decryptWebhookWithRoot(stored, previous, purpose);
       } catch {
         /* undecryptable even with the previous key */
       }
@@ -115,33 +122,41 @@ function flagUndecryptable(reason: string): void {
 }
 
 export function webhookEncryptionConfigured(): boolean {
-  return Boolean((process.env[KEY_ENV] || '').trim());
+  return Boolean(rawKey(KEY_ENV));
+}
+
+/** Classify a stored webhook/OAuth secret for rotation/audit accounting without exposing plaintext. */
+export function webhookSecretState(stored: string, purpose = WEBHOOK_SIGNING_SECRET_PURPOSE): SecretEnvelopeState {
+  if (!stored.startsWith(V2_PREFIX) && !stored.startsWith(LEGACY_PREFIX)) return 'raw';
+  const current = rawKey(KEY_ENV);
+  if (!current) return 'undecryptable';
+  try {
+    decryptWebhookWithRoot(stored, current, purpose);
+    return stored.startsWith(V2_PREFIX) ? 'v2-current' : 'v1';
+  } catch {
+    const previous = rawKey(PREVIOUS_KEY_ENV);
+    if (previous && previous !== current) {
+      try {
+        decryptWebhookWithRoot(stored, previous, purpose);
+        return stored.startsWith(V2_PREFIX) ? 'v2-previous' : 'v1';
+      } catch {
+        /* undecryptable */
+      }
+    }
+    return 'undecryptable';
+  }
 }
 
 /**
- * True when a stored webhook secret must be re-encrypted: an envelope still
- * decryptable only with the previous key, or a legacy raw row while encryption
- * is configured.
+ * True when a stored webhook/OAuth secret must be re-encrypted: a legacy v1
+ * envelope, a v2 envelope readable only with the previous key, or a legacy raw
+ * row while encryption is configured. Undecryptable rows return false here and
+ * are reported separately by webhookSecretState / the rotation script.
  */
-export function webhookSecretNeedsReencrypt(stored: string): boolean {
-  if (!stored.startsWith('enc:v1:')) {
-    // Legacy raw row: with encryption configured it must be re-encrypted into an
-    // envelope; without a key raw storage is the configured mode and nothing to do.
-    return Boolean((process.env[KEY_ENV] || '').trim());
+export function webhookSecretNeedsReencrypt(stored: string, purpose = WEBHOOK_SIGNING_SECRET_PURPOSE): boolean {
+  if (!stored.startsWith(V2_PREFIX) && !stored.startsWith(LEGACY_PREFIX)) {
+    return Boolean(rawKey(KEY_ENV));
   }
-  const key = deriveKey();
-  const previous = derivePreviousKey();
-  if (!key || !previous) return false;
-  const blob = Buffer.from(stored.slice('enc:v1:'.length), 'base64');
-  try {
-    decryptWithKey(blob, key);
-    return false;
-  } catch {
-    try {
-      decryptWithKey(blob, previous);
-      return true;
-    } catch {
-      return false;
-    }
-  }
+  const state = webhookSecretState(stored, purpose);
+  return state === 'v1' || state === 'v2-previous';
 }

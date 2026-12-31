@@ -5,7 +5,8 @@
 import crypto from 'node:crypto';
 import 'dotenv/config';
 import pg from 'pg';
-const ssl = process.env['SQL_SSL'] === 'require' ? { rejectUnauthorized: false } : process.env['SQL_SSL'] === 'verify-ca' || process.env['SQL_SSL'] === 'verify-full' ? { rejectUnauthorized: true } : false;
+import { resolvePgSsl } from '../src/db/ssl.ts';
+const ssl = resolvePgSsl();
 const client = new pg.Client({ host: process.env['SQL_HOST'], port: Number(process.env['SQL_PORT'] || process.env['PGPORT'] || 5432), user: process.env['SQL_ADMIN_USER'] || process.env['SQL_USER'], password: process.env['SQL_ADMIN_PASSWORD'] || process.env['SQL_PASSWORD'], database: process.env['SQL_DB_NAME'], ssl });
 async function main() {
   await client.connect();

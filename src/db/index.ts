@@ -2,20 +2,10 @@ import { drizzle, NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { Client as PgClient, Pool, PoolClient } from 'pg';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import * as schema from './schema.ts';
+import { resolvePgSsl } from './ssl.ts';
 
 declare global {
   var _postgresPool: Pool | undefined;
-}
-
-function resolveSslMode(raw: string | undefined): any {
-  const mode = (raw || '').trim().toLowerCase();
-  if (!mode || mode === 'false' || mode === 'prefer' || mode === 'disable') return undefined;
-  if (mode === 'require') return { rejectUnauthorized: false };
-  if (mode === 'verify-ca' || mode === 'verify-full') {
-    const ca = process.env['SQL_SSL_CA'];
-    return ca ? { rejectUnauthorized: true, ca } : { rejectUnauthorized: true };
-  }
-  return undefined;
 }
 
 export function readBoundedIntEnv(name: string, fallback: number, min: number, max: number): number {
@@ -50,7 +40,7 @@ export const createPool = (): Pool => {
       password: process.env['SQL_PASSWORD'],
       database: process.env['SQL_DB_NAME'],
       // TLS only when the host requires it (e.g. external managed Postgres).
-      ssl: resolveSslMode(process.env['SQL_SSL']),
+      ssl: resolvePgSsl(process.env['SQL_SSL']),
       max: DB_POOL_MAX,
       connectionTimeoutMillis: readBoundedIntEnv('SQL_POOL_CONNECT_TIMEOUT_MS', 15_000, 1_000, 120_000),
       idleTimeoutMillis: readBoundedIntEnv('SQL_POOL_IDLE_TIMEOUT_MS', 30_000, 1_000, 600_000),
@@ -227,7 +217,7 @@ export async function withSystemDb<T>(fn: (database: NodePgDatabase<typeof schem
   // any grant to the app login.
   const adminUser = process.env['SQL_ADMIN_USER'] || process.env['SQL_USER'];
   const adminPassword = process.env['SQL_ADMIN_PASSWORD'] || process.env['SQL_PASSWORD'];
-  const ssl = resolveSslMode(process.env['SQL_SSL']);
+  const ssl = resolvePgSsl(process.env['SQL_SSL']);
   let adminClient: PgClient | null = null;
   try {
     if (adminUser) {

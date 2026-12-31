@@ -69,7 +69,7 @@ test('oauth secret envelope roundtrips with the encryption key configured', () =
   process.env['WEBHOOK_SECRET_ENCRYPTION_KEY'] = 'unit-test-key';
   try {
     const enc = encryptOauthClientSecret('s3cret');
-    assert.ok(enc.startsWith('enc:v1:'), enc);
+    assert.ok(enc.startsWith('enc:v2:'), enc);
     assert.notEqual(enc, 's3cret');
     assert.equal(decryptOauthClientSecret(enc), 's3cret');
     // legacy raw rows pass through untouched

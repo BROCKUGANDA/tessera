@@ -1,5 +1,6 @@
 import { defineConfig } from 'drizzle-kit';
 import * as dotenv from 'dotenv';
+import { resolvePgSsl } from './ssl.ts';
 
 dotenv.config();
 
@@ -24,8 +25,8 @@ export default defineConfig({
     user,
     password,
     database: sqlDbName,
-    // Managed providers (Render, etc.) may require TLS for external access.
-    ssl: process.env['SQL_SSL'] === 'require' ? { rejectUnauthorized: false } : process.env['SQL_SSL'] === 'verify-ca' || process.env['SQL_SSL'] === 'verify-full' ? { rejectUnauthorized: true } : false,
+    // Managed providers require TLS; verified modes also honor SQL_SSL_CA.
+    ssl: resolvePgSsl(),
   },
   verbose: true,
 });

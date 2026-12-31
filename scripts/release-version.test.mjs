@@ -5,10 +5,12 @@ import {
   classifyCommit,
   decideRelease,
   highestBump,
+  isReleaseBumpSubject,
   parseVersion,
   releaseCommitMessage,
   setPackageJsonVersion,
   setPackageLockVersion,
+  versionFromTag,
 } from './lib/releaseVersion.mjs';
 
 test('conventional commit types map to semver bumps', () => {
@@ -55,6 +57,10 @@ test('tagged releases bump minor for feat and major for breaking changes', () =>
 test('release bump commit is skipped by CI and Render', () => {
   const message = releaseCommitMessage('1.5.0');
   assert.equal(message, 'chore(release): v1.5.0 [skip ci] [skip render]');
+  assert.equal(isReleaseBumpSubject(message), true);
+  assert.equal(isReleaseBumpSubject('feat(billing): patch flow'), false);
+  assert.equal(versionFromTag('v2.10.3'), '2.10.3');
+  assert.throws(() => versionFromTag('1.0.0'));
 });
 
 test('package manifests update only the version fields', () => {

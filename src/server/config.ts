@@ -1,4 +1,5 @@
 import { isIP } from 'node:net';
+import { isSecureDbSslMode } from '../db/ssl.ts';
 
 type Environment = Readonly<Record<string, string | undefined>>;
 
@@ -7,6 +8,7 @@ const REQUIRED_PRODUCTION_SETTINGS = [
   'SQL_USER',
   'SQL_PASSWORD',
   'SQL_DB_NAME',
+  'SQL_SSL',
   'SESSION_SECRET',
   'APP_URL',
   'CORS_ORIGIN',
@@ -103,6 +105,29 @@ export function validateProductionConfig(env: Environment): string[] {
     if (value && value.length < 32) {
       problems.push(`${key} must be at least 32 characters in production.`);
     }
+  }
+  const sqlSsl = (env['SQL_SSL'] || '').trim().toLowerCase();
+  if (sqlSsl && !isSecureDbSslMode(sqlSsl)) {
+    problems.push('SQL_SSL must be require, verify-ca or verify-full in production so database traffic is encrypted in transit.');
+  }
+  for (const key of ['MFA_SECRET_ENCRYPTION_KEY_PREVIOUS', 'WEBHOOK_SECRET_ENCRYPTION_KEY_PREVIOUS']) {
+    const value = (env[key] || '').trim();
+    if (value && value.length < 32) {
+      problems.push(`${key} must be at least 32 characters when set in production.`);
+    }
+  }
+  const dataKey = (env['DATA_ENCRYPTION_KEY'] || '').trim();
+  if (dataKey && dataKey.length < 32) {
+    problems.push('DATA_ENCRYPTION_KEY must be at least 32 characters when set in production.');
+  }
+  const dataKeyPrevious = (env['DATA_ENCRYPTION_KEY_PREVIOUS'] || '').trim();
+  if (dataKeyPrevious && dataKeyPrevious.length < 32) {
+    problems.push('DATA_ENCRYPTION_KEY_PREVIOUS must be at least 32 characters when set in production.');
+  }
+  const mfaKey = (env['MFA_SECRET_ENCRYPTION_KEY'] || '').trim();
+  const webhookKey = (env['WEBHOOK_SECRET_ENCRYPTION_KEY'] || '').trim();
+  if (mfaKey && webhookKey && mfaKey === webhookKey) {
+    problems.push('MFA_SECRET_ENCRYPTION_KEY and WEBHOOK_SECRET_ENCRYPTION_KEY must be different values.');
   }
 
   const appUrl = (env['APP_URL'] || '').trim();

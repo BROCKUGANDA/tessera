@@ -41,9 +41,53 @@ jobs:
       - run: npm audit --audit-level=high
       - run: mkdir -p docs/commercial-readiness/evidence/engineering && npm run sbom
 
+  # Full DB-gated commercial suite against a throwaway PostgreSQL cluster
+  # created inside RUNNER_TEMP (never the host's application databases).
+  # The fast lint-and-test job above skips DB-gated tests; this job is the
+  # real commercial gate. Env block proven by a clean-environment local
+  # simulation (fresh DB, no .env): 290/290, 2026-12-31.
+  commercial-db:
+    runs-on: [self-hosted, linux, upcloud, tessera]
+    timeout-minutes: 60
+    env:
+      SQL_HOST: 127.0.0.1
+      SQL_PORT: '55433'
+      SQL_USER: tessera_ci
+      SQL_PASSWORD: ci-only-not-a-secret
+      SQL_ADMIN_USER: tessera_ci
+      SQL_ADMIN_PASSWORD: ci-only-not-a-secret
+      SQL_DB_NAME: tessera_ci_test
+      TESSERA_DB_TESTS: '1'
+      MFA_SECRET_ENCRYPTION_KEY: ci-only-mfa-key-please-change-123456
+      SESSION_SECRET: ci-only-session-secret-please-change-123456789
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --legacy-peer-deps
+      - name: Start throwaway PostgreSQL cluster
+        run: |
+          PG_BIN=$(dirname "$(ls /usr/lib/postgresql/*/bin/initdb | sort | tail -1)")
+          echo "PG_BIN=$PG_BIN" >> "$GITHUB_ENV"
+          "$PG_BIN/initdb" -D "$RUNNER_TEMP/pgdata" -U ciadmin --auth=trust >/dev/null
+          "$PG_BIN/pg_ctl" -D "$RUNNER_TEMP/pgdata" -o "-p 55433 -k $RUNNER_TEMP -c listen_addresses=127.0.0.1" -l "$RUNNER_TEMP/pg.log" start
+          "$PG_BIN/psql" -h 127.0.0.1 -p 55433 -U ciadmin -d postgres -c "CREATE ROLE tessera_ci LOGIN SUPERUSER PASSWORD 'ci-only-not-a-secret';" -c "CREATE DATABASE tessera_ci_test OWNER tessera_ci;"
+      - run: npm run db:migrate
+      - run: npm run db:apply-rls
+      - run: npx --yes tsx scripts/ensure-roles.ts
+      - run: npm test
+      - if: always()
+        continue-on-error: true
+        run: |
+          "$PG_BIN/pg_ctl" -D "$RUNNER_TEMP/pgdata" stop -m fast || true
+
+  # Release on green main: auto-version from conventional commits, tag,
+  # GitHub Release, and GHCR container image. Runs only for pushes to main.
+  # A re-run resumes publication for a tag that already exists for this commit.
   release:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [lint-and-test, security-scan]
+    needs: [lint-and-test, security-scan, commercial-db]
     runs-on: [self-hosted, linux, upcloud, tessera]
     timeout-minutes: 45
     permissions:
@@ -58,19 +102,31 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Compute next version
+      - name: Compute next version or resume an already-tagged release
         id: version
         run: node scripts/release-version.mjs --apply --github-output "$GITHUB_OUTPUT"
-      - name: Confirm release is excluded from ci and render
-        if: steps.version.outputs.released == 'true' && steps.version.outputs.baseline != 'true'
-        run: echo "Release commit will carry [skip ci] [skip render]"
+      - name: Nothing to release
+        if: steps.version.outputs.released != 'true'
+        run: echo "No breaking/feat/fix/perf commits since the last tag; no release published."
+      - name: Ensure main still points at the verified commit
+        id: maincheck
+        if: steps.version.outputs.released == 'true' && steps.version.outputs.alreadyTagged != 'true'
+        run: |
+          set -euo pipefail
+          git fetch origin main
+          if [ "$(git rev-parse origin/main)" != "$GITHUB_SHA" ]; then
+            echo "::warning::main advanced past $GITHUB_SHA; skipping publication so the next green main run releases it."
+            echo "moved=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "moved=false" >> "$GITHUB_OUTPUT"
+          fi
       - name: Log in to GitHub Container Registry
-        if: steps.version.outputs.released == 'true'
+        if: steps.version.outputs.released == 'true' && steps.maincheck.outputs.moved != 'true'
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
       - name: Build and push container image
-        if: steps.version.outputs.released == 'true'
+        if: steps.version.outputs.released == 'true' && steps.maincheck.outputs.moved != 'true'
         env:
           TAG: ${{ steps.version.outputs.tag }}
         run: |
@@ -87,15 +143,16 @@ jobs:
             --sbom=true \
             .
       - name: Generate release SBOM and checksums
-        if: steps.version.outputs.released == 'true'
+        if: steps.version.outputs.released == 'true' && steps.maincheck.outputs.moved != 'true'
         run: |
           set -euo pipefail
           npm ci --legacy-peer-deps
           npm run sbom
           cp docs/commercial-readiness/evidence/engineering/sbom.cdx.json release-sbom.cdx.json
+          git restore -- docs/commercial-readiness/evidence/engineering/sbom.cdx.json
           sha256sum Dockerfile release-sbom.cdx.json > release-checksums.sha256
       - name: Commit version bump and push tag
-        if: steps.version.outputs.released == 'true'
+        if: steps.version.outputs.released == 'true' && steps.maincheck.outputs.moved != 'true' && steps.version.outputs.alreadyTagged != 'true'
         env:
           BASELINE: ${{ steps.version.outputs.baseline }}
           VERSION: ${{ steps.version.outputs.version }}
@@ -110,17 +167,12 @@ jobs:
           else
             git add package.json package-lock.json
             git commit -m "chore(release): v${VERSION} [skip ci] [skip render]"
-            git fetch origin main
-            git rebase origin/main
             git tag -a "$TAG" -m "Release $TAG"
             git push --atomic origin "HEAD:main" "refs/tags/$TAG"
           fi
       - name: Publish GitHub Release
-        if: steps.version.outputs.released == 'true'
+        if: steps.version.outputs.released == 'true' && steps.maincheck.outputs.moved != 'true'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.version.outputs.tag }}
         run: node scripts/release-publish.mjs
-      - name: Nothing to release
-        if: steps.version.outputs.released != 'true'
-        run: echo "No breaking/feat/fix/perf commits since the last tag; no release published."

@@ -25,6 +25,7 @@ These reports were consolidated from the repository root to keep the top level n
 | [Marketplace connector adapters (2026-12-31)](./MARKETPLACE_CONNECTOR_ADAPTERS_2026-12-31.md) | Connector fulfilment mode, adapter registry, claim-then-deliver worker with stable idempotency keys, attempt/error tracking |
 | [Lifecycle dunning E2E (2026-12-31)](./LIFECYCLE_DUNNING_2026-12-31.md) | Period-end past_due scheduling, recovery resolution of pending attempts, worker guard against stale reminders, scripted lifecycle E2E |
 | [WP2 Paystack preflight (2026-12-31)](./WP2_PAYSTACK_PREFLIGHT_2026-12-31.md) | Read-only live-key probe evidence (21 abandoned / 0 settled / 0 transfers), exact test-mode vs live unblock steps for provider certification |
+| [RLS re-proof on a fresh database (2026-12-31)](./RLS_REPROOF_LOCAL_2026-12-31.md) | From-scratch migrations + HEAD apply-rls/verify-rls as a least-privilege role: 142 tables, 123 RLS-enabled, 124 policies, 87 tenant + 20 child tables checked, zero failures |
 | [Business modules audit](./BUSINESS_MODULES_AUDIT.md) | Original commercial module gap plan (superseded by the hardening audit) |
 | [Security review (2026-12-31)](./SECURITY_REVIEW_2026-12-31.md) | Independent adversarial commercial-launch review (snapshot + final addendum) |
 | [Commercial readiness](./AUDIT_COMMERCIAL_READINESS.md) | Broad application hardening and residual prerequisites |

@@ -67,7 +67,7 @@ The platform intentionally separates **verified runtime controls** from **extern
 
 ### 3.3 MFA and passkeys
 
-- **TOTP MFA** is available for accounts. TOTP seeds are encrypted at rest with an application **AES-256-GCM** envelope when configured; keys are supplied through environment secret management.
+- **TOTP MFA** is available for accounts. TOTP seeds are encrypted at rest with an application **AES-256-GCM** envelope (v2: HKDF-SHA256 purpose-derived key + authenticated purpose AAD); keys are supplied through environment secret management and support previous-key rotation.
 - Accepted TOTP steps are recorded in a PostgreSQL watermark table so a code cannot be replayed across instances or logins.
 - **WebAuthn passkeys** are supported for registration and sign-in. Adding a passkey is treated as an account-security change: MFA accounts must present a valid TOTP step-up; password-only accounts must re-enter the current password. A stolen session token alone is insufficient.
 - Sensitive MCP actions that require a human operator are verified server-side with a password/TOTP step-up, not merely asserted by a client header.
@@ -114,10 +114,10 @@ Authorization is enforced in three layers:
 
 ### 4.3 Encryption and secret handling
 
-- **In transit:** HTTPS/TLS at the public edge and encrypted database connections in production.
-- **At rest:** provider-managed PostgreSQL storage encryption; application-level AES-256-GCM envelopes for configured secrets such as TOTP seeds and webhook signing secrets.
-- **Secrets:** provider secrets are injected through environment variables, not committed to source. Secret scanning runs as a CI/local gate.
-- **Payment data:** Tessera stores provider references and billing metadata; raw card data is not stored. Payment confirmation is verified server-side.
+- **In transit:** Public traffic is HTTPS-only (Cloudflare HTTP→HTTPS 301 and HSTS `max-age=31536000; includeSubDomains`; CSP includes `upgrade-insecure-requests`). Production configuration requires an encrypted PostgreSQL connection (`SQL_SSL` must be `require`, `verify-ca` or `verify-full`; the app refuses to boot with `false`/missing). Render's internal Postgres endpoint uses TLS 1.3 with a self-signed certificate, so production runs `require` (encrypted on the private network, no CA chain verification); environments with a verifiable CA/hostname should use `verify-full` with `SQL_SSL_CA`. Node TLS clients are pinned to TLS 1.2 minimum. Outbound webhooks, A2A requests and OAuth traffic are HTTPS-only with certificate verification, DNS-pinned SSRF guards and timeouts; OAuth callbacks refuse redirects.
+- **At rest:** Render-managed PostgreSQL storage encryption (provider contract/retention to be evidenced separately). Application-level **AES-256-GCM** (v2 envelopes use HKDF-SHA256 per-purpose keys and AAD binding) protects: TOTP seeds (`users.mfa_secret`, `mfa_pending_secret`); outbound webhook signing secrets (`webhook_endpoints.signing_secret`, `previous_signing_secret`); remote-agent OAuth client secrets (`remote_agents.oauth_client_secret`); email-outbox bodies (`email_outbox.html_body`/`text_body`, with row+part AAD and bodies cleared on send/dead-letter); and saved Paystack credentials (`payment_methods.provider_method_ref_enc`, `subscriptions.paystack_email_token_enc`, with non-reversible SHA-256 lookup hashes so equality lookups keep working). Password and high-entropy bearer tokens (API keys, SCIM tokens, invitations) are hashed, not encrypted. Legacy v1/raw envelopes are dual-read during upgrade and migrated by rotation/backfill scripts.
+- **Secrets:** provider secrets are injected through environment variables, not committed to source. Production requires distinct MFA/webhook encryption keys at boot; optional `DATA_ENCRYPTION_KEY` separates general data-at-rest keys from webhook keys, falling back to the webhook key when unset. Secret scanning runs as a CI/local gate.
+- **Payment data:** Tessera stores provider references and billing metadata; raw card data is not stored. Reusable card authorization references are encrypted at rest, and payment confirmation is verified server-side. No PAN or CVV is stored.
 
 ### 4.4 Data minimization and privacy
 
@@ -283,9 +283,9 @@ Current audit evidence is stored in:
 | Session management | HS256 session JWT bound to a server-side session row; server-side revocation; logout and password reset revoke sessions. |
 | Authorization model | Role-based access control with organization/platform route middleware, resource-level checks, and database RLS. |
 | Tenant isolation | Server-resolved organization scope, explicit tenant predicates, RLS on production runtime role, negative cross-tenant tests. |
-| Encryption in transit | HTTPS/TLS at the edge and encrypted production database connections. |
-| Encryption at rest | Provider-managed PostgreSQL encryption plus application AES-256-GCM for configured TOTP and webhook secrets. |
-| Payment data | Paystack provider references only; no raw card data stored; signed webhooks and server-side verification. |
+| Encryption in transit | HTTPS-only edge (301 + HSTS + CSP), TLS 1.2+ clients, production Postgres TLS required by config (`require` for Render's self-signed internal endpoint; `verify-full`+CA where verifiable), HTTPS-only guarded outbound calls. |
+| Encryption at rest | Provider-managed PostgreSQL storage encryption plus AES-256-GCM v2 (HKDF purpose keys + AAD) for TOTP seeds, webhook/OAuth secrets, email-outbox token bodies, and saved Paystack authorization/email tokens (lookup hashes retained). |
+| Payment data | No raw card data/PAN/CVV stored; reusable Paystack card authorization refs and subscription email tokens encrypted at rest; signed webhooks and server-side verification. |
 | Audit logging | SHA-256 hash-chained organization audit events with on-demand verification; security events for sensitive actions. |
 | AI safety | Server-side model calls, schema-validated advisory output, sanitized untrusted text, human approval for introductions. |
 | Vulnerability management | Dependency/secret scanning, automated tests, production smoke/SSR/RLS gates; independent penetration test remains open. |

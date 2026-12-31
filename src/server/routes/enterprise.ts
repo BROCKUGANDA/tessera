@@ -2404,13 +2404,47 @@ export function createEnterpriseRouter(): Router {
           : parseCsvContacts(parsed.data.content);
 
       const existingPeople = await db
-        .select({ email: s.people.email, fullName: s.people.fullName })
+        .select({ id: s.people.id, email: s.people.email, fullName: s.people.fullName })
         .from(s.people)
         .where(eq(s.people.organizationId, actor.organizationId));
       const existingEmails = new Set(existingPeople.map((p) => (p.email || '').toLowerCase()).filter(Boolean));
 
-      const toImport = rows.filter((r) => !r.email || !existingEmails.has(r.email.toLowerCase()));
-      const duplicates = rows.length - toImport.length;
+      // Suppression (CR-010 remainder): honoured blocks and suppression rules
+      // are filtered out before dedupe/persist, in dry-run too, so a blocked
+      // contact can never re-enter the workspace through bulk import.
+      const suppressedEmails = new Set<string>();
+      const suppressedCompanies = new Set<string>();
+      const [blockRows, ruleRows] = await Promise.all([
+        db.select({ targetType: s.blocks.targetType, targetValue: s.blocks.targetValue })
+          .from(s.blocks)
+          .where(eq(s.blocks.organizationId, actor.organizationId)),
+        db.select({ subjectKey: s.suppressionRules.subjectKey, counterpartyKey: s.suppressionRules.counterpartyKey, ruleReason: s.suppressionRules.ruleReason, expiresAt: s.suppressionRules.expiresAt })
+          .from(s.suppressionRules)
+          .where(and(eq(s.suppressionRules.organizationId, actor.organizationId), eq(s.suppressionRules.active, true))),
+      ]);
+      for (const block of blockRows) {
+        const value = (block.targetValue || '').trim().toLowerCase();
+        if (!value) continue;
+        if (block.targetType === 'email') suppressedEmails.add(value);
+        if (block.targetType === 'company') suppressedCompanies.add(value);
+      }
+      const suppressionNow = new Date();
+      const suppressedPersonIds = new Set(
+        ruleRows
+          .filter((rule) => (rule.subjectKey === actor.userId || rule.ruleReason === 'org_policy'))
+          .filter((rule) => !rule.expiresAt || rule.expiresAt > suppressionNow)
+          .map((rule) => rule.counterpartyKey),
+      );
+      for (const person of existingPeople) {
+        if (person.email && suppressedPersonIds.has(person.id)) suppressedEmails.add(person.email.toLowerCase());
+      }
+      const isSuppressed = (r: (typeof rows)[number]) =>
+        (r.email ? suppressedEmails.has(r.email.toLowerCase()) : false)
+        || (r.company ? suppressedCompanies.has(r.company.trim().toLowerCase()) : false);
+      const suppressed = rows.filter(isSuppressed).length;
+
+      const toImport = rows.filter((r) => !isSuppressed(r) && (!r.email || !existingEmails.has(r.email.toLowerCase())));
+      const duplicates = rows.length - toImport.length - suppressed;
 
       if (parsed.data.dryRun) {
         res.json({
@@ -2418,6 +2452,7 @@ export function createEnterpriseRouter(): Router {
           totalParsed: rows.length,
           readyToImport: toImport.length,
           duplicates,
+          suppressed,
           skipped,
           preview: toImport.slice(0, 15),
         });
@@ -2454,12 +2489,12 @@ export function createEnterpriseRouter(): Router {
         action: 'contacts.imported',
         resourceType: 'people',
         resourceId: actor.organizationId,
-        summary: `Imported ${imported} contact(s) via ${parsed.data.format.toUpperCase()} (skipped ${duplicates} duplicate(s), scope=${parsed.data.visibilityScope}, authority_attestation=${parsed.data.authorityAttestation.version}).`,
+        summary: `Imported ${imported} contact(s) via ${parsed.data.format.toUpperCase()} (skipped ${duplicates} duplicate(s), suppressed ${suppressed}, scope=${parsed.data.visibilityScope}, authority_attestation=${parsed.data.authorityAttestation.version}).`,
         correlationId: req.correlationId,
         isDemo: actor.isSandbox,
       });
 
-      res.status(201).json({ dryRun: false, imported, duplicates, skipped });
+      res.status(201).json({ dryRun: false, imported, duplicates, suppressed, skipped });
     } catch (err) {
       const failActor = (req as AuthedRequest).actor;
       await appendAuditEvent({

@@ -485,7 +485,7 @@ export function createAdminRouter(): Router {
           trialStartAt: null,
           trialEndsAt: null,
           ...(parsed.data.planKey === 'free'
-            ? { renewsAt: null, cancelAtPeriodEnd: false, cancelledReason: null, paystackSubscriptionCode: null, paystackCustomerCode: null, providerSubscriptionId: null, providerCustomerId: null }
+            ? { renewsAt: null, cancelAtPeriodEnd: false, cancelledReason: null, paystackSubscriptionCode: null, paystackEmailTokenEnc: null, paystackEmailTokenHash: null, paystackCustomerCode: null, providerSubscriptionId: null, providerCustomerId: null }
             : {}),
           updatedAt: new Date(),
         })

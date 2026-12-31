@@ -168,6 +168,24 @@ async function subscriptionState(customerCode) {
   return rows && rows.length ? rows[0] : null;
 }
 
+function subscriptionCodeFrom(raw) {
+  const value = String(raw ?? '').trim();
+  if (!value) return '';
+  return value.split('|')[0].trim();
+}
+
+async function fetchProviderSubscription(code) {
+  const result = await paystack('GET', `/subscription/${encodeURIComponent(code)}`);
+  const data = result.body?.data || null;
+  const providerStatus = typeof data?.status === 'string' ? data.status.toLowerCase() : null;
+  return {
+    ok: result.status === 200 && result.body?.status === true && Boolean(data),
+    httpStatus: result.status,
+    providerStatus,
+    message: result.body?.message || null,
+  };
+}
+
 async function replayChargeSuccess(providerTransaction) {
   const payload = JSON.stringify({ event: 'charge.success', data: providerTransaction });
   const headers = signPaystackWebhookReplay(payload, { webhookSigningSecret, secretKey: secret });
@@ -273,12 +291,13 @@ async function runReferenceCells(reference, { providerTx, verifyTx }) {
   try {
     const first = await replayChargeSuccess(providerTx);
     const second = await replayChargeSuccess(providerTx);
-    const received = first.status === 200 && first.body?.received === true && second.status === 200 && second.body?.received === true;
+    const accepted = (result) => result.status === 200 && result.body?.received === true && result.body?.rejected !== true && !result.body?.error;
     const deduped = first.body?.duplicate === true || second.body?.duplicate === true;
-    if (received) {
-      recordCell(cells, 'S5-04', 'passed', `Two re-signed replays of the provider charge.success were acknowledged (HTTP 200, duplicate flag observed: ${deduped}).`);
+    const detail = `first HTTP ${first.status} (duplicate=${first.body?.duplicate === true}); second HTTP ${second.status} (duplicate=${second.body?.duplicate === true}).`;
+    if (accepted(first) && accepted(second) && deduped) {
+      recordCell(cells, 'S5-04', 'passed', `Re-signed replays of the provider charge.success were acknowledged and deduplicated (${detail})`);
     } else {
-      recordCell(cells, 'S5-04', 'failed', `Replay delivery was not acknowledged: first HTTP ${first.status}, second HTTP ${second.status}.`);
+      recordCell(cells, 'S5-04', 'failed', `Replay deduplication was not established: ${detail}`);
     }
   } catch (error) {
     recordCell(cells, 'S5-04', 'failed', `Replay signing/delivery failed: ${error instanceof Error ? error.message : String(error)}`);
@@ -321,17 +340,25 @@ async function runReferenceCells(reference, { providerTx, verifyTx }) {
     reason: 'WP2 test-mode certification',
   });
   const cancelledSub = cancel.body?.subscription || null;
-  let cancelPassed = cancel.status === 200 && cancelledSub?.cancelAtPeriodEnd === true;
-  let cancelDetail = `cancelAtPeriodEnd=${cancelledSub?.cancelAtPeriodEnd === true}; provider subscription code stored: ${Boolean(cancelledSub?.paystackSubscriptionCode)}.`;
+  let cancelLocalOk = cancel.status === 200 && cancelledSub?.cancelAtPeriodEnd === true;
+  let cancelDbState = null;
   if (dbUrl && customerCode) {
-    const state = await subscriptionState(customerCode);
-    if (state) {
-      cancelPassed = cancelPassed && state.cancel_at_period_end === true;
-      cancelDetail += ` DB cancel_at_period_end=${state.cancel_at_period_end === true}.`;
+    cancelDbState = await subscriptionState(customerCode);
+    if (cancelDbState) cancelLocalOk = cancelLocalOk && cancelDbState.cancel_at_period_end === true;
+  }
+  let providerSubCode = subscriptionCodeFrom(cancelDbState?.paystack_subscription_code) || subscriptionCodeFrom(cancelledSub?.paystackSubscriptionCode);
+  if (!cancelLocalOk) {
+    recordCell(cells, 'S5-08', 'failed', `Cancel returned HTTP ${cancel.status} (${cancel.body?.error || `cancelAtPeriodEnd=${cancelledSub?.cancelAtPeriodEnd === true}`}).`);
+  } else if (!providerSubCode) {
+    recordCell(cells, 'S5-08', 'manual-required', 'cancelAtPeriodEnd=true locally, but no Paystack subscription code was observed (subscription.create webhook pending); provider disable could not be asserted.');
+  } else {
+    const providerSub = await fetchProviderSubscription(providerSubCode);
+    if (providerSub.ok && providerSub.providerStatus && providerSub.providerStatus !== 'active') {
+      recordCell(cells, 'S5-08', 'passed', `cancelAtPeriodEnd=true locally; Paystack subscription status=${providerSub.providerStatus} after disable.`);
+    } else {
+      recordCell(cells, 'S5-08', 'failed', `cancelAtPeriodEnd=true locally, but provider subscription state is ${providerSub.ok ? providerSub.providerStatus : `unreadable (HTTP ${providerSub.httpStatus}: ${providerSub.message || 'error'})`}.`);
     }
   }
-  if (cancelPassed) recordCell(cells, 'S5-08', 'passed', cancelDetail);
-  else recordCell(cells, 'S5-08', 'failed', `Cancel returned HTTP ${cancel.status} (${cancel.body?.error || cancelDetail}).`);
 
   // S5-05: stale renewal charge arriving after cancel-at-period-end must not reactivate.
   if (!canChargeSavedCard) {
@@ -367,10 +394,19 @@ async function runReferenceCells(reference, { providerTx, verifyTx }) {
   // S5-09: resume re-enables the subscription at Paystack.
   const resume = await staging('POST', '/api/v1/billing/subscription/resume', {});
   const resumedSub = resume.body?.subscription || null;
-  if (resume.status === 200 && resumedSub?.cancelAtPeriodEnd === false && (resumedSub?.status === 'active' || resumedSub?.status === 'trialing')) {
-    recordCell(cells, 'S5-09', 'passed', `Resume cleared cancelAtPeriodEnd and restored status=${resumedSub.status}.`);
-  } else {
+  const resumeLocalOk = resume.status === 200 && resumedSub?.cancelAtPeriodEnd === false && (resumedSub?.status === 'active' || resumedSub?.status === 'trialing');
+  if (!providerSubCode) providerSubCode = subscriptionCodeFrom(resumedSub?.paystackSubscriptionCode);
+  if (!resumeLocalOk) {
     recordCell(cells, 'S5-09', 'failed', `Resume returned HTTP ${resume.status}: ${resume.body?.error || `code=${resume.body?.code || 'none'} cancelAtPeriodEnd=${resumedSub?.cancelAtPeriodEnd}`}.`);
+  } else if (!providerSubCode) {
+    recordCell(cells, 'S5-09', 'manual-required', 'Resume restored the local active state, but no Paystack subscription code was observed; provider enable could not be asserted.');
+  } else {
+    const providerSub = await fetchProviderSubscription(providerSubCode);
+    if (providerSub.ok && providerSub.providerStatus === 'active') {
+      recordCell(cells, 'S5-09', 'passed', `Resume restored the local active state and Paystack subscription status=active.`);
+    } else {
+      recordCell(cells, 'S5-09', 'failed', `Resume returned local active state, but provider subscription status is ${providerSub.ok ? providerSub.providerStatus : `unreadable (HTTP ${providerSub.httpStatus}: ${providerSub.message || 'error'})`}.`);
+    }
   }
 
   // S5-10: provider-originated partial refund (self-serve refunds are disabled by policy).
@@ -413,38 +449,45 @@ async function runReferenceCells(reference, { providerTx, verifyTx }) {
 }
 
 try {
-  // S5-01: checkout initialize through staging with the test-mode key.
-  const idempotencyKey = `cert-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
-  const init = await staging('POST', '/api/v1/billing/checkout/initialize', {
-    planKey,
-    billingCycle,
-    currency: 'USD',
-    extraSeats: 0,
-    addonKeys: [],
-    channel: 'card',
-    legalName: 'Tessera WP2 Test Certification',
-    idempotencyKey,
-  });
-  const initReference = typeof init.body?.reference === 'string' ? init.body.reference : '';
-  const authorizationUrl = typeof init.body?.authorizationUrl === 'string' ? init.body.authorizationUrl : '';
-  if (init.status === 201 && initReference && authorizationUrl) {
-    recordCell(cells, 'S5-01', 'passed', `Test-mode checkout initialized (${redactReference(initReference)}); hosted authorization URL returned.`);
-    console.log(`Test-mode checkout initialized (${redactReference(initReference)}).`);
-    console.log(`Paystack test-mode authorization URL (complete with a Paystack test card, then rerun with --reference): ${authorizationUrl}`);
-  } else {
-    recordCell(cells, 'S5-01', 'failed', `Checkout initialize returned HTTP ${init.status}: ${init.body?.error || 'missing reference or authorization URL'}.`);
-  }
-
   const reference = referenceArg || null;
   if (!reference) {
+    // S5-01: checkout initialize through staging with the test-mode key.
+    const idempotencyKey = `cert-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
+    const init = await staging('POST', '/api/v1/billing/checkout/initialize', {
+      planKey,
+      billingCycle,
+      currency: 'USD',
+      extraSeats: 0,
+      addonKeys: [],
+      channel: 'card',
+      legalName: 'Tessera WP2 Test Certification',
+      idempotencyKey,
+    });
+    const initReference = typeof init.body?.reference === 'string' ? init.body.reference : '';
+    const authorizationUrl = typeof init.body?.authorizationUrl === 'string' ? init.body.authorizationUrl : '';
+    if (init.status === 201 && initReference && authorizationUrl) {
+      recordCell(cells, 'S5-01', 'passed', `Test-mode checkout initialized (${redactReference(initReference)}); hosted authorization URL returned.`);
+      console.log(`Test-mode checkout initialized (${redactReference(initReference)}).`);
+      console.log(`Paystack test-mode authorization URL (complete with a Paystack test card, then rerun with --reference): ${authorizationUrl}`);
+    } else {
+      recordCell(cells, 'S5-01', 'failed', `Checkout initialize returned HTTP ${init.status}: ${init.body?.error || 'missing reference or authorization URL'}.`);
+    }
     markCells(
       CERTIFY_CELLS.map((cell) => cell.id).filter((id) => id !== 'S5-01'),
       'manual-required',
       'Complete the printed Paystack test-mode checkout URL with a test card, then rerun with --reference <reference>.',
     );
   } else {
+    // Continuation mode: the active test subscription can reject a second
+    // checkout with HTTP 409, so initialize is not re-run; the staged verify
+    // below proves the supplied reference belongs to an initialized transaction.
     const verified = await verifyAndSettle(reference);
-    if (verified) await runReferenceCells(reference, verified);
+    if (verified) {
+      recordCell(cells, 'S5-01', 'passed', `Supplied test reference resolved to a staged transaction (${redactReference(reference)}); checkout initialize ran in the prior phase.`);
+      await runReferenceCells(reference, verified);
+    } else {
+      recordCell(cells, 'S5-01', 'not-run', 'Continuation mode with --reference did not resolve to a settled staged transaction; initialize was not re-run.');
+    }
   }
   finish();
 } catch (error) {

@@ -78,6 +78,16 @@ export function releaseCommitMessage(version) {
   return `chore(release): v${version} [skip ci] [skip render]`;
 }
 
+export function versionFromTag(tag) {
+  const match = /^v(\d+\.\d+\.\d+)$/.exec(String(tag ?? '').trim());
+  if (!match) throw new Error(`Invalid release tag: ${tag}`);
+  return match[1];
+}
+
+export function isReleaseBumpSubject(subject) {
+  return /^chore\(release\): v\d+\.\d+\.\d+(\s|$)/.test(String(subject ?? '').trim());
+}
+
 export function setPackageJsonVersion(content, version) {
   const data = JSON.parse(content);
   data.version = version;

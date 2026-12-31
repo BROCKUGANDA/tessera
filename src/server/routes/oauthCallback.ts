@@ -39,13 +39,23 @@ export function createOAuthCallbackRouter(): Router {
       const origin = (process.env['APP_URL'] || '').trim().replace(/\/$/, '') || `${req.protocol}://${req.get('host')}`;
       const redirectUri = `${origin}/api/v1/integrations/${providerKey}/callback`;
       const body = new URLSearchParams({ grant_type: 'authorization_code', code, redirect_uri: redirectUri, client_id: clientId, client_secret: clientSecret });
-      const tokenRes = await fetch(def.tokenUrl, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body });
+      const tokenRes = await fetch(def.tokenUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body,
+        redirect: 'error',
+        signal: AbortSignal.timeout(10_000),
+      });
       const tokenJson: any = await tokenRes.json().catch(() => ({}));
       const accessToken = tokenJson?.access_token;
       if (!accessToken) { res.status(502).send('Token exchange failed.'); return; }
       let account = '';
       try {
-        const uiRes = await fetch(def.userInfoUrl, { headers: { Authorization: `Bearer ${accessToken}` } });
+        const uiRes = await fetch(def.userInfoUrl, {
+          headers: { Authorization: `Bearer ${accessToken}` },
+          redirect: 'error',
+          signal: AbortSignal.timeout(10_000),
+        });
         const ui: any = await uiRes.json().catch(() => ({}));
         account = String(ui?.email ?? ui?.mail ?? ui?.name ?? ui?.user ?? '');
       } catch { account = ''; }

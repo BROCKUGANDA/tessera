@@ -1231,6 +1231,8 @@ export const subscriptions = pgTable('subscriptions', {
   cancelAtPeriodEnd: boolean('cancel_at_period_end').notNull().default(false),
   cancelledReason: text('cancelled_reason'),
   paystackSubscriptionCode: text('paystack_subscription_code'),
+  paystackEmailTokenEnc: text('paystack_email_token_enc'), // AES-256-GCM envelope of the Paystack email token
+  paystackEmailTokenHash: text('paystack_email_token_hash'), // stable SHA-256 lookup hash; never the token
   paystackCustomerCode: text('paystack_customer_code'),
   planVersionId: text('plan_version_id').references(() => planVersions.id, { onDelete: 'set null' }),
   provider: text('provider').notNull().default('paystack'),
@@ -2203,6 +2205,7 @@ export const paymentMethods = pgTable(
     organizationId: text('organization_id').notNull().references(() => organizations.id, { onDelete: 'cascade' }),
     provider: text('provider').notNull().default('paystack'),
     providerMethodRef: text('provider_method_ref').notNull().unique(),
+    providerMethodRefEnc: text('provider_method_ref_enc'), // AES-256-GCM envelope of the reusable card authorization
     brand: text('brand').notNull().default(''),
     last4: text('last4').notNull().default(''),
     expMonth: integer('exp_month'),

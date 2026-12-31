@@ -2,6 +2,7 @@ import './src/server/loadEnv.ts';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import tls from 'node:tls';
 import { pathToFileURL } from 'node:url';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { toNodeHandler } from 'better-auth/node';
@@ -60,6 +61,9 @@ import { getAddonCatalog, listCurrencyRates, listPublicPlans } from './src/serve
 import type { RoleKey } from './src/domain/policyEngine.ts';
 
 const PORT = Number(process.env['PORT'] || 3000);
+// Defense in depth for every Node TLS client/connection created by this process
+// (native fetch, pg TLS, https requests). Node 20+ already defaults to TLS 1.2+.
+tls.DEFAULT_MIN_VERSION = 'TLSv1.2';
 
 // requireAuth + per-request tenant GUC: after auth resolves the actor, re-apply the
 // actor's organization as app.tenant_id (platform_admin actors get the explicit
@@ -513,7 +517,7 @@ async function start() {
           .update(s.referralLinks)
           .set({ clicks: sql`${s.referralLinks.clicks} + 1` })
           .where(eq(s.referralLinks.id, row.id));
-        res.setHeader('Set-Cookie', `${cookieName}=1; Path=/; Max-Age=86400; SameSite=Lax`);
+    res.setHeader('Set-Cookie', `${cookieName}=1; Path=/; Max-Age=86400; SameSite=Lax${process.env['NODE_ENV'] === 'production' ? '; Secure' : ''}`);
       }
       res.json({ valid: true, code: row.code, label: row.label });
     } catch {

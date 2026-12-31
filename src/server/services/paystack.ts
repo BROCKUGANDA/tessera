@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { and, asc, desc, eq, inArray, isNotNull, ne, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNotNull, ne, or, sql } from 'drizzle-orm';
 import { db } from '../../db/index.ts';
 import * as s from '../../db/schema.ts';
 import { BILLING_ADDONS, BILLING_PLANS, CURRENCIES, calculateBillingQuote, type CurrencyCode, type PlanKey } from '../../domain/billingAndTools.ts';
@@ -15,6 +15,7 @@ import { recordSubscriptionMovement } from './commercial/subscriptionMovements.t
 import { normalizeProviderFeeMinor, postProviderFeeJournal } from './commercial/providerFees.ts';
 import { createRevenueRecognitionScheduleInTransaction } from './commercial/revenueRecognition.ts';
 import { REFUND_POLICY_ERROR, REFUNDS_ALLOWED } from '../../domain/refundPolicy.ts';
+import { protectPaymentMethodRef, resolveSubscriptionEmailToken } from './commercial/paystackCredentials.ts';
 
 const PAYSTACK_API_BASE = 'https://api.paystack.co';
 
@@ -495,6 +496,7 @@ export async function activateSubscriptionFromTransaction(txId: string, meta: { 
     const invoiceTaxMinor = quoteMeta?.taxMinor ?? 0;
     const subscriptionId = existingSub?.id ?? `sub_${crypto.randomBytes(6).toString('hex')}`;
     const previousSubscriptionCode = existingSub?.paystackSubscriptionCode ?? null;
+    const previousSubscriptionToken = existingSub ? resolveSubscriptionEmailToken(existingSub) : null;
     const subscriptionConfigurationChanged = Boolean(
       existingSub &&
       (existingSub.planKey !== plan.key ||
@@ -686,21 +688,42 @@ export async function activateSubscriptionFromTransaction(txId: string, meta: { 
       // authorization code can never hijack each other's saved payment method.
       const rawMethodRef = meta.authorizationCode || (tx.mode === 'sandbox' ? `sandbox:${tx.reference}` : `paystack:${meta.customerCode || tx.reference}`);
       const methodRef = `paystack:${tx.organizationId}:${rawMethodRef}`;
-      const [method] = await txDb.insert(s.paymentMethods).values({
-        id: `pm_${crypto.randomBytes(6).toString('hex')}`,
-        organizationId: tx.organizationId,
-        provider: 'paystack',
-        providerMethodRef: methodRef,
+      const protectedRef = protectPaymentMethodRef(methodRef, tx.organizationId);
+      const cardMetadata = {
         brand: meta.cardBrand || 'Card',
         last4: meta.cardLast4.slice(-4),
         expMonth: meta.expMonth ?? null,
         expYear: meta.expYear ?? null,
-        isDefault: true,
         status: 'active',
-      }).onConflictDoUpdate({
-        target: s.paymentMethods.providerMethodRef,
-        set: { brand: meta.cardBrand || 'Card', last4: meta.cardLast4.slice(-4), expMonth: meta.expMonth ?? null, expYear: meta.expYear ?? null, status: 'active' },
-      }).returning();
+      };
+      // Migrate a legacy plaintext row (same org + ref) to the hashed lookup +
+      // encrypted ciphertext in place so the unique lookup key is not duplicated.
+      const [legacyMethod] = await txDb
+        .select({ id: s.paymentMethods.id })
+        .from(s.paymentMethods)
+        .where(and(eq(s.paymentMethods.organizationId, tx.organizationId), or(eq(s.paymentMethods.providerMethodRef, protectedRef.lookup), eq(s.paymentMethods.providerMethodRef, methodRef))))
+        .limit(1);
+      let method: typeof s.paymentMethods.$inferSelect | undefined;
+      if (legacyMethod) {
+        [method] = await txDb
+          .update(s.paymentMethods)
+          .set({ providerMethodRef: protectedRef.lookup, providerMethodRefEnc: protectedRef.encrypted, ...cardMetadata })
+          .where(eq(s.paymentMethods.id, legacyMethod.id))
+          .returning();
+      } else {
+        [method] = await txDb.insert(s.paymentMethods).values({
+          id: `pm_${crypto.randomBytes(6).toString('hex')}`,
+          organizationId: tx.organizationId,
+          provider: 'paystack',
+          providerMethodRef: protectedRef.lookup,
+          providerMethodRefEnc: protectedRef.encrypted,
+          ...cardMetadata,
+          isDefault: true,
+        }).onConflictDoUpdate({
+          target: s.paymentMethods.providerMethodRef,
+          set: { providerMethodRefEnc: protectedRef.encrypted, ...cardMetadata },
+        }).returning();
+      }
       if (method) {
         paymentMethodId = method.id;
         await txDb.update(s.paymentMethods).set({ isDefault: false }).where(and(eq(s.paymentMethods.organizationId, tx.organizationId), ne(s.paymentMethods.id, method.id)));
@@ -739,7 +762,7 @@ export async function activateSubscriptionFromTransaction(txId: string, meta: { 
         }
       }
     }
-    return { transaction: updatedTx, invoice: invoice ?? null, alreadyProcessed: false, planName, invoiceNumber, totalSeats, previousSubscriptionCode, subscriptionConfigurationChanged, paymentMethodId };
+    return { transaction: updatedTx, invoice: invoice ?? null, alreadyProcessed: false, planName, invoiceNumber, totalSeats, previousSubscriptionCode, previousSubscriptionToken, subscriptionConfigurationChanged, paymentMethodId };
   });
   const tx = settled.transaction;
   if (!tx.isDemo && Number(tx.providerFeeMinor || 0) > 0) {
@@ -781,7 +804,7 @@ export async function activateSubscriptionFromTransaction(txId: string, meta: { 
   if (settled.subscriptionConfigurationChanged && settled.previousSubscriptionCode && !tx.isDemo) {
     const oldCode = splitPaystackSubscriptionCode(settled.previousSubscriptionCode);
     if (oldCode) {
-      const disabled = await disablePaystackSubscription({ code: oldCode.code, emailToken: oldCode.token }).catch(() => ({ disabled: false, message: 'Provider disable failed' }));
+      const disabled = await disablePaystackSubscription({ code: oldCode.code, emailToken: settled.previousSubscriptionToken ?? oldCode.token }).catch(() => ({ disabled: false, message: 'Provider disable failed' }));
       if (!disabled.disabled) {
         console.error('Previous Paystack subscription disable failed after plan change:', disabled.message);
       }
