@@ -7,6 +7,8 @@
   "scope": "/",
   "display": "standalone",
   "display_override": ["window-controls-overlay", "standalone", "minimal-ui"],
+  "launch_handler": { "client_mode": "navigate-existing" },
+  "prefer_related_applications": false,
   "orientation": "any",
   "background_color": "#25161F",
   "theme_color": "#25161F",
@@ -19,6 +21,15 @@
     { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
     { "src": "/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" },
     { "src": "/apple-touch-icon.png", "sizes": "180x180", "type": "image/png" }
+  ],
+  "screenshots": [
+    {
+      "src": "/og-image.png",
+      "sizes": "1200x630",
+      "type": "image/png",
+      "form_factor": "wide",
+      "label": "Tessera — Agentic Relationship Intelligence"
+    }
   ],
   "shortcuts": [
     { "name": "Pricing", "short_name": "Pricing", "url": "/pricing", "description": "Compare Tessera plans and entitlements" },

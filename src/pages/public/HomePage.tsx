@@ -14,32 +14,12 @@ import { ASSETS, EditorialImage } from '../../lib/assets.tsx';
 import { Button, useToast } from '../../components/ui';
 import { useAuth } from '../../lib/auth';
 import { demoSandboxEnabled } from '../../lib/sandboxFlag';
-import { founderContactEmail } from '../../seo/site';
+import { founderContactEmail, getHomeFaqs } from '../../seo/site';
 import { apiJson } from '../../lib/firebase';
 import { BILLING_PLANS, PUBLIC_PLAN_KEYS, type PlanKey } from '../../domain/billingAndTools.ts';
 
-const HOME_FAQS = [
-  {
-    q: 'What is Tessera?',
-    a: 'Tessera is an agentic relationship intelligence platform by AI Azimara. It helps investors, founders, enterprises and private communities discover aligned people privately, evaluate fit with explainable matching, request permission and connect only after mutual consent.',
-  },
-  {
-    q: 'How does Tessera protect privacy before an introduction?',
-    a: 'Every introduction follows an 18-state, version-locked consent protocol. Counterparty identities stay sealed on the server until every required participant — and any connector — approves the exact proposal version. Direct contact details require a separate post-reveal opt-in.',
-  },
-  {
-    q: 'Does Tessera require access to my email inbox?',
-    a: 'No. Tessera works without connecting an inbox. Optional integrations are metadata-first and require customer-supplied OAuth or API credentials.',
-  },
-  {
-    q: 'How much does Tessera cost?',
-    a: `Free is $0. Pro is $${BILLING_PLANS.professional.monthlyUsd}/month (${BILLING_PLANS.professional.includedSeats} seat), Business $${BILLING_PLANS.team.monthlyUsd}/month (${BILLING_PLANS.team.includedSeats} seats), Network $${BILLING_PLANS.network.monthlyUsd}/month (${BILLING_PLANS.network.includedSeats} seats). Enterprise is custom-quote only - request an enterprise briefing for a custom quote. Annual billing saves 20%. Every plan includes clear monthly usage allowances and Tessera never sells introduction priority.`,
-  },
-  {
-    q: 'How do I contact the founder?',
-    a: `Email ${founderContactEmail()} directly or use the contact or demo request form. Every inquiry is delivered to ${founderContactEmail()} and confirmed by branded email.`,
-  },
-];
+// Keep the visible FAQ and the FAQPage JSON-LD in exact sync.
+const HOME_FAQS = getHomeFaqs();
 
 const CAPABILITIES = [
   {

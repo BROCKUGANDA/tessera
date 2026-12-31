@@ -15,6 +15,44 @@ export function founderContactEmail(): string {
 }
 export const OG_IMAGE = `${SITE_ORIGIN}/og-image.png`;
 
+export interface FaqItem {
+  q: string;
+  a: string;
+}
+
+/**
+ * Single source of truth for the visible homepage FAQ and its FAQPage JSON-LD.
+ * Keeping both in one place prevents answer-engine structured data from drifting
+ * away from the copy a visitor actually sees.
+ */
+export function getHomeFaqs(): FaqItem[] {
+  const pro = BILLING_PLANS.professional;
+  const team = BILLING_PLANS.team;
+  const network = BILLING_PLANS.network;
+  return [
+    {
+      q: 'What is Tessera?',
+      a: 'Tessera is an agentic relationship intelligence platform by AI Azimara. It helps investors, founders, enterprises and private communities discover aligned people privately, evaluate fit with explainable matching, request permission and connect only after mutual consent.',
+    },
+    {
+      q: 'How does Tessera protect privacy before an introduction?',
+      a: 'Every introduction follows an 18-state, version-locked consent protocol. Counterparty identities stay sealed on the server until every required participant — and any connector — approves the exact proposal version. Direct contact details require a separate post-reveal opt-in.',
+    },
+    {
+      q: 'Does Tessera require access to my email inbox?',
+      a: 'No. Tessera works without connecting an inbox. Optional integrations are metadata-first and require customer-supplied OAuth or API credentials.',
+    },
+    {
+      q: 'How much does Tessera cost?',
+      a: `Free is $0. Pro is $${pro.monthlyUsd}/month (${pro.includedSeats} seat), Business $${team.monthlyUsd}/month (${team.includedSeats} seats), Network $${network.monthlyUsd}/month (${network.includedSeats} seats). Enterprise is custom-quote only - request an enterprise briefing for a custom quote. Annual billing saves 20%. Every plan includes clear monthly usage allowances and Tessera never sells introduction priority.`,
+    },
+    {
+      q: 'How do I contact the founder?',
+      a: `Email ${founderContactEmail()} directly or use the contact or demo request form. Every inquiry is delivered to ${founderContactEmail()} and confirmed by branded email.`,
+    },
+  ];
+}
+
 export interface RouteSeoEntry {
   title: string;
   description: string;
@@ -243,48 +281,16 @@ function faqJsonLd() {
   return {
     '@context': 'https://schema.org',
     '@type': 'FAQPage',
-    mainEntity: [
-      {
-        '@type': 'Question',
-        name: 'What is Tessera?',
-        acceptedAnswer: {
-          '@type': 'Answer',
-          text: 'Tessera is an agentic relationship intelligence platform by AI Azimara. It helps investors, founders, enterprises and private communities discover aligned people privately, evaluate fit with explainable matching, request permission and connect only after mutual consent.',
-        },
+    '@id': `${SITE_ORIGIN}/#faq`,
+    inLanguage: 'en',
+    mainEntity: getHomeFaqs().map((faq) => ({
+      '@type': 'Question',
+      name: faq.q,
+      acceptedAnswer: {
+        '@type': 'Answer',
+        text: faq.a,
       },
-      {
-        '@type': 'Question',
-        name: 'How does Tessera protect privacy before an introduction?',
-        acceptedAnswer: {
-          '@type': 'Answer',
-          text: 'Every introduction follows an 18-state, version-locked consent protocol. Counterparty identities stay sealed on the server until every required participant — and any connector — approves the exact proposal version. Direct contact details require a separate post-reveal opt-in.',
-        },
-      },
-      {
-        '@type': 'Question',
-        name: 'Does Tessera require access to my email inbox?',
-        acceptedAnswer: {
-          '@type': 'Answer',
-          text: 'No. Tessera works without connecting an inbox. Optional integrations are metadata-first and require customer-supplied OAuth or API credentials.',
-        },
-      },
-      {
-        '@type': 'Question',
-        name: 'How much does Tessera cost?',
-        acceptedAnswer: {
-          '@type': 'Answer',
-          text: `Tessera publishes current plans and prices at ${SITE_ORIGIN}/pricing. Enterprise is custom-quote only - contact sales at ${founderContactEmail()}. Tessera never sells introduction priority or ranking boosts.`,
-        },
-      },
-      {
-        '@type': 'Question',
-        name: 'How can I contact Tessera?',
-        acceptedAnswer: {
-          '@type': 'Answer',
-          text: `Email the founder directly at ${founderContactEmail()} or use the contact or demo request form on tessera.aiazimara.com. Every inquiry is delivered to ${founderContactEmail()}.`,
-        },
-      },
-    ],
+    })),
   };
 }
 
@@ -318,14 +324,18 @@ function softwareJsonLd(plans: SeoPricingPlan[]) {
     url: SITE_ORIGIN,
     description: PUBLIC_ROUTES['/'].description,
     publisher: { '@id': `${SITE_ORIGIN}/#organization` },
-    offers: plans.map((plan) => ({
-      '@type': 'Offer',
-      name: `${plan.name} plan`,
-      price: plan.monthlyUsd == null ? 'Contact sales - custom quote' : plan.monthlyUsd,
-      priceCurrency: 'USD',
-      url: `${SITE_ORIGIN}/pricing`,
-      description: `${plan.tagline} Includes ${plan.includedSeats} seats, ${plan.activeIntentsLimit}, ${plan.retentionLabel}.${plan.monthlyUsd == null ? ' Custom quote only - contact sales.' : ''}`,
-    })),
+    // Only priced tiers belong in Offer.price; Enterprise is custom-quote only
+    // and its visible pricing copy stays outside the structured offers list.
+    offers: plans
+      .filter((plan): plan is SeoPricingPlan & { monthlyUsd: number } => plan.monthlyUsd != null)
+      .map((plan) => ({
+        '@type': 'Offer',
+        name: `${plan.name} plan`,
+        price: plan.monthlyUsd,
+        priceCurrency: 'USD',
+        url: `${SITE_ORIGIN}/pricing`,
+        description: `${plan.tagline} Includes ${plan.includedSeats} seats, ${plan.activeIntentsLimit}, ${plan.retentionLabel}.`,
+      })),
   };
 }
 
@@ -338,6 +348,27 @@ function websiteJsonLd() {
     url: SITE_ORIGIN,
     publisher: { '@id': `${SITE_ORIGIN}/#organization` },
     inLanguage: 'en',
+  };
+}
+
+function webPageJsonLd(pathname: string, entry: RouteSeoEntry) {
+  const url = `${SITE_ORIGIN}${pathname === '/' ? '/' : pathname}`;
+  return {
+    '@context': 'https://schema.org',
+    '@type': 'WebPage',
+    '@id': `${url}#webpage`,
+    url,
+    name: entry.title,
+    description: entry.description,
+    isPartOf: { '@id': `${SITE_ORIGIN}/#website` },
+    about: { '@id': `${SITE_ORIGIN}/#organization` },
+    inLanguage: 'en',
+    primaryImageOfPage: {
+      '@type': 'ImageObject',
+      url: OG_IMAGE,
+      width: 1200,
+      height: 630,
+    },
   };
 }
 
@@ -359,14 +390,16 @@ function pricingJsonLd(plans: SeoPricingPlan[]) {
     name: 'Tessera Relationship Intelligence Platform',
     description: PUBLIC_ROUTES['/pricing'].description,
     brand: { '@type': 'Brand', name: 'Tessera' },
-    offers: plans.map((plan) => ({
-      '@type': 'Offer',
-      name: `${plan.name} — ${plan.includedSeats} ${plan.includedSeats === 1 ? 'seat' : 'seats'}`,
-      price: plan.monthlyUsd == null ? 'Contact sales - custom quote' : plan.monthlyUsd,
-      priceCurrency: 'USD',
-      availability: 'https://schema.org/InStock',
-      url: `${SITE_ORIGIN}/pricing`,
-    })),
+    offers: plans
+      .filter((plan): plan is SeoPricingPlan & { monthlyUsd: number } => plan.monthlyUsd != null)
+      .map((plan) => ({
+        '@type': 'Offer',
+        name: `${plan.name} — ${plan.includedSeats} ${plan.includedSeats === 1 ? 'seat' : 'seats'}`,
+        price: plan.monthlyUsd,
+        priceCurrency: 'USD',
+        availability: 'https://schema.org/InStock',
+        url: `${SITE_ORIGIN}/pricing`,
+      })),
   };
 }
 
@@ -375,7 +408,7 @@ export function getSeoDocument(pathname: string, pricingPlans?: SeoPricingPlan[]
   const entry = PUBLIC_ROUTES[path];
   if (entry) {
     const plans = pricingPlans ?? PUBLIC_PLAN_KEYS.map((key) => BILLING_PLANS[key]);
-    const jsonLd: unknown[] = [organizationJsonLd(), websiteJsonLd()];
+    const jsonLd: unknown[] = [organizationJsonLd(), websiteJsonLd(), webPageJsonLd(path, entry)];
     if (path === '/') jsonLd.push(softwareJsonLd(plans), faqJsonLd());
     else if (path === '/pricing') jsonLd.push(pricingJsonLd(plans));
     else jsonLd.push(breadcrumbJsonLd(path, entry.title));
@@ -436,12 +469,16 @@ export function renderSeoHead(pathname: string, pricingPlans?: SeoPricingPlan[])
     `<meta name="robots" content="${escapeAttr(seo.robots)}" />`,
     `<meta name="author" content="AI Azimara" />`,
     seo.canonical ? `<link rel="canonical" href="${escapeAttr(seo.canonical)}" />` : '',
+    seo.canonical ? `<link rel="alternate" hreflang="en" href="${escapeAttr(seo.canonical)}" />` : '',
+    seo.canonical ? `<link rel="alternate" hreflang="x-default" href="${escapeAttr(seo.canonical)}" />` : '',
     `<meta property="og:site_name" content="${escapeAttr(SITE_NAME)}" />`,
     `<meta property="og:type" content="${escapeAttr(seo.ogType)}" />`,
     `<meta property="og:title" content="${escapeAttr(seo.title)}" />`,
     `<meta property="og:description" content="${escapeAttr(seo.description)}" />`,
     seo.canonical ? `<meta property="og:url" content="${escapeAttr(seo.canonical)}" />` : '',
     `<meta property="og:image" content="${escapeAttr(seo.ogImage)}" />`,
+    `<meta property="og:image:secure_url" content="${escapeAttr(seo.ogImage)}" />`,
+    `<meta property="og:image:type" content="image/png" />`,
     `<meta property="og:image:width" content="1200" />`,
     `<meta property="og:image:height" content="630" />`,
     `<meta property="og:image:alt" content="Tessera by AI Azimara — Agentic Relationship Intelligence" />`,

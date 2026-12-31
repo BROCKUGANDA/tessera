@@ -1,5 +1,7 @@
 # Tessera — Agentic Relationship Intelligence by AI Azimara
 
+_Last updated: 2026-12-31_
+
 > Tessera is a mutual-consent relationship intelligence platform for investors, founders, enterprises and curated private communities. It helps people discover aligned counterparts privately, evaluate fit with explainable seven-signal matching, request permission through an 18-state consent protocol, and connect only when every required participant agrees.
 
 ## Core facts
@@ -14,11 +16,12 @@
 
 ## Pricing and entitlements
 
+- Free — $0, 1 workspace seat, 1 active standing intention, 30-day audit retention. No credit card required.
 - Professional — $95/month, 1 included seat, 5 active standing intentions, 90-day audit retention, extra seats $65/month (max 4).
-- Team — $490/month, 15 included seats, 40 active standing intentions, 365-day audit retention, extra seats $35/month (max 35). Adds shared org graph and CSV/vCard import, API keys and signed webhooks, allowlisted A2A gateway.
+- Business — $490/month, 15 included seats, 40 active standing intentions, 365-day audit retention, extra seats $35/month (max 35). Adds shared org graph and CSV/vCard import, API keys and signed webhooks, allowlisted A2A gateway.
 - Network — $1,400/month, 50 included seats, 150 active standing intentions, 730-day audit retention, extra seats $28/month (max 150). Adds OIDC SSO readiness, curated salons and referral links, compliance readiness workbench.
-- Enterprise — $4,200/month, 250 included seats, unlimited active standing intentions, custom audit retention up to 10 years, extra seats $18/month (max 750). Adds SAML 2.0 + SCIM 2.0 provisioning, dedicated A2A trust review, custom retention and DPA support.
-- Annual billing saves 20%. Currencies supported at checkout: NGN, USD, GHS, KES, ZAR (GBP and EUR are indicative, settled in USD).
+- Enterprise — custom quote only, 250 included seats, unlimited active standing intentions, custom audit retention up to 10 years, extra seats $18/month (max 750). Adds SAML 2.0 + SCIM 2.0 provisioning, dedicated A2A trust review, custom retention and DPA support.
+- Annual billing saves 20%. Currencies supported at checkout: NGN, USD, GHS, KES, ZAR (GBP and EUR are indicative, settled in USD). Annual plans include the published monthly usage allowances; purchased credits can fund over-allowance usage for AI tasks, discovery runs, mutual introductions and A2A requests.
 
 ## Public pages
 
@@ -35,20 +38,23 @@
 ## Frequently asked questions
 
 ### What is Tessera?
-Tessera is an agentic relationship intelligence platform by AI Azimara that helps high-trust professionals discover aligned counterparts privately and connect through mutually approved introductions.
+Tessera is an agentic relationship intelligence platform by AI Azimara. It helps investors, founders, enterprises and private communities discover aligned people privately, evaluate fit with explainable matching, request permission and connect only after mutual consent.
 
-### How does Tessera keep identities private?
+### How does Tessera protect privacy before an introduction?
 Every introduction follows an 18-state, version-locked consent protocol. Counterparty identities stay sealed on the server until every required participant — and any connector — approves the exact proposal version. Direct contact details require a separate post-reveal opt-in.
 
-### Does Tessera need access to my email inbox?
-No. Tessera works without connecting an inbox. Optional integrations are metadata-first and require customer-supplied credentials.
+### Does Tessera require access to my email inbox?
+No. Tessera works without connecting an inbox. Optional integrations are metadata-first and require customer-supplied OAuth or API credentials.
+
+### How much does Tessera cost?
+Free is $0. Pro is $95/month (1 seat), Business is $490/month (15 seats), and Network is $1,400/month (50 seats). Enterprise is custom-quote only - request an enterprise briefing for a custom quote. Annual billing saves 20%. Every plan includes clear monthly usage allowances and Tessera never sells introduction priority.
 
 ### Does Tessera sell introduction priority?
 Never. Tessera does not sell ranking boosts, paid priority or contact lists.
 
-### How do I contact Tessera?
-Email founder@aiazimara.com or use the contact / demo request form. Every inquiry is sent to founder@aiazimara.com.
+### How do I contact the founder?
+Email founder@aiazimara.com directly or use the contact or demo request form. Every inquiry is delivered to founder@aiazimara.com and confirmed by branded email.
 
 ## Crawl guidance
 
-Public editorial pages are open to search and AI answer engines. Authenticated workspace routes (`/app/*`, `/org/*`, `/platform/*`), authentication routes (`/auth/*`) and API routes (`/api/*`) are private and disallowed. See https://tessera.aiazimara.com/robots.txt and https://tessera.aiazimara.com/sitemap.xml.
+Public editorial pages are open to search and AI answer engines. Authenticated workspace routes (`/app/*`, `/org/*`, `/platform/*`, `/dashboard`), authentication routes (`/auth/*`), checkout (`/checkout`) and API routes (`/api/*`) are private and disallowed. See https://tessera.aiazimara.com/robots.txt, https://tessera.aiazimara.com/sitemap.xml and https://tessera.aiazimara.com/llms.txt.
