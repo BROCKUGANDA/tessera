@@ -80,6 +80,16 @@ export function createAgentsRouter(): Router {
         res.status(400).json({ error: firstFieldMessage(parsed.error, 'Autonomy level must be strictly 0 through 3.') });
         return;
       }
+      // R3-E-18: reject an empty PATCH instead of reporting a successful no-op.
+      if (
+        parsed.data.autonomyLevel === undefined &&
+        parsed.data.status === undefined &&
+        parsed.data.schedulingPolicy === undefined &&
+        parsed.data.monthlyTaskBudget === undefined
+      ) {
+        res.status(400).json({ error: 'Provide at least one field to update.' });
+        return;
+      }
       const [existingAgent] = await db
         .select({ id: s.agents.id, status: s.agents.status, name: s.agents.name })
         .from(s.agents)
@@ -147,7 +157,11 @@ export function createAgentsRouter(): Router {
         res.status(400).json({ error: firstFieldMessage(bodyParsed.error, 'Invalid permission change.') });
         return;
       }
-      const allowed = Boolean(bodyParsed.data.allowed);
+      if (bodyParsed.data.allowed === undefined) {
+        res.status(400).json({ error: 'Provide an explicit allowed value.' });
+        return;
+      }
+      const allowed = bodyParsed.data.allowed;
       const [row] = await db.select().from(s.agentAuthorizations).where(eq(s.agentAuthorizations.id, authId));
       if (!row) {
         res.status(404).json({ error: 'Authorization scope not found.' });
