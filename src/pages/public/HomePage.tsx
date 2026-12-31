@@ -15,7 +15,8 @@ import { Button, useToast } from '../../components/ui';
 import { useAuth } from '../../lib/auth';
 import { demoSandboxEnabled } from '../../lib/sandboxFlag';
 import { founderContactEmail } from '../../seo/site';
-import { BILLING_PLANS } from '../../domain/billingAndTools.ts';
+import { apiJson } from '../../lib/firebase';
+import { BILLING_PLANS, PUBLIC_PLAN_KEYS, type PlanKey } from '../../domain/billingAndTools.ts';
 
 const HOME_FAQS = [
   {
@@ -32,7 +33,7 @@ const HOME_FAQS = [
   },
   {
     q: 'How much does Tessera cost?',
-    a: `Professional is $${BILLING_PLANS.professional.monthlyUsd}/month (${BILLING_PLANS.professional.includedSeats} seat), Team $${BILLING_PLANS.team.monthlyUsd}/month (${BILLING_PLANS.team.includedSeats} seats), Network $${BILLING_PLANS.network.monthlyUsd}/month (${BILLING_PLANS.network.includedSeats} seats). Enterprise is custom-quote only - contact sales for a custom quote. Annual billing saves 20%. Every plan includes clear monthly usage allowances and Tessera never sells introduction priority.`,
+    a: `Free is $0. Pro is $${BILLING_PLANS.professional.monthlyUsd}/month (${BILLING_PLANS.professional.includedSeats} seat), Business $${BILLING_PLANS.team.monthlyUsd}/month (${BILLING_PLANS.team.includedSeats} seats). Enterprise is custom-quote only - request an enterprise briefing for a custom quote. Annual billing saves 20%. Every plan includes clear monthly usage allowances and Tessera never sells introduction priority.`,
   },
   {
     q: 'How do I contact the founder?',
@@ -101,30 +102,58 @@ const AUDIENCES = [
   },
 ];
 
-const PLANS = (['professional', 'team', 'network'] as const).map((key) => {
+interface HomePlanSummary {
+  key: PlanKey;
+  name: string;
+  monthlyUsd: number | null;
+  includedSeats: number;
+  tagline?: string;
+  description?: string;
+}
+
+const FALLBACK_PLANS: HomePlanSummary[] = PUBLIC_PLAN_KEYS.map((key) => {
   const plan = BILLING_PLANS[key];
   return {
+    key,
     name: plan.name,
-    price: `$${(plan.monthlyUsd ?? 0).toLocaleString('en-US')}`,
-    unit: '/ month',
-    seats: key === 'professional' ? '1 seat' : `Up to ${plan.includedSeats} seats`,
-    note: plan.tagline,
+    monthlyUsd: plan.monthlyUsd,
+    includedSeats: plan.includedSeats,
+    tagline: plan.tagline,
   };
-}).concat([{
-  name: 'Enterprise',
-  price: 'Custom',
-  unit: 'quote',
-  seats: `Up to ${BILLING_PLANS.enterprise.includedSeats} seats`,
-  note: 'Dedicated governance, SSO/SCIM readiness, and retention controls - contact sales.',
-}]);
+});
+
+function planHref(plan: HomePlanSummary): string {
+  if (plan.monthlyUsd == null) return '/request-demo';
+  if (plan.monthlyUsd === 0) return '/auth/sign-up';
+  return `/checkout?plan=${plan.key}&cycle=monthly&currency=USD`;
+}
+
+function planActionLabel(plan: HomePlanSummary): string {
+  if (plan.monthlyUsd == null) return 'Request briefing';
+  if (plan.monthlyUsd === 0) return 'Start Free';
+  return 'Choose & Pay';
+}
 
 export function HomePage() {
   const [revealStage, setRevealStage] = useState<'before' | 'after'>('before');
   const [contactOptIn, setContactOptIn] = useState(false);
   const [sandboxDemo, setSandboxDemo] = useState(false);
+  const [publicPlans, setPublicPlans] = useState<HomePlanSummary[]>(FALLBACK_PLANS);
   const { startSandbox, authenticating } = useAuth();
   const { pushToast } = useToast();
   const navigate = useNavigate();
+
+  useEffect(() => {
+    let live = true;
+    apiJson<{ plans?: HomePlanSummary[] }>('/api/public/plans')
+      .then((data) => {
+        if (live && Array.isArray(data.plans) && data.plans.length > 0) setPublicPlans(data.plans);
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, []);
 
   useEffect(() => {
     let live = true;
@@ -661,27 +690,40 @@ export function HomePage() {
           </div>
 
           <div className="mt-10 grid gap-6 sm:grid-cols-2 lg:grid-cols-4">
-            {PLANS.map((plan) => (
-              <div
-                key={plan.name}
-                className="card-lift flex flex-col justify-between rounded-[8px] border border-[#DFD2C5] bg-white p-6 hover:border-[#B9A18F]"
-              >
-                <div className="space-y-3">
-                  <h3 className="text-base font-semibold text-[#211B1D]">{plan.name}</h3>
-                  <p className="font-mono text-2xl font-semibold tabular-nums text-[#211B1D]">
-                    {plan.price}
-                    <span className="text-xs font-normal text-[#614E53]"> {plan.unit}</span>
-                  </p>
-                  <p className="text-xs font-medium text-[#8E623B]">{plan.seats}</p>
-                  <p className="text-xs leading-relaxed text-[#4E3D41]">{plan.note}</p>
+            {publicPlans.map((plan) => {
+              const custom = plan.monthlyUsd == null;
+              const free = plan.monthlyUsd === 0;
+              const price =
+                plan.monthlyUsd == null
+                  ? 'Custom'
+                  : plan.monthlyUsd === 0
+                    ? 'Free'
+                    : `$${plan.monthlyUsd.toLocaleString('en-US')}`;
+              const unit = custom ? 'quote' : free ? '' : '/ month';
+              const seats = plan.includedSeats === 1 ? '1 seat' : `Up to ${plan.includedSeats} seats`;
+              const note = plan.tagline || plan.description || '';
+              return (
+                <div
+                  key={plan.key}
+                  className="card-lift flex flex-col justify-between rounded-[8px] border border-[#DFD2C5] bg-white p-6 hover:border-[#B9A18F]"
+                >
+                  <div className="space-y-3">
+                    <h3 className="text-base font-semibold text-[#211B1D]">{plan.name}</h3>
+                    <p className="font-mono text-2xl font-semibold tabular-nums text-[#211B1D]">
+                      {price}
+                      {unit ? <span className="text-xs font-normal text-[#614E53]"> {unit}</span> : null}
+                    </p>
+                    <p className="text-xs font-medium text-[#8E623B]">{seats}</p>
+                    <p className="text-xs leading-relaxed text-[#4E3D41]">{note}</p>
+                  </div>
+                  <Link to={planHref(plan)} className="mt-6">
+                    <Button variant="secondary" size="sm" className="w-full">
+                      {planActionLabel(plan)}
+                    </Button>
+                  </Link>
                 </div>
-                <Link to="/request-demo" className="mt-6">
-                  <Button variant="secondary" size="sm" className="w-full">
-                    Request briefing
-                  </Button>
-                </Link>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
       </section>
@@ -742,14 +784,14 @@ export function HomePage() {
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-3">
-            <Link to="/auth/sign-in">
+            <Link to="/auth/sign-up">
               <Button variant="champagne" size="lg">
-                Enter Workspace
+                Start free trial
               </Button>
             </Link>
-            <Link to="/request-demo">
+            <Link to="/pricing">
               <Button variant="outline-light" size="lg">
-                Request a Demo
+                Compare plans
               </Button>
             </Link>
           </div>

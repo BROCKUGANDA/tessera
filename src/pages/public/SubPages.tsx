@@ -198,14 +198,15 @@ const AUDIENCE_COPY: Record<
 
 export function AudiencePage({ slug }: { slug: keyof typeof AUDIENCE_COPY }) {
   const data = AUDIENCE_COPY[slug];
+  const isEnterprise = slug === 'enterprise';
   return (
     <PublicShell>
       <EditorialHero
         eyebrow={data.eyebrow}
         title={data.title}
         subtitle={data.subtitle}
-        actionTo="/request-demo"
-        actionLabel="Schedule a tailored briefing"
+        actionTo={isEnterprise ? '/request-demo' : '/auth/sign-up'}
+        actionLabel={isEnterprise ? 'Request enterprise briefing' : 'Start free trial'}
       />
       <section className="bg-salon-ivory py-20 text-[#211B1D]">
         <div className="mx-auto max-w-[1200px] px-6 lg:px-8">
@@ -219,8 +220,10 @@ export function AudiencePage({ slug }: { slug: keyof typeof AUDIENCE_COPY }) {
             ))}
           </div>
           <div className="mt-14 border-t border-[#CFC0B1] pt-8">
-            <Link to="/auth/sign-in">
-              <Button variant="primary">Try inside the demonstration workspace</Button>
+            <Link to={isEnterprise ? '/request-demo' : '/auth/sign-up'}>
+              <Button variant="primary">
+                {isEnterprise ? 'Request enterprise briefing' : 'Start free trial'}
+              </Button>
             </Link>
           </div>
         </div>
@@ -821,7 +824,7 @@ export function PricingPage() {
                         )}
                       </p>
                       <p className={`text-[11px] ${isFeatured ? 'text-salon-blush/75' : 'text-[#614E53]'}`}>
-                        {customQuote ? 'Contact sales for pricing' : isFree ? 'No card required' : billingCycle === 'annual' ? `Billed annually · ${p.annualDiscountPercent}% off` : 'Billed monthly'}
+                        {customQuote ? 'Custom quote · request briefing' : isFree ? 'No card required' : billingCycle === 'annual' ? `Billed annually · ${p.annualDiscountPercent}% off` : 'Billed monthly'}
                       </p>
                     </div>
                     <ul className={`space-y-2 border-t pt-4 text-xs ${isFeatured ? 'border-salon-ivory/15 text-salon-blush' : 'border-[#E5D9CD] text-[#4E3D41]'}`}>
@@ -834,15 +837,12 @@ export function PricingPage() {
                     </ul>
                   </div>
                   {p.monthlyUsd == null ? (
-                    <a
-                      href={`mailto:${founderContactEmail()}?subject=Enterprise%20custom%20quote%20%E2%80%94%20Tessera`}
-                      className="w-full"
-                    >
+                    <Link to="/request-demo" className="w-full">
                       <Button variant={isFeatured ? 'champagne' : 'primary'} size="sm" className="w-full">
-                        <span>Contact sales - custom</span>
+                        <span>Request briefing / custom</span>
                         <ArrowRight className="h-3.5 w-3.5" />
                       </Button>
-                    </a>
+                    </Link>
                   ) : p.monthlyUsd === 0 ? (
                     <Link to="/auth/sign-up" className="w-full">
                       <Button variant={isFeatured ? 'champagne' : 'primary'} size="sm" className="w-full">
@@ -853,7 +853,7 @@ export function PricingPage() {
                   ) : (
                     <Link to={`/checkout?plan=${p.key}&cycle=${billingCycle}&currency=${currency}`}>
                       <Button variant={isFeatured ? 'champagne' : 'primary'} size="sm" className="w-full">
-                        <span>Start Checkout</span>
+                        <span>Choose & Pay</span>
                         <ArrowRight className="h-3.5 w-3.5" />
                       </Button>
                     </Link>

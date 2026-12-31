@@ -267,8 +267,29 @@ export function createAdminRouter(): Router {
         return;
       }
       const planDef = BILLING_PLANS[(parsed.data.planKey as PlanKey)];
+      const [activeVersion] = await db
+        .select({
+          id: s.planVersions.id,
+          includedSeats: s.planVersions.includedSeats,
+          monthlyPriceUsd: s.planVersions.monthlyPriceUsd,
+          extraSeatMonthlyUsd: s.planVersions.extraSeatMonthlyUsd,
+          maxExtraSeats: s.planVersions.maxExtraSeats,
+        })
+        .from(s.planVersions)
+        .where(and(eq(s.planVersions.planKey, parsed.data.planKey), eq(s.planVersions.active, true)))
+        .orderBy(desc(s.planVersions.version))
+        .limit(1);
+      const [planRow] = await db
+        .select({ name: s.plans.name })
+        .from(s.plans)
+        .where(eq(s.plans.key, parsed.data.planKey))
+        .limit(1);
+      const planName = planRow?.name ?? planDef.name;
+      const includedSeats = activeVersion?.includedSeats ?? planDef.includedSeats;
+      const monthlyUsd = activeVersion?.monthlyPriceUsd ?? planDef.monthlyUsd;
+      const extraSeatMonthlyUsd = activeVersion?.extraSeatMonthlyUsd ?? planDef.extraSeatMonthlyUsd;
       // Enterprise is custom-quote only: no self-serve price, no retier price.
-      if (planDef.monthlyUsd == null) {
+      if (monthlyUsd == null) {
         res.status(400).json({
           error: `Enterprise is custom-quote only - contact sales for a custom quote (${supportOpsEmail()}).`,
           code: 'ENTERPRISE_CUSTOM_QUOTE',
@@ -276,9 +297,9 @@ export function createAdminRouter(): Router {
         return;
       }
       const catalog = {
-        name: planDef.name,
-        seats: planDef.includedSeats,
-        monthly: planDef.monthlyUsd,
+        name: planName,
+        seats: includedSeats,
+        monthly: monthlyUsd,
       };
 
       const [currentSub] = await db
@@ -287,7 +308,7 @@ export function createAdminRouter(): Router {
         .where(eq(s.subscriptions.organizationId, actor.organizationId));
       // Entitlement: paid extra seats survive a plan change; seatLimit is
       // included seats plus purchased extras, clamped to the new plan's cap.
-      const maxExtra = planDef.maxExtraSeats;
+      const maxExtra = activeVersion?.maxExtraSeats ?? planDef.maxExtraSeats;
       const keptExtraSeats = Math.min(
         maxExtra,
         Math.max(0, typeof currentSub?.extraSeats === 'number' ? currentSub.extraSeats : 0),
@@ -299,12 +320,13 @@ export function createAdminRouter(): Router {
         });
         return;
       }
-      const monthlyPriceUsd = catalog.monthly + keptExtraSeats * planDef.extraSeatMonthlyUsd;
+      const monthlyPriceUsd = catalog.monthly + keptExtraSeats * extraSeatMonthlyUsd;
       const [updated] = await db
         .update(s.subscriptions)
         .set({
           planKey: parsed.data.planKey,
           planName: catalog.name,
+          planVersionId: activeVersion?.id ?? null,
           billingCycle: parsed.data.billingCycle,
           seatLimit: catalog.seats + keptExtraSeats,
           extraSeats: keptExtraSeats,
@@ -343,8 +365,8 @@ export function createAdminRouter(): Router {
             .where(eq(s.organizations.id, actor.organizationId));
         }
       }
-      // Align usage meters and allowances to the newly selected plan immediately.
-      const usage = await syncUsageLimits(actor.organizationId, parsed.data.planKey as PlanKey);
+      // Align usage meters and allowances to the newly selected plan version immediately.
+      const usage = await syncUsageLimits(actor.organizationId);
       await appendAuditEvent({
         organizationId: actor.organizationId,
         actorUserId: actor.userId,

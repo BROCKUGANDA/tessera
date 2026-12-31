@@ -1,4 +1,4 @@
-import { BILLING_PLANS, type BillingPlanDef } from '../domain/billingAndTools.ts';
+import { BILLING_PLANS, PUBLIC_PLAN_KEYS, type BillingPlanDef } from '../domain/billingAndTools.ts';
 
 export type SeoPricingPlan = Pick<BillingPlanDef, 'name' | 'monthlyUsd' | 'includedSeats' | 'tagline' | 'activeIntentsLimit' | 'retentionLabel'>;
 
@@ -374,7 +374,7 @@ export function getSeoDocument(pathname: string, pricingPlans?: SeoPricingPlan[]
   const path = normalizePath(pathname);
   const entry = PUBLIC_ROUTES[path];
   if (entry) {
-    const plans = pricingPlans ?? Object.values(BILLING_PLANS);
+    const plans = pricingPlans ?? PUBLIC_PLAN_KEYS.map((key) => BILLING_PLANS[key]);
     const jsonLd: unknown[] = [organizationJsonLd(), websiteJsonLd()];
     if (path === '/') jsonLd.push(softwareJsonLd(plans), faqJsonLd());
     else if (path === '/pricing') jsonLd.push(pricingJsonLd(plans));

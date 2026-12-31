@@ -355,7 +355,20 @@ export async function activateSubscriptionFromTransaction(txId: string, meta: { 
     const [updatedTx] = await txDb.update(s.paystackTransactions).set({ status: 'success', channel: meta.channel || tx.channel, gatewayResponse: meta.gatewayResponse || (tx.mode === 'sandbox' ? 'Approved (synthetic sandbox checkout)' : 'Approved via Paystack'), paidAt }).where(and(eq(s.paystackTransactions.id, tx.id), eq(s.paystackTransactions.status, 'initialized'))).returning();
     if (!updatedTx) throw new Error('Transaction settlement raced with another request.');
     const plan = BILLING_PLANS[(tx.planKey as PlanKey)] ?? BILLING_PLANS.professional;
-    const totalSeats = plan.includedSeats + Math.max(0, tx.extraSeats || 0);
+    const [activePlanVersion] = await txDb
+      .select({ id: s.planVersions.id, includedSeats: s.planVersions.includedSeats })
+      .from(s.planVersions)
+      .where(and(eq(s.planVersions.planKey, plan.key), eq(s.planVersions.active, true)))
+      .orderBy(desc(s.planVersions.version))
+      .limit(1);
+    const [planRow] = await txDb
+      .select({ name: s.plans.name })
+      .from(s.plans)
+      .where(eq(s.plans.key, plan.key))
+      .limit(1);
+    const planName = planRow?.name ?? plan.name;
+    const includedSeats = activePlanVersion?.includedSeats ?? plan.includedSeats;
+    const totalSeats = includedSeats + Math.max(0, tx.extraSeats || 0);
     const monthlyPriceUsd = tx.billingCycle === 'annual' ? Math.max(1, Math.round(tx.amountUsd / 12)) : tx.amountUsd;
     const [existingSub] = await txDb.select().from(s.subscriptions).where(eq(s.subscriptions.organizationId, tx.organizationId)).for('update');
     const previousSubscriptionCode = existingSub?.paystackSubscriptionCode ?? null;
@@ -366,12 +379,6 @@ export async function activateSubscriptionFromTransaction(txId: string, meta: { 
         (existingSub.extraSeats ?? 0) !== (tx.extraSeats || 0) ||
         JSON.stringify(existingSub.addons ?? []) !== JSON.stringify(tx.addons ?? [])),
     );
-    const [activePlanVersion] = await txDb
-      .select({ id: s.planVersions.id })
-      .from(s.planVersions)
-      .where(and(eq(s.planVersions.planKey, plan.key), eq(s.planVersions.active, true)))
-      .orderBy(desc(s.planVersions.version))
-      .limit(1);
     // A previously cancelled / trial-ended subscription row is reactivatable: a paid
     // checkout settles it back to active below (R3-C-02). The old throw here locked
     // every trial-expired or cancelled tenant out after paying.
@@ -384,8 +391,8 @@ export async function activateSubscriptionFromTransaction(txId: string, meta: { 
       if (existingSub && existingSub.renewsAt instanceof Date && existingSub.renewsAt.getTime() > Date.now() && existingSub.planKey === plan.key && existingSub.billingCycle === tx.billingCycle && (existingSub.extraSeats ?? 0) === (tx.extraSeats || 0) && JSON.stringify(existingSub.addons ?? []) === JSON.stringify(tx.addons ?? []) && (existingSub.currency ?? 'USD') === (tx.currency ?? 'USD')) renewsBase = existingSub.renewsAt;
       renewsAt = periodEndAligned(renewsBase, tx.billingCycle === 'annual' ? 12 : 1);
     }
-    if (existingSub) await txDb.update(s.subscriptions).set({ planKey: plan.key, planName: plan.name, planVersionId: activePlanVersion?.id ?? existingSub.planVersionId ?? null, billingCycle: tx.billingCycle, seatLimit: totalSeats, extraSeats: tx.extraSeats || 0, addons: Array.isArray(tx.addons) ? tx.addons : [], currency: tx.currency, monthlyPriceUsd, status: 'active', cancelAtPeriodEnd: false, cancelledReason: null, trialStartAt: null, trialEndsAt: null, currentPeriodStart: paidAt, ...(meta.customerCode ? { paystackCustomerCode: meta.customerCode } : {}), renewsAt, updatedAt: paidAt }).where(eq(s.subscriptions.organizationId, tx.organizationId));
-    else await txDb.insert(s.subscriptions).values({ id: `sub_${crypto.randomBytes(6).toString('hex')}`, organizationId: tx.organizationId, planKey: plan.key, planName: plan.name, planVersionId: activePlanVersion?.id ?? null, billingCycle: tx.billingCycle, seatLimit: totalSeats, seatsUsed: 1, extraSeats: tx.extraSeats || 0, addons: Array.isArray(tx.addons) ? tx.addons : [], currency: tx.currency, monthlyPriceUsd, status: 'active', paystackCustomerCode: meta.customerCode ?? null, currentPeriodStart: paidAt, renewsAt, isDemo: tx.isDemo });
+    if (existingSub) await txDb.update(s.subscriptions).set({ planKey: plan.key, planName, planVersionId: activePlanVersion?.id ?? existingSub.planVersionId ?? null, billingCycle: tx.billingCycle, seatLimit: totalSeats, extraSeats: tx.extraSeats || 0, addons: Array.isArray(tx.addons) ? tx.addons : [], currency: tx.currency, monthlyPriceUsd, status: 'active', cancelAtPeriodEnd: false, cancelledReason: null, trialStartAt: null, trialEndsAt: null, currentPeriodStart: paidAt, ...(meta.customerCode ? { paystackCustomerCode: meta.customerCode } : {}), renewsAt, updatedAt: paidAt }).where(eq(s.subscriptions.organizationId, tx.organizationId));
+    else await txDb.insert(s.subscriptions).values({ id: `sub_${crypto.randomBytes(6).toString('hex')}`, organizationId: tx.organizationId, planKey: plan.key, planName, planVersionId: activePlanVersion?.id ?? null, billingCycle: tx.billingCycle, seatLimit: totalSeats, seatsUsed: 1, extraSeats: tx.extraSeats || 0, addons: Array.isArray(tx.addons) ? tx.addons : [], currency: tx.currency, monthlyPriceUsd, status: 'active', paystackCustomerCode: meta.customerCode ?? null, currentPeriodStart: paidAt, renewsAt, isDemo: tx.isDemo });
     const [orgBefore] = await txDb.select({ planTier: s.organizations.planTier, retentionDays: s.organizations.retentionDays }).from(s.organizations).where(eq(s.organizations.id, tx.organizationId)).limit(1);
     await txDb.update(s.organizations).set({ planTier: plan.key, updatedAt: paidAt }).where(eq(s.organizations.id, tx.organizationId));
     // A self-serve personal workspace (`org_<userId>`) that buys Business or above
@@ -412,10 +419,22 @@ export async function activateSubscriptionFromTransaction(txId: string, meta: { 
     // keeps the org's configured window untouched.
     if (orgBefore && orgBefore.planTier !== plan.key) {
       const currentDays = orgBefore.retentionDays ?? 365;
+      const [retentionFeature] = activePlanVersion
+        ? await txDb
+            .select({ limitValue: s.planFeatures.limitValue })
+            .from(s.planFeatures)
+            .where(and(eq(s.planFeatures.planVersionId, activePlanVersion.id), eq(s.planFeatures.featureKey, 'retention_days')))
+            .limit(1)
+        : [];
       const tierDays =
-        plan.key === 'enterprise' ? planRetentionCapDays('enterprise', paidAt) : PLAN_RETENTION_DAY_CAPS[plan.key as PlanKey] ?? 365;
+        typeof retentionFeature?.limitValue === 'number' && retentionFeature.limitValue > 0
+          ? retentionFeature.limitValue
+          : plan.key === 'enterprise'
+            ? planRetentionCapDays('enterprise', paidAt)
+            : PLAN_RETENTION_DAY_CAPS[plan.key as PlanKey] ?? 365;
       let nextDays = clampRetentionDays(plan.key, currentDays);
       if (tierDays > currentDays) nextDays = Math.min(tierDays, planRetentionCapDays(plan.key, paidAt));
+      else if (tierDays < currentDays) nextDays = Math.max(30, Math.min(nextDays, tierDays));
       if (nextDays !== currentDays) {
         await txDb.update(s.organizations).set({ retentionDays: nextDays, updatedAt: paidAt }).where(eq(s.organizations.id, tx.organizationId));
       }
@@ -440,7 +459,7 @@ export async function activateSubscriptionFromTransaction(txId: string, meta: { 
     }
     const ym = `${paidAt.getUTCFullYear()}${String(paidAt.getUTCMonth() + 1).padStart(2, '0')}`;
     const invoiceNumber = `INV-TSR-${ym}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
-    const [invoice] = await txDb.insert(s.invoices).values({ id: `inv_${crypto.randomBytes(6).toString('hex')}`, organizationId: tx.organizationId, invoiceNumber, amountUsd: typeof meta.chargedAmountUsd === 'number' ? meta.chargedAmountUsd : tx.amountUsd, currency: tx.currency, amountMinor: tx.amountMinor, planName: plan.name, billingCycle: tx.billingCycle, paystackReference: tx.reference, status: 'paid', periodLabel: `${paidAt.toLocaleString('en-US', { month: 'short', year: 'numeric', timeZone: 'UTC' })} · ${tx.billingCycle === 'annual' ? 'Annual' : 'Monthly'}${tx.isDemo ? ' (Sandbox)' : ''}`, issuedAt: paidAt, isDemo: tx.isDemo }).returning();
+    const [invoice] = await txDb.insert(s.invoices).values({ id: `inv_${crypto.randomBytes(6).toString('hex')}`, organizationId: tx.organizationId, invoiceNumber, amountUsd: typeof meta.chargedAmountUsd === 'number' ? meta.chargedAmountUsd : tx.amountUsd, currency: tx.currency, amountMinor: tx.amountMinor, planName, billingCycle: tx.billingCycle, paystackReference: tx.reference, status: 'paid', periodLabel: `${paidAt.toLocaleString('en-US', { month: 'short', year: 'numeric', timeZone: 'UTC' })} · ${tx.billingCycle === 'annual' ? 'Annual' : 'Monthly'}${tx.isDemo ? ' (Sandbox)' : ''}`, issuedAt: paidAt, isDemo: tx.isDemo }).returning();
     if (Array.isArray(tx.addons)) {
       for (const addonKey of tx.addons) {
         if (typeof addonKey !== 'string' || !addonKey) continue;
@@ -457,7 +476,7 @@ export async function activateSubscriptionFromTransaction(txId: string, meta: { 
         }).onConflictDoNothing();
       }
     }
-    return { transaction: updatedTx, invoice: invoice ?? null, alreadyProcessed: false, planName: plan.name, invoiceNumber, totalSeats, previousSubscriptionCode, subscriptionConfigurationChanged };
+    return { transaction: updatedTx, invoice: invoice ?? null, alreadyProcessed: false, planName, invoiceNumber, totalSeats, previousSubscriptionCode, subscriptionConfigurationChanged };
   });
   if (settled.alreadyProcessed) return { transaction: settled.transaction, invoice: settled.invoice, alreadyProcessed: true };
   const tx = settled.transaction;
@@ -474,7 +493,7 @@ export async function activateSubscriptionFromTransaction(txId: string, meta: { 
   // Maintain seatsUsed immediately after settlement.
   await syncSeatsUsed(tx.organizationId).catch((e) => console.error('Seats sync after checkout failed:', e instanceof Error ? e.message : e));
   // Re-align seat allowances and usage meters with the purchased plan immediately.
-  await syncUsageLimits(tx.organizationId, (tx.planKey as PlanKey) ?? 'professional', currentPeriodLabel(), Array.isArray(tx.addons) ? (tx.addons as string[]) : []).catch((e) => console.error('Usage sync after checkout failed:', e instanceof Error ? e.message : e));
+  await syncUsageLimits(tx.organizationId, undefined, currentPeriodLabel(), Array.isArray(tx.addons) ? (tx.addons as string[]) : []).catch((e) => console.error('Usage sync after checkout failed:', e instanceof Error ? e.message : e));
   if (!tx.isDemo && Array.isArray(tx.addons) && (tx.addons as string[]).includes('concierge_onboarding')) {
     await deliverConciergeOnboarding(tx.organizationId, tx.userId).catch((e) => console.error('Concierge onboarding delivery failed:', e instanceof Error ? e.message : e));
   }
@@ -619,6 +638,6 @@ export async function settleSeatPurchaseTransaction(
   // of waiting for the next lifecycle tick; plan/addon config may have changed.
   await syncSeatsUsed(settled.transaction.organizationId).catch((e) => console.error('Seats sync after seat purchase failed:', e instanceof Error ? e.message : e));
   const [subAfter] = await db.select({ planKey: s.subscriptions.planKey, addons: s.subscriptions.addons }).from(s.subscriptions).where(eq(s.subscriptions.organizationId, settled.transaction.organizationId)).limit(1);
-  await syncUsageLimits(settled.transaction.organizationId, (subAfter?.planKey as PlanKey) ?? 'professional', currentPeriodLabel(), Array.isArray(subAfter?.addons) ? (subAfter.addons as string[]) : []).catch((e) => console.error('Usage sync after seat purchase failed:', e instanceof Error ? e.message : e));
+  await syncUsageLimits(settled.transaction.organizationId, undefined, currentPeriodLabel(), Array.isArray(subAfter?.addons) ? (subAfter.addons as string[]) : []).catch((e) => console.error('Usage sync after seat purchase failed:', e instanceof Error ? e.message : e));
   return settled;
 }

@@ -13,7 +13,7 @@ import {
   usageLimitForPlan,
   usageOverLimit,
 } from './entitlements.ts';
-import { BILLING_PLANS } from './billingAndTools.ts';
+import { BILLING_PLANS, PUBLIC_PLAN_KEYS } from './billingAndTools.ts';
 
 test('usage allowances are defined for every metric on every plan and rise with plan tier', () => {
   const tiers = ['professional', 'team', 'network', 'enterprise'] as const;
@@ -62,6 +62,15 @@ test('plan features, seat counts and retention match the public billing catalog'
   assert.equal(PLAN_RETENTION_DAY_CAPS.professional, 90);
   assert.equal(PLAN_RETENTION_DAY_CAPS.network, 730);
   assert.equal(PLAN_ACTIVE_STANDING_INTENTS.team, 40);
+});
+
+test('public plan catalog excludes the grandfathered Network plan and exposes expected tier names', () => {
+  assert.deepEqual([...PUBLIC_PLAN_KEYS], ['free', 'professional', 'team', 'enterprise']);
+  assert.equal(BILLING_PLANS.free.monthlyUsd, 0);
+  assert.equal(BILLING_PLANS.professional.name, 'Pro');
+  assert.equal(BILLING_PLANS.team.name, 'Business');
+  assert.equal(BILLING_PLANS.enterprise.monthlyUsd, null);
+  assert.ok(!PUBLIC_PLAN_KEYS.includes('network' as never));
 });
 
 test('enterprise retention cap handles leap-day starts and non-finite input (R3-D-17)', () => {

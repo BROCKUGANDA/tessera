@@ -20,7 +20,7 @@ const MOBILE_SECONDARY_NAV = [
   { to: '/for-founders', label: 'For Founders' },
   { to: '/for-enterprise', label: 'For Enterprise' },
   { to: '/for-communities', label: 'For Communities' },
-  { to: '/request-demo', label: 'Request a Demo' },
+  { to: '/request-demo', label: 'Enterprise Briefing' },
   { to: '/contact', label: 'Contact' },
 ];
 
@@ -61,7 +61,7 @@ const FOOTER_COLUMNS = [
     heading: 'Company',
     links: [
       { to: '/about', label: 'About Tessera' },
-      { to: '/request-demo', label: 'Request a Demo' },
+      { to: '/request-demo', label: 'Enterprise Briefing' },
       { to: '/contact', label: 'Contact' },
       { to: '/auth/sign-in', label: 'Sign In' },
     ],
