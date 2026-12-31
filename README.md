@@ -144,4 +144,4 @@ Then call `/api/v1/me`, `/api/v1/home`, `/api/v1/org/overview` with `Authorizati
 
 ## License
 
-See [LICENSE](./LICENSE).
+Tessera is proprietary software licensed under the [Tessera Commercial License](./LICENSE). Commercial use, reproduction, modification, distribution or sublicensing requires a valid commercial agreement with AI Azimara or express written authorization; contact licensing@ai-azimara.com for licensing and enterprise@ai-azimara.com for enterprise agreements. Third-party components listed in `package.json` remain governed by their own licenses.
