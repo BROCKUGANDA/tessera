@@ -348,6 +348,36 @@ an easy cost choice. For higher scale, add app CPU/instances within the
 PgBouncer; revisit the DB plan only if Postgres CPU/latency becomes the binding
 constraint.
 
+### HEAD re-verification (2026-12-31, single instance, commit `2ac205f`)
+
+Re-ran the probe against current HEAD code after the day's commercial slices
+(connector delivery in the lifecycle tick, credit-note endpoint, Better Auth
+landing): one production-mode instance (`tsx server.ts`, `SQL_POOL_MAX=16`,
+`SQL_POOL_RESERVE=4` → 12 tenant slots, leader election on) on the local
+Windows host against local PostgreSQL 17, `/api/v1/billing/overview` with
+`--sandbox --xff`, while `/api/health` was sampled every 250 ms.
+
+| Clients | Requests | HTTP 200 | HTTP 503 | Client errors | Req/s | p50 / p95 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 24 | 119 | 119 | 0 | 0 | 10.1 | 2273 / 2838 ms |
+| 96 | 214 | 214 | 0 | 0 | 10.5 | 8803 / 9243 ms |
+| 384 | 637 | 211 | 426 (67% shed) | 0 | 27.8 | 10981 / 11885 ms |
+
+Health sampling across all runs: 139 polls, **0 errors**; `pool.total` peaked at
+15 of 16; **`pool.waiting` never rose above 0** (the slot limiter absorbs the
+queue before the pool does); `concurrency.active` saturated at the 12-slot
+limit while `concurrency.waiting` peaked at 372 under the 384-client run; the
+single instance reported `isLeader:true` on every poll. No client timeouts or
+hangs at any level — overload degraded to fast 503s with `Retry-After: 1`,
+exactly the designed shed path.
+
+Absolute throughput/latency here is **not** comparable to the UpCloud staging
+numbers above: this run used an uncompiled `tsx` process sharing a busy 4-core
+dev host with PostgreSQL and the load generator itself, whereas staging ran a
+built bundle on a dedicated host. The invariant being re-verified at HEAD is
+structural — pool never queues, health never fails, shedding is clean, one
+leader throughout — and it holds. No tuning change was warranted.
+
 ## Operational checks
 
 ```bash
