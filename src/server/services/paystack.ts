@@ -12,6 +12,7 @@ import { isRetryableHttpStatus, withRetry } from './retry.ts';
 import { billingPlanFromVersion, getActivePlanVersion, getPlanVersionById, getPricingRule, listAllAddons } from './commercial/catalog.ts';
 import { postLedgerEvent } from './commercial/ledger.ts';
 import { recordSubscriptionMovement } from './commercial/subscriptionMovements.ts';
+import { normalizeProviderFeeMinor, postProviderFeeJournal } from './commercial/providerFees.ts';
 
 const PAYSTACK_API_BASE = 'https://api.paystack.co';
 
@@ -840,6 +841,7 @@ export async function settleSeatPurchaseTransaction(
     actorUserId?: string | null;
     actorLabel?: string;
     correlationId?: string;
+    providerFeeMinor?: number | null;
   },
 ): Promise<{
   transaction: typeof s.paystackTransactions.$inferSelect;
@@ -856,6 +858,7 @@ export async function settleSeatPurchaseTransaction(
       return { transaction: tx, invoice: inv ?? null, alreadyProcessed: true, seats };
     }
     if (seats <= 0) throw new Error('Seat purchase transaction carries no seats.');
+    const providerFeeMinor = normalizeProviderFeeMinor(meta.providerFeeMinor, Number(tx.amountMinor));
     const paidAt = new Date();
     const [updatedTx] = await txDb
       .update(s.paystackTransactions)
@@ -864,6 +867,7 @@ export async function settleSeatPurchaseTransaction(
         channel: meta.channel || tx.channel,
         gatewayResponse: meta.gatewayResponse || 'Seat purchase settled',
         paidAt,
+        ...(providerFeeMinor !== null ? { providerFeeMinor } : {}),
       })
       .where(and(eq(s.paystackTransactions.id, tx.id), eq(s.paystackTransactions.status, 'initialized')))
       .returning();
@@ -947,6 +951,14 @@ export async function settleSeatPurchaseTransaction(
         { account: 'subscription_revenue', creditMinor: Number(settled.transaction.amountMinor), description: `Extra seats ${settled.invoice.invoiceNumber}` },
       ],
     }).catch((e) => console.error('Seat purchase ledger posting failed:', e instanceof Error ? e.message : e));
+    if (!settled.transaction.isDemo && Number(settled.transaction.providerFeeMinor || 0) > 0) {
+      await postProviderFeeJournal({
+        organizationId: settled.transaction.organizationId,
+        reference: settled.transaction.reference,
+        currency: settled.transaction.currency,
+        feeMinor: Number(settled.transaction.providerFeeMinor),
+      }).catch((e) => console.error('Seat purchase fee ledger posting failed:', e instanceof Error ? e.message : e));
+    }
   }
   await appendAuditEvent({
     organizationId: settled.transaction.organizationId,

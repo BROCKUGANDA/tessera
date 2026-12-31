@@ -28,6 +28,7 @@ import { disputeResolutionLost, recoveredAmountForReference, revokeSubscriptionA
 import { fulfilMarketplacePurchaseInTransaction } from '../services/commercial/marketplaceFulfilment.ts';
 import { getAutoTopupSettings, saveAutoTopupMandate } from '../services/commercial/autoTopup.ts';
 import { recordSubscriptionMovement } from '../services/commercial/subscriptionMovements.ts';
+import { normalizeProviderFeeMinor, postProviderFeeJournal } from '../services/commercial/providerFees.ts';
 import { activateSubscriptionFromTransaction, chargedUsdFromMinor, disablePaystackSubscription, enablePaystackSubscription, ensurePaystackPlan, expectedRenewalCharge, getPaystackMode, getPaystackSecret, getPaystackWebhookSecret, isPaystackConfigured, livePaystackInitializationAllowed, parsePaystackPlanName, paystackPlanName, periodEndAligned, settleSeatPurchaseTransaction, splitPaystackSubscriptionCode, verifyPaystackTransaction } from '../services/paystack.ts';
 import { getPaymentProvider } from '../services/commercial/paystackProvider.ts';
 import { billingPlanFromVersion, getActivePlanVersion, getAddonCatalog, getPlanVersionById, getPricingRule, listCurrencyRates, listPublicPlans, resolveCurrency } from '../services/commercial/catalog.ts';
@@ -343,6 +344,7 @@ async function applySeatPurchaseWebhook(input: SeatPurchaseWebhookInput): Promis
       channel: webhookString(input.data['channel']) || tx.channel,
       gatewayResponse: webhookString(input.data['gateway_response']) || 'Webhook charge.success',
       actorLabel: 'Paystack Webhook',
+      providerFeeMinor: normalizeProviderFeeMinor(input.data['fees'], Number(tx.amountMinor)),
     });
     await db.update(s.webhookEvents).set({ organizationId: tx.organizationId, status: 'processed', payloadSummary: `charge.success · seat purchase ref ${tx.reference}` }).where(eq(s.webhookEvents.id, input.eventId));
     return { organizationId: tx.organizationId, applied: true, response: { status: 200, body: { received: true } } };
@@ -366,7 +368,7 @@ type OneOffSettlementResult =
  */
 async function settleCreditPurchaseTransaction(
   tx: typeof s.paystackTransactions.$inferSelect,
-  input: { paid: number; currency: string },
+  input: { paid: number; currency: string; feeMinor?: number | null },
 ): Promise<OneOffSettlementResult> {
   if (input.currency !== tx.currency.toUpperCase() || input.paid !== Number(tx.amountMinor)) {
     return { ok: false, organizationId: tx.organizationId, status: 502, error: 'Credit purchase amount does not match initialized transaction; retryable.' };
@@ -379,6 +381,7 @@ async function settleCreditPurchaseTransaction(
   // webhook event processed) without granting credits or posting a ledger row
   // a second time.
   if (tx.status === 'success') return { ok: true, organizationId: tx.organizationId, alreadySettled: true };
+  const providerFeeMinor = normalizeProviderFeeMinor(input.feeMinor, Number(tx.amountMinor));
   const packageId = Array.isArray(tx.addons) && typeof tx.addons[0] === 'string' ? tx.addons[0] : '';
   // Honor the grant terms snapshotted into the server-created transaction at
   // checkout. Admin edits to the package after the customer paid must not
@@ -419,7 +422,7 @@ async function settleCreditPurchaseTransaction(
     referenceType: 'paystack_transaction',
     referenceId: tx.reference,
   });
-  await db.update(s.paystackTransactions).set({ status: 'success', paidAt: new Date(), gatewayResponse: 'Credit purchase settled via Paystack' }).where(and(eq(s.paystackTransactions.id, tx.id), ne(s.paystackTransactions.status, 'success')));
+  await db.update(s.paystackTransactions).set({ status: 'success', paidAt: new Date(), gatewayResponse: 'Credit purchase settled via Paystack', ...(providerFeeMinor !== null ? { providerFeeMinor } : {}) }).where(and(eq(s.paystackTransactions.id, tx.id), ne(s.paystackTransactions.status, 'success')));
   if (!tx.isDemo) {
     await postLedgerEvent({
       organizationId: tx.organizationId,
@@ -432,14 +435,17 @@ async function settleCreditPurchaseTransaction(
         { account: 'deferred_revenue', creditMinor: Number(tx.amountMinor), description: `Credit package ${packageName}` },
       ],
     }).catch((e) => console.error('Credit purchase ledger posting failed:', e instanceof Error ? e.message : e));
+    if (providerFeeMinor && providerFeeMinor > 0) {
+      await postProviderFeeJournal({ organizationId: tx.organizationId, reference: tx.reference, currency: tx.currency, feeMinor: providerFeeMinor }).catch((e) => console.error('Credit purchase fee ledger posting failed:', e instanceof Error ? e.message : e));
+    }
   }
   return { ok: true, organizationId: tx.organizationId, alreadySettled: false };
 }
 
-async function applyCreditPurchaseWebhook(input: { reference: string; paid: number; currency: string; eventId: string }): Promise<{ organizationId: string | null; applied: boolean; response: { status: number; body: unknown } }> {
+async function applyCreditPurchaseWebhook(input: { reference: string; paid: number; currency: string; eventId: string; feeMinor?: number | null }): Promise<{ organizationId: string | null; applied: boolean; response: { status: number; body: unknown } }> {
   const [tx] = await db.select().from(s.paystackTransactions).where(eq(s.paystackTransactions.reference, input.reference)).limit(1);
   if (!tx) return { organizationId: null, applied: false, response: { status: 502, body: { received: true, rejected: true, error: 'Credit purchase transaction not found; retryable.' } } };
-  const outcome = await settleCreditPurchaseTransaction(tx, { paid: input.paid, currency: input.currency });
+  const outcome = await settleCreditPurchaseTransaction(tx, { paid: input.paid, currency: input.currency, feeMinor: input.feeMinor });
   if (!outcome.ok) {
     await db.update(s.webhookEvents).set({ status: 'rejected', organizationId: outcome.organizationId, payloadSummary: `Rejected credit purchase: ${outcome.error}` }).where(eq(s.webhookEvents.id, input.eventId));
     return { organizationId: outcome.organizationId, applied: false, response: { status: outcome.status, body: { received: true, rejected: true, error: outcome.error } } };
@@ -457,7 +463,7 @@ async function applyCreditPurchaseWebhook(input: { reference: string; paid: numb
  */
 async function settleMarketplacePurchaseTransaction(
   tx: typeof s.paystackTransactions.$inferSelect,
-  input: { paid: number; currency: string },
+  input: { paid: number; currency: string; feeMinor?: number | null },
   actor?: { userId: string | null; displayName: string },
 ): Promise<OneOffSettlementResult> {
   if (input.currency !== tx.currency.toUpperCase() || input.paid !== Number(tx.amountMinor)) {
@@ -468,6 +474,7 @@ async function settleMarketplacePurchaseTransaction(
   }
   // Verify may already have settled this transaction before the webhook lands.
   if (tx.status === 'success') return { ok: true, organizationId: tx.organizationId, alreadySettled: true };
+  const providerFeeMinor = normalizeProviderFeeMinor(input.feeMinor, Number(tx.amountMinor));
   const listingId = Array.isArray(tx.addons) && typeof tx.addons[0] === 'string' ? tx.addons[0] : '';
   const [listing] = listingId ? await db.select().from(s.marketplaceListings).where(eq(s.marketplaceListings.id, listingId)).limit(1) : [];
   // The listing was approved and priced when the server initialized this
@@ -478,7 +485,7 @@ async function settleMarketplacePurchaseTransaction(
   }
   await db.transaction(async (txDb) => {
     await txDb.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`marketplace-purchase:${tx.reference}`}))`);
-    await txDb.update(s.paystackTransactions).set({ status: 'success', paidAt: new Date(), gatewayResponse: 'Marketplace purchase settled via Paystack' }).where(and(eq(s.paystackTransactions.id, tx.id), ne(s.paystackTransactions.status, 'success')));
+    await txDb.update(s.paystackTransactions).set({ status: 'success', paidAt: new Date(), gatewayResponse: 'Marketplace purchase settled via Paystack', ...(providerFeeMinor !== null ? { providerFeeMinor } : {}) }).where(and(eq(s.paystackTransactions.id, tx.id), ne(s.paystackTransactions.status, 'success')));
     const [existingPurchase] = await txDb.select().from(s.marketplacePurchases).where(eq(s.marketplacePurchases.providerReference, tx.reference)).limit(1);
     let purchase = existingPurchase;
     if (!existingPurchase) {
@@ -488,15 +495,18 @@ async function settleMarketplacePurchaseTransaction(
   });
   if (!tx.isDemo) {
     await postLedgerEvent({ organizationId: tx.organizationId, referenceType: 'payment', referenceId: tx.reference, currency: tx.currency, idempotencyKey: `marketplace-purchase:${tx.reference}`, entries: [{ account: 'cash', debitMinor: Number(tx.amountMinor), description: `Marketplace purchase ${tx.reference}` }, { account: 'marketplace_revenue', creditMinor: Number(tx.amountMinor), description: listing.name }] }).catch((e) => console.error('Marketplace ledger posting failed:', e instanceof Error ? e.message : e));
+    if (providerFeeMinor && providerFeeMinor > 0) {
+      await postProviderFeeJournal({ organizationId: tx.organizationId, reference: tx.reference, currency: tx.currency, feeMinor: providerFeeMinor }).catch((e) => console.error('Marketplace fee ledger posting failed:', e instanceof Error ? e.message : e));
+    }
   }
   await appendAuditEvent({ organizationId: tx.organizationId, actorUserId: actor?.userId ?? null, actorLabel: actor?.displayName ?? 'Paystack Webhook', action: 'billing.marketplace_purchase_settled', resourceType: 'marketplace_purchase', resourceId: tx.reference, summary: `Marketplace purchase ${listing.name} settled.`, isDemo: tx.isDemo });
   return { ok: true, organizationId: tx.organizationId, alreadySettled: false };
 }
 
-async function applyMarketplacePurchaseWebhook(input: { reference: string; paid: number; currency: string; eventId: string }): Promise<{ organizationId: string | null; applied: boolean; response: { status: number; body: unknown } }> {
+async function applyMarketplacePurchaseWebhook(input: { reference: string; paid: number; currency: string; eventId: string; feeMinor?: number | null }): Promise<{ organizationId: string | null; applied: boolean; response: { status: number; body: unknown } }> {
   const [tx] = await db.select().from(s.paystackTransactions).where(eq(s.paystackTransactions.reference, input.reference)).limit(1);
   if (!tx) return { organizationId: null, applied: false, response: { status: 502, body: { received: true, rejected: true, error: 'Marketplace purchase transaction not found; retryable.' } } };
-  const outcome = await settleMarketplacePurchaseTransaction(tx, { paid: input.paid, currency: input.currency });
+  const outcome = await settleMarketplacePurchaseTransaction(tx, { paid: input.paid, currency: input.currency, feeMinor: input.feeMinor });
   if (!outcome.ok) {
     await db.update(s.webhookEvents).set({ status: 'rejected', organizationId: outcome.organizationId, payloadSummary: `Rejected marketplace purchase: ${outcome.error}` }).where(eq(s.webhookEvents.id, input.eventId));
     return { organizationId: outcome.organizationId, applied: false, response: { status: outcome.status, body: { received: true, rejected: true, error: outcome.error } } };
@@ -625,18 +635,19 @@ export function createPaystackWebhookHandler() {
         const resolved = await resolveOrg(); orgId = resolved.organizationId;
         if (eventType === 'charge.success') {
           const paid = Number(data['amount'] || 0); const currency = String(data['currency'] || '').toUpperCase();
+          const feeMinor = normalizeProviderFeeMinor(data['fees'], paid);
           if (reference && reference.startsWith('TSR-SEAT')) {
             const seatOutcome = await applySeatPurchaseWebhook({ reference, paid, currency, eventId, data, customer, auth });
             orgId = seatOutcome.organizationId;
             return seatOutcome.response;
           }
           if (reference && reference.startsWith('TSR-CREDIT')) {
-            const creditOutcome = await applyCreditPurchaseWebhook({ reference, paid, currency, eventId });
+            const creditOutcome = await applyCreditPurchaseWebhook({ reference, paid, currency, eventId, feeMinor });
             orgId = creditOutcome.organizationId;
             return creditOutcome.response;
           }
           if (reference && reference.startsWith('TSR-MKT-')) {
-            const marketplaceOutcome = await applyMarketplacePurchaseWebhook({ reference, paid, currency, eventId });
+            const marketplaceOutcome = await applyMarketplacePurchaseWebhook({ reference, paid, currency, eventId, feeMinor });
             orgId = marketplaceOutcome.organizationId;
             return marketplaceOutcome.response;
           }
@@ -1667,8 +1678,8 @@ export function createBillingRouter(): Router {
         // one-off payment and double-settle when the webhook arrives).
         if (tx.planKey === 'credit' || tx.planKey === 'marketplace') {
           const outcome = tx.planKey === 'credit'
-            ? await settleCreditPurchaseTransaction(tx, { paid: verified.amount, currency: verified.currency })
-            : await settleMarketplacePurchaseTransaction(tx, { paid: verified.amount, currency: verified.currency }, { userId: actor.userId, displayName: actor.displayName });
+            ? await settleCreditPurchaseTransaction(tx, { paid: verified.amount, currency: verified.currency, feeMinor: verified.feeMinor })
+            : await settleMarketplacePurchaseTransaction(tx, { paid: verified.amount, currency: verified.currency, feeMinor: verified.feeMinor }, { userId: actor.userId, displayName: actor.displayName });
           if (!outcome.ok) {
             res.status(outcome.status).json({ verified: false, status: 'rejected', error: outcome.error });
             return;
@@ -1692,6 +1703,7 @@ export function createBillingRouter(): Router {
               actorUserId: actor.userId,
               actorLabel: actor.displayName,
               correlationId: req.correlationId,
+              providerFeeMinor: verified.feeMinor ?? null,
             })
           : await activateSubscriptionFromTransaction(tx.id, {
               actorUserId: actor.userId,

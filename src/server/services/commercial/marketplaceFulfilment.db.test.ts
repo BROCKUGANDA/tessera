@@ -159,6 +159,7 @@ test('marketplace entitlement fulfilment is idempotent, manual listings remain a
         currency: 'USD',
         channel: 'card',
         gateway_response: 'Successful',
+        fees: 100,
         metadata: { organization_id: orgId, marketplace_listing_id: autoListingId },
       },
     });
@@ -178,6 +179,15 @@ test('marketplace entitlement fulfilment is idempotent, manual listings remain a
     assert.ok(settledPurchase.rows[0]?.entitlement_id);
     const webhookEntitlement = await pool.query(`SELECT enabled, feature_key FROM entitlements WHERE id = $1`, [settledPurchase.rows[0]?.entitlement_id]);
     assert.deepEqual(webhookEntitlement.rows[0], { enabled: true, feature_key: 'apiKeysWebhooks' });
+    const feeJournal = await pool.query(
+      `SELECT account, debit_minor::text AS debit, credit_minor::text AS credit
+       FROM financial_ledger_entries WHERE organization_id = $1 AND reference_type = 'payment_fee' ORDER BY account`,
+      [orgId],
+    );
+    assert.deepEqual(feeJournal.rows, [
+      { account: 'cash', debit: '0', credit: '100' },
+      { account: 'provider_fees', debit: '100', credit: '0' },
+    ]);
   } finally {
     if (server) await new Promise<void>((resolve) => server!.close(() => resolve()));
     await cleanup(orgId, listingIds);
