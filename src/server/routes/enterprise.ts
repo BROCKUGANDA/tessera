@@ -931,6 +931,7 @@ export function createEnterpriseRouter(): Router {
         correlationId: req.correlationId,
         isDemo: actor.isSandbox,
       });
+      let invitationEmailQueued = false;
       if (!actor.isSandbox) {
         const [orgRow] = await db
           .select({ name: s.organizations.name })
@@ -939,7 +940,9 @@ export function createEnterpriseRouter(): Router {
           .limit(1);
         const orgName = orgRow?.name || 'Tessera Workspace';
         const roleLabel = created.roleKey.replace(/_/g, ' ');
-        fireAndForget('invitation-user', () => sendInvitationEmail(created.email, orgName, inviteUrl, actor.displayName, roleLabel));
+        // R3-E-11: await the durable outbox enqueue instead of hiding a failed
+        // enqueue in fireAndForget; the response states whether mail was queued.
+        invitationEmailQueued = await sendInvitationEmail(created.email, orgName, inviteUrl, actor.displayName, roleLabel);
         fireAndForget('invitation-founder', () =>
           sendOpsNotificationEmail(
             supportOpsEmail(),
@@ -954,7 +957,7 @@ export function createEnterpriseRouter(): Router {
           ),
         );
       }
-      res.status(201).json({ invitation: created, inviteUrl });
+      res.status(201).json({ invitation: created, inviteUrl, emailQueued: invitationEmailQueued });
     } catch {
       res.status(500).json({ error: 'Unable to create invitation.' });
     }

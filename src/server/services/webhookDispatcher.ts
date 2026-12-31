@@ -9,8 +9,9 @@ import { decryptWebhookSecret } from './webhookSecrets.ts';
 // ---------------------------------------------------------------------------
 // Outbound org-webhook dispatch. Every subscribed org event is POSTed to each
 // active endpoint whose events list contains the event type. The payload is
-// signed X-Tessera-Signature: sha256=<HMAC-SHA256(secret, payload)> and carries
-// X-Tessera-Timestamp (ms epoch) + X-Tessera-Nonce so receivers can run their
+// signed X-Tessera-Signature: sha256=<HMAC-SHA256(secret, timestamp.nonce.event.payload)> and carries
+// X-Tessera-Timestamp (ms epoch) + X-Tessera-Nonce + X-Tessera-Event so receivers
+// can verify all headers and reject replays.
 // own replay-window check. Failed deliveries retry with backoff; every attempt
 // is recorded as a webhook_deliveries row.
 // ---------------------------------------------------------------------------
@@ -79,7 +80,9 @@ async function postOnce(ep: WebhookEndpointLike, envelope: string, eventType: st
   }
   const timestamp = Date.now();
   const nonce = crypto.randomBytes(12).toString('hex');
-  const sig = crypto.createHmac('sha256', secret).update(envelope).digest('hex');
+  // R3-E-12: bind timestamp, nonce and event type into the signature so those
+  // headers cannot be replayed or altered independently of the signed body.
+  const sig = crypto.createHmac('sha256', secret).update(`${timestamp}.${nonce}.${eventType}.${envelope}`).digest('hex');
   const started = Date.now();
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), WEBHOOK_DISPATCH_TIMEOUT_MS);
@@ -94,6 +97,7 @@ async function postOnce(ep: WebhookEndpointLike, envelope: string, eventType: st
       headers: {
         'Content-Type': 'application/json',
         'X-Tessera-Signature': `sha256=${sig}`,
+        'X-Tessera-Signature-Version': 'v2',
         'X-Tessera-Timestamp': String(timestamp),
         'X-Tessera-Nonce': nonce,
         'X-Tessera-Event': eventType,
