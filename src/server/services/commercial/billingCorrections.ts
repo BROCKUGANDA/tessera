@@ -4,7 +4,8 @@ import { db } from '../../../db/index.ts';
 import * as s from '../../../db/schema.ts';
 import { appendAuditEvent } from '../audit.ts';
 import { syncSeatsUsed } from '../entitlements.ts';
-import { disablePaystackSubscription, splitPaystackSubscriptionCode } from '../paystack.ts';
+import { disablePaystackSubscription } from '../paystack.ts';
+import { resolveSubscriptionCodeAndToken } from './paystackCredentials.ts';
 import { issueCreditNoteInTransaction } from './invoicing.ts';
 import { recordSubscriptionMovement } from './subscriptionMovements.ts';
 import { cancelRevenueSchedulesForOrganization } from './revenueRecognition.ts';
@@ -87,12 +88,13 @@ export async function revokeSubscriptionAfterFullRecovery(
   actorLabel = 'Paystack Webhook',
 ): Promise<void> {
   try {
-    const [sub] = await db.select({ paystackSubscriptionCode: s.subscriptions.paystackSubscriptionCode }).from(s.subscriptions).where(eq(s.subscriptions.organizationId, organizationId)).limit(1);
-    if (sub?.paystackSubscriptionCode) {
-      const parsed = splitPaystackSubscriptionCode(sub.paystackSubscriptionCode);
-      if (parsed) {
-        await disablePaystackSubscription({ code: parsed.code, emailToken: parsed.token }).catch(() => undefined);
-      }
+    const [sub] = await db.select({
+      paystackSubscriptionCode: s.subscriptions.paystackSubscriptionCode,
+      paystackEmailTokenEnc: s.subscriptions.paystackEmailTokenEnc,
+    }).from(s.subscriptions).where(eq(s.subscriptions.organizationId, organizationId)).limit(1);
+    const parsed = sub ? resolveSubscriptionCodeAndToken(sub) : null;
+    if (parsed) {
+      await disablePaystackSubscription({ code: parsed.code, emailToken: parsed.token }).catch(() => undefined);
     }
     // A full recovery revokes prepaid time now: push renewsAt into the past so
     // the subscription gate blocks access immediately instead of keeping the

@@ -85,6 +85,9 @@ export const auth = betterAuth({
   secret: process.env["BETTER_AUTH_SECRET"] || process.env["SESSION_SECRET"],
   trustedOrigins: trustedOrigins(),
   advanced: {
+    // Explicit Secure cookie flag in production; local HTTP development keeps
+    // non-Secure cookies so sign-in still works without TLS termination.
+    useSecureCookies: process.env["NODE_ENV"] === "production",
     database: {
       // Join related auth rows (e.g. session -> user) in one query. Requires
       // the Drizzle relations exported from src/db/schema.ts.

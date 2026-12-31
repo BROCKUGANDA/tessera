@@ -2,6 +2,7 @@
 import {
   encryptWebhookSecret,
   decryptWebhookSecret,
+  OAUTH_CLIENT_SECRET_PURPOSE,
 } from './webhookSecrets.ts';
 import { appendAuditEvent } from './audit.ts';
 import { validateExternalUrl, assertSafeOutboundUrl, safeOutboundFetch } from '../../domain/securityGuards.ts';
@@ -106,11 +107,11 @@ export function oauthCacheSize(): number {
 }
 
 export function encryptOauthClientSecret(plaintext: string): string {
-  return encryptWebhookSecret(plaintext);
+  return encryptWebhookSecret(plaintext, OAUTH_CLIENT_SECRET_PURPOSE);
 }
 
 export function decryptOauthClientSecret(stored: string): string | null {
-  return decryptWebhookSecret(stored);
+  return decryptWebhookSecret(stored, OAUTH_CLIENT_SECRET_PURPOSE);
 }
 
 function ttlMsFromExpiresIn(expiresIn: unknown): number {
@@ -205,10 +206,9 @@ async function fetchDiscoveryDoc(url: string): Promise<{ ok: boolean; status: nu
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 5000);
   try {
-    const res = await fetch(url, {
+    const res = await safeOutboundFetch(url, {
       method: 'GET',
       headers: { Accept: 'application/json' },
-      redirect: 'manual',
       signal: controller.signal,
     });
     if (res.status >= 300 && res.status < 400) return { ok: false, status: res.status };
@@ -246,8 +246,14 @@ async function discoverPeerTokenEndpoint(tokenEndpoint: string, agentCardUrl: st
   // Fallback: the registered agent card may declare the token endpoint.
   const candidates: string[] = [];
   if (agentCardUrl) {
-    const card = await fetchDiscoveryDoc(agentCardUrl);
-    if (card.ok) collectTokenEndpoints(card.json, candidates);
+    const cardCheck = validateExternalUrl(agentCardUrl);
+    if (cardCheck.ok) {
+      const safeCard = await assertSafeOutboundUrl(agentCardUrl);
+      if (safeCard.ok) {
+        const card = await fetchDiscoveryDoc(agentCardUrl);
+        if (card.ok) collectTokenEndpoints(card.json, candidates);
+      }
+    }
   }
   if (candidates.length > 0) return { ok: true, tokenEndpoints: candidates };
   return { ok: false, tokenEndpoints: [], reason: doc.ok ? 'discovery document lists no token endpoint' : 'discovery document unavailable' };

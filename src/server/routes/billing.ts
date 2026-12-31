@@ -30,7 +30,8 @@ import { getAutoTopupSettings, saveAutoTopupMandate } from '../services/commerci
 import { recordSubscriptionMovement } from '../services/commercial/subscriptionMovements.ts';
 import { normalizeProviderFeeMinor, postProviderFeeJournal } from '../services/commercial/providerFees.ts';
 import { createCreditRecognitionScheduleInTransaction } from '../services/commercial/creditRecognition.ts';
-import { activateSubscriptionFromTransaction, chargedUsdFromMinor, disablePaystackSubscription, enablePaystackSubscription, ensurePaystackPlan, expectedRenewalCharge, getPaystackMode, getPaystackSecret, getPaystackWebhookSecret, isPaystackConfigured, livePaystackInitializationAllowed, parsePaystackPlanName, paystackPlanName, periodEndAligned, settleSeatPurchaseTransaction, splitPaystackSubscriptionCode, verifyPaystackTransaction } from '../services/paystack.ts';
+import { activateSubscriptionFromTransaction, chargedUsdFromMinor, disablePaystackSubscription, enablePaystackSubscription, ensurePaystackPlan, expectedRenewalCharge, getPaystackMode, getPaystackSecret, getPaystackWebhookSecret, isPaystackConfigured, livePaystackInitializationAllowed, parsePaystackPlanName, paystackPlanName, periodEndAligned, settleSeatPurchaseTransaction, verifyPaystackTransaction } from '../services/paystack.ts';
+import { protectSubscriptionCredentials, resolveSubscriptionCodeAndToken, subscriptionEmailTokenHash } from '../services/commercial/paystackCredentials.ts';
 import { getPaymentProvider } from '../services/commercial/paystackProvider.ts';
 import { billingPlanFromVersion, getActivePlanVersion, getAddonCatalog, getPlanVersionById, getPricingRule, listCurrencyRates, listPublicPlans, resolveCurrency } from '../services/commercial/catalog.ts';
 import { getCreditPackage, getWallet, grantCredits, listCreditPackages, listCreditTransactions } from '../services/commercial/credits.ts';
@@ -632,8 +633,18 @@ export function createPaystackWebhookHandler() {
             }
           }
           const subCode = webhookString(data['subscription_code']);
-          if (subCode) {
-            const [sub] = await withWebhookResolve(() => bypassScope(() => db.select().from(s.subscriptions).where(or(eq(s.subscriptions.paystackSubscriptionCode, subCode), like(s.subscriptions.paystackSubscriptionCode, `${subCode}|%`)))));
+          const emailToken = webhookString(data['email_token']);
+          if (subCode || emailToken) {
+            const subscriptionLookup = [
+              ...(subCode ? [eq(s.subscriptions.paystackSubscriptionCode, subCode), like(s.subscriptions.paystackSubscriptionCode, `${subCode}|%`)] : []),
+              ...(emailToken
+                ? [
+                    eq(s.subscriptions.paystackEmailTokenHash, subscriptionEmailTokenHash(emailToken)),
+                    like(s.subscriptions.paystackSubscriptionCode, `%|${emailToken}`),
+                  ]
+                : []),
+            ];
+            const [sub] = await withWebhookResolve(() => bypassScope(() => db.select().from(s.subscriptions).where(or(...subscriptionLookup))));
             if (sub) { await scopeCandidate(sub.organizationId); return { organizationId: sub.organizationId, subscription: sub }; }
           }
           const custCode = webhookString(customer['customer_code']);
@@ -712,7 +723,7 @@ export function createPaystackWebhookHandler() {
           }
         } else if (eventType === 'subscription.create' && resolved.organizationId) {
           const subCode = webhookString(data['subscription_code']); const token = webhookString(data['email_token']); const next = webhookString(data['next_payment_date']); const nextDate = next && !Number.isNaN(new Date(next).getTime()) ? new Date(next) : null;
-          if (subCode) await db.update(s.subscriptions).set({ paystackSubscriptionCode: token ? `${subCode}|${token}` : subCode, ...(webhookString(customer['customer_code']) ? { paystackCustomerCode: webhookString(customer['customer_code']) } : {}), ...(nextDate ? { renewsAt: nextDate } : {}), updatedAt: new Date() }).where(eq(s.subscriptions.organizationId, resolved.organizationId));
+          if (subCode) await db.update(s.subscriptions).set({ ...(token ? protectSubscriptionCredentials(subCode, token) : { paystackSubscriptionCode: subCode }), ...(webhookString(customer['customer_code']) ? { paystackCustomerCode: webhookString(customer['customer_code']) } : {}), ...(nextDate ? { renewsAt: nextDate } : {}), updatedAt: new Date() }).where(eq(s.subscriptions.organizationId, resolved.organizationId));
         } else if (eventType === 'subscription.not_renew' && resolved.organizationId) await db.update(s.subscriptions).set({ cancelAtPeriodEnd: true, updatedAt: new Date() }).where(eq(s.subscriptions.organizationId, resolved.organizationId));
         else if (eventType === 'subscription.enable' && resolved.organizationId) {
           await db.transaction(async (tx) => {
@@ -1890,8 +1901,8 @@ export function createBillingRouter(): Router {
       // Merchant cancel must stop Paystack subscription renewals at period end;
       // without disabling the remote subscription the next renewal charge would
       // silently undo the scheduled cancellation.
-      if (!actor.isSandbox && updated.paystackSubscriptionCode) {
-        const parsed = splitPaystackSubscriptionCode(updated.paystackSubscriptionCode);
+      if (!actor.isSandbox) {
+        const parsed = resolveSubscriptionCodeAndToken(updated);
         if (parsed) {
           const disabled = await disablePaystackSubscription({ code: parsed.code, emailToken: parsed.token }).catch(() => ({ disabled: false, message: 'Paystack disable request failed' }));
           if (!disabled.disabled) {
@@ -1948,8 +1959,8 @@ export function createBillingRouter(): Router {
       // The cancel route disables the remote Paystack subscription, so a local-only
       // resume would leave the tenant without renewals (free access) or locked out of a
       // cancelled row. Re-enable remotely first, then clear the local flags (R3-C-03).
-      if (!actor.isSandbox && existing.paystackSubscriptionCode) {
-        const parsed = splitPaystackSubscriptionCode(existing.paystackSubscriptionCode);
+      if (!actor.isSandbox) {
+        const parsed = resolveSubscriptionCodeAndToken(existing);
         if (parsed) {
           const enabled = await enablePaystackSubscription({ code: parsed.code, emailToken: parsed.token }).catch(() => ({ enabled: false, message: 'Paystack enable request failed' }));
           if (!enabled.enabled) {

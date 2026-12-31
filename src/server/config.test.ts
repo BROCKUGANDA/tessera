@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseTrustProxy, validateProductionConfig } from './config.ts';
+import { resolvePgSsl } from '../db/ssl.ts';
 
 const validProductionConfig = {
   NODE_ENV: 'production',
@@ -8,6 +9,7 @@ const validProductionConfig = {
   SQL_USER: 'tessera_app',
   SQL_PASSWORD: 'local-test-password',
   SQL_DB_NAME: 'tessera',
+  SQL_SSL: 'require',
   SESSION_SECRET: 'test-session-secret-with-at-least-32-chars',
   APP_URL: 'https://tessera.aiazimara.com',
   CORS_ORIGIN: 'https://tessera.aiazimara.com,https://admin.aiazimara.com',
@@ -74,6 +76,32 @@ test('production configuration rejects weak encryption keys (R3-A-10)', () => {
   assert.ok(errors.includes('WEBHOOK_SECRET_ENCRYPTION_KEY must be at least 32 characters'));
 });
 
+test('production configuration requires TLS for the database connection', () => {
+  for (const value of [undefined, '', 'false', 'disable', 'prefer', 'invalid']) {
+    const errors = validateProductionConfig({
+      ...validProductionConfig,
+      ...(value === undefined ? { SQL_SSL: undefined } : { SQL_SSL: value }),
+    }).join('\n');
+    assert.ok(errors.includes('SQL_SSL'), `SQL_SSL=${String(value)} should be rejected`);
+  }
+  for (const value of ['require', 'verify-ca', 'verify-full', 'VERIFY-FULL']) {
+    assert.deepEqual(validateProductionConfig({ ...validProductionConfig, SQL_SSL: value }), [], value);
+  }
+});
+
+test('production configuration rejects key reuse and short previous keys', () => {
+  const reused = validateProductionConfig({
+    ...validProductionConfig,
+    MFA_SECRET_ENCRYPTION_KEY: validProductionConfig.WEBHOOK_SECRET_ENCRYPTION_KEY,
+  }).join('\n');
+  assert.ok(reused.includes('must be different values'));
+  const shortPrevious = validateProductionConfig({
+    ...validProductionConfig,
+    WEBHOOK_SECRET_ENCRYPTION_KEY_PREVIOUS: 'short',
+  }).join('\n');
+  assert.ok(shortPrevious.includes('WEBHOOK_SECRET_ENCRYPTION_KEY_PREVIOUS must be at least 32 characters'));
+});
+
 test('non-production configuration retains local development defaults', () => {
   assert.deepEqual(validateProductionConfig({
     NODE_ENV: 'development',
@@ -98,4 +126,20 @@ test('TRUST_PROXY parsing keeps false-like values disabled and only enables expl
   assert.equal(parseTrustProxy('2'), 2);
   assert.equal(parseTrustProxy('true'), true);
   assert.equal(parseTrustProxy('TRUE'), true);
+});
+
+test('database TLS resolver requires TLS 1.2+ and honors certificate modes/CA', () => {
+  assert.equal(resolvePgSsl(undefined), undefined);
+  assert.equal(resolvePgSsl('false'), undefined);
+  assert.equal(resolvePgSsl('disable'), undefined);
+  const required = resolvePgSsl('require');
+  assert.equal(required && required.rejectUnauthorized, false);
+  assert.equal(required && required.minVersion, 'TLSv1.2');
+  const verified = resolvePgSsl('verify-full');
+  assert.equal(verified && verified.rejectUnauthorized, true);
+  assert.equal(verified && verified.minVersion, 'TLSv1.2');
+  assert.equal(verified && 'ca' in verified ? verified.ca : undefined, undefined);
+  const withCa = resolvePgSsl('verify-ca', '-----BEGIN CERTIFICATE-----\\nTEST\\n-----END CERTIFICATE-----');
+  assert.equal(withCa && withCa.rejectUnauthorized, true);
+  assert.match(String(withCa && 'ca' in withCa ? withCa.ca : ''), /BEGIN CERTIFICATE/);
 });

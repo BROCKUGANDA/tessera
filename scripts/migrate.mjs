@@ -16,6 +16,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { migrationChecksum, migrationChecksumMatches } from './migration-checksum.mjs';
+import { resolvePgSsl } from './pg-ssl.mjs';
 
 const { Client } = pg;
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -27,13 +28,7 @@ if (unknownMigrate.length > 0) {
   process.exit(1);
 }
 const dryRun = argvFlagsMigrate.includes('--dry-run');
-const sslMode = (process.env['SQL_SSL'] || '').trim().toLowerCase();
-const ssl =
-  sslMode === 'require'
-    ? { rejectUnauthorized: false }
-    : sslMode === 'verify-ca' || sslMode === 'verify-full'
-      ? { rejectUnauthorized: true }
-      : false;
+const ssl = resolvePgSsl();
 
 const client = new Client({
   host: process.env['SQL_HOST'],

@@ -13,6 +13,13 @@ Baseline: OWASP ASVS 5.0 verification categories used as an organizing framework
 - **Audit:** SHA-256 hash-chained audit events with advisory-lock serialized appends and org verification endpoint; security events for auth failures and billing mismatch.
 - **Secrets/supply chain:** `.env` not tracked; secret scan script in CI; SBOM generation; dependency audit clean at high; encryption-at-rest helpers for webhook/OAuth secrets and TOTP seeds when keys configured.
 
+## Encryption hardening added 2026-12-31
+
+- **Transport:** production configuration now fails closed unless `SQL_SSL` is `require`, `verify-ca` or `verify-full`; Render production runs `SQL_SSL=require` (TLS 1.3 to the internally self-signed Postgres endpoint). Node TLS clients use TLS 1.2 minimum. Shared TLS helper covers app pool, system client, migrations/RLS, re-encryption and finance scripts with optional `SQL_SSL_CA`. A2A agent-card URLs are validated HTTPS/SSRF-safe before discovery; OAuth callback fetches refuse redirects and time out; session/referral cookies are Secure in production (Better Auth explicitly configured for Secure cookies).
+- **At rest:** AES-256-GCM v2 envelopes now use HKDF-SHA256 purpose-derived keys and AAD. Coverage: TOTP seeds, webhook signing + previous signing secrets, remote-agent OAuth client secrets, email-outbox bodies (row+part AAD, cleared after sent/dead-letter), and saved Paystack credentials (`payment_methods.provider_method_ref_enc`; `subscriptions.paystack_email_token_enc`, with stable SHA-256 lookup hashes instead of plaintext reusable values). Legacy v1/plaintext rows are dual-read and migrated via `scripts/reencrypt-secrets.ts --apply` and `scripts/backfill-at-rest-encryption.ts --apply`; `previous_signing_secret` is covered and undecryptable rows fail the rotation run.
+- **Verification:** production Postgres internal endpoint accepts TLS 1.3 (`require` works; its internal certificate is self-signed, so CA/hostname verification fails with `rejectUnauthorized:true`; external endpoint verifies with public CA). Unit tests cover TLS mode validation, envelope purpose/AAD/tamper, legacy v1 read, rotation including `previous_signing_secret`, undecryptable reporting, outbox AAD, and Paystack at-rest helpers. DNS-pinned outbound guard already enforced HTTPS certificate verification.
+- **Not yet covered by application-level encryption:** `better_auth_session.token` and latent `better_auth_account` OAuth token columns, general PII/relationship content, and webhook retry payloads rely on database access controls plus Render-managed storage encryption. Password hashing remains scrypt N=16384,r=8,p=1 (below the OWASP-recommended scrypt work factor; upgrade with rehash-on-login is a follow-up). Provider backup retention/encryption contract and off-site restore still need provider evidence.
+
 ## Open security gaps and required evidence
 
 | ID | Severity | Gap | Required closure |
@@ -33,3 +40,5 @@ Baseline: OWASP ASVS 5.0 verification categories used as an organizing framework
 - Do not claim SOC 2 Type II, ISO 27001, GDPR certification, pen-test pass, or “military-grade” security.
 - Do not claim RLS is fully effective in production until SG-02 is evidenced.
 - Do not claim e2e encryption; data is encrypted in transit and provider-managed at rest where supported, with application-level encryption only for specific secrets where configured.
+- Do not claim every column is application-encrypted, and do not claim verified TLS certificate chains for the Render internal Postgres link while `SQL_SSL=require` is used (it is encrypted, but the internal certificate is self-signed; use `verify-full` + CA where verifiable).
+- Do not treat the backfill as complete until `scripts/backfill-at-rest-encryption.ts --apply` reports `migrated: 0` / `problems: 0` and the Render SQL log shows `SQL_SSL=require`.

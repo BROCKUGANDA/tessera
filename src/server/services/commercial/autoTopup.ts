@@ -9,6 +9,7 @@ import { postLedgerEvent } from './ledger.ts';
 import { createCreditRecognitionScheduleInTransaction } from './creditRecognition.ts';
 import { appendAuditEvent } from '../audit.ts';
 import { normalizeProviderFeeMinor, postProviderFeeJournal } from './providerFees.ts';
+import { resolvePaymentMethodRef } from './paystackCredentials.ts';
 
 export const AUTO_TOPUP_CONSENT_VERSION = 'auto-topup-v1';
 
@@ -22,6 +23,19 @@ function usableMethodRef(provider: string, methodRef: string, organizationId: st
   const remainder = methodRef.slice(prefix.length);
   if (!remainder || remainder.startsWith('sandbox:')) return null;
   return remainder;
+}
+
+function usableStoredMethodRef(method: {
+  provider: string;
+  providerMethodRef: string;
+  providerMethodRefEnc?: string | null;
+  organizationId: string;
+}): string | null {
+  try {
+    return usableMethodRef(method.provider, resolvePaymentMethodRef(method), method.organizationId);
+  } catch {
+    return null; // fail closed when the at-rest envelope cannot be authenticated
+  }
 }
 
 export async function getAutoTopupSettings(organizationId: string) {
@@ -93,7 +107,7 @@ export async function saveAutoTopupMandate(input: SaveAutoTopupInput): Promise<t
     .from(s.paymentMethods)
     .where(and(eq(s.paymentMethods.id, paymentMethodId), eq(s.paymentMethods.organizationId, input.organizationId)))
     .limit(1);
-  if (!method || method.status !== 'active' || !usableMethodRef(method.provider, method.providerMethodRef, input.organizationId)) {
+  if (!method || method.status !== 'active' || !usableStoredMethodRef(method)) {
     throw new Error('Auto top-up requires an active reusable card payment method belonging to this organisation.');
   }
   const now = new Date();
@@ -306,7 +320,7 @@ export async function executeAutoTopupForOrganization(
       if (!pkg || !pkg.active || Number(pkg.priceMinor) <= 0 || pkg.credits <= 0) return { skipped: 'package_unavailable' } as const;
       if (spentMinor + Number(pkg.priceMinor) > mandate.monthlyMaxSpendMinor) return { skipped: 'monthly_spend_limit' } as const;
       const [method] = await tx.select().from(s.paymentMethods).where(and(eq(s.paymentMethods.id, mandate.paymentMethodId), eq(s.paymentMethods.organizationId, organizationId))).limit(1);
-      if (!method || method.status !== 'active' || !usableMethodRef(method.provider, method.providerMethodRef, organizationId)) return { skipped: 'payment_method_unavailable' } as const;
+      if (!method || method.status !== 'active' || !usableStoredMethodRef(method)) return { skipped: 'payment_method_unavailable' } as const;
       const [attempt] = await tx
         .insert(s.creditAutoTopupAttempts)
         .values({
@@ -331,11 +345,35 @@ export async function executeAutoTopupForOrganization(
   if ('skipped' in prepared) return { status: 'skipped', reason: prepared.skipped };
   const { attempt, package: pkg } = prepared;
 
+  let storedMethodRef = '';
+  try {
+    const [methodRow] = await db
+      .select({
+        organizationId: s.paymentMethods.organizationId,
+        provider: s.paymentMethods.provider,
+        providerMethodRef: s.paymentMethods.providerMethodRef,
+        providerMethodRefEnc: s.paymentMethods.providerMethodRefEnc,
+      })
+      .from(s.paymentMethods)
+      .where(eq(s.paymentMethods.id, attempt.paymentMethodId!))
+      .limit(1);
+    if (!methodRow) throw new Error('Payment method not found.');
+    const encryptedRef = resolvePaymentMethodRef(methodRow);
+    const usable = usableMethodRef(methodRow.provider, encryptedRef, methodRow.organizationId);
+    if (!usable) throw new Error('Payment method is not a reusable Paystack authorization.');
+    storedMethodRef = encryptedRef;
+  } catch {
+    const message = 'Stored payment method reference could not be decrypted; no charge was attempted.';
+    await db.update(s.creditAutoTopupAttempts).set({ status: 'failed', providerResponse: message.slice(0, 300), completedAt: new Date() }).where(eq(s.creditAutoTopupAttempts.id, attempt.id));
+    await appendAuditEvent({ organizationId, actorUserId: null, actorLabel: 'Auto top-up worker', action: 'billing.auto_topup_failed', resourceType: 'credit_auto_topup_attempt', resourceId: attempt.id, summary: `${message} This attempt counts toward the monthly limit and is not retried automatically.` }).catch(() => undefined);
+    return { status: 'failed', reason: message, attemptId: attempt.id, reference: attempt.reference };
+  }
+
   let result: Awaited<ReturnType<NonNullable<PaymentProvider['chargeStoredMethod']>>>;
   try {
     result = await provider.chargeStoredMethod!({
       organizationId,
-      methodRef: (await db.select({ ref: s.paymentMethods.providerMethodRef }).from(s.paymentMethods).where(eq(s.paymentMethods.id, attempt.paymentMethodId!)).limit(1))[0]?.ref || '',
+      methodRef: storedMethodRef,
       email: mandate.contactEmail,
       amountMinor: attempt.amountMinor,
       currency: attempt.currency,

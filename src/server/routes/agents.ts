@@ -355,6 +355,11 @@ export function createAgentsRouter(): Router {
         res.status(400).json({ error: friendlyReason(check.reason) });
         return;
       }
+      const cardCheck = validateExternalUrl(parsed.data.agentCardUrl);
+      if (!cardCheck.ok) {
+        res.status(400).json({ error: `Agent card URL rejected: ${friendlyReason(cardCheck.reason)}` });
+        return;
+      }
       if (parsed.data.oauthTokenEndpoint) {
         const tokenCheck = validateExternalUrl(parsed.data.oauthTokenEndpoint);
         if (!tokenCheck.ok) {

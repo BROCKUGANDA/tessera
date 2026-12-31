@@ -33,6 +33,12 @@ services:
         sync: false
       - key: SQL_DB_NAME
         sync: false
+      # Encrypted database connections in transit. Render's internal Postgres
+      # endpoint presents a self-signed certificate, so the private-network
+      # connection uses TLS without CA verification; use verify-full + SQL_SSL_CA
+      # where a verifiable certificate chain is available.
+      - key: SQL_SSL
+        value: require
       - key: SQL_ADMIN_USER
         sync: false
       - key: SQL_ADMIN_PASSWORD

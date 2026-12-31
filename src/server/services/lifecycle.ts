@@ -16,6 +16,7 @@ import { transitionSubscription, applyScheduledChanges } from './commercial/subs
 import { getActivePlanVersion } from './commercial/catalog.ts';
 import { processDunningAttempts, scheduleDunning } from './commercial/dunning.ts';
 import { expireCredits } from './commercial/credits.ts';
+import { resolveSubscriptionCodeAndToken } from './commercial/paystackCredentials.ts';
 import { computeCustomerHealthScores } from './commercial/health.ts';
 import { sweepAutoTopups } from './commercial/autoTopup.ts';
 import { processDueRevenueRecognition } from './commercial/revenueRecognition.ts';
@@ -30,8 +31,6 @@ function positiveDays(raw: string | undefined, fallback: number): number {
 export function deletionGraceDays(): number { return positiveDays(process.env['PRIVACY_DELETION_GRACE_DAYS'], 30); }
 export function dunningGraceDays(): number { return positiveDays(process.env['BILLING_DUNNING_GRACE_DAYS'], 7); }
 export function scheduledDeletionAt(from: Date = new Date(), graceDays: number = deletionGraceDays()): Date { return new Date(from.getTime() + graceDays * 86_400_000); }
-function splitCode(raw: string | null | undefined) { if (!raw) return null; const [code, token] = raw.split('|'); return code?.startsWith('SUB_') ? { code, token: token || null } : null; }
-
 export interface LifecycleResult { purgedAccounts: number; skippedAccounts: number; purgedOrganizations: number; retentionRowsDeleted: number; billingTransitions: number; dunningProcessed?: number; scheduledChangesApplied?: number; creditsExpired?: number; autoTopupsAttempted?: number; revenueRecognizedMinor?: number; cohortSnapshotsCaptured?: number; reconciliationRunsPurged?: number; reconciliationScheduledRun?: boolean; connectorDeliveries?: number; expiredProposals?: number; expiredConsents?: number; expiredInvitations?: number; seatsSynced?: number; retentionAuditPurgeRefused?: number; lifecycleNotifications?: number; errors: string[]; }
 type SystemDb = Parameters<Parameters<typeof withSystemDb>[0]>[0];
 
@@ -443,7 +442,7 @@ export async function runLifecycleJobs(now: Date = new Date(), purgesEnabled: bo
         if (!sub.renewsAt) continue;
         const renewsAt = sub.renewsAt instanceof Date ? sub.renewsAt : new Date(sub.renewsAt);
         if (sub.cancelAtPeriodEnd && renewsAt.getTime() <= now.getTime()) {
-          const parsed = splitCode(sub.paystackSubscriptionCode);
+          const parsed = resolveSubscriptionCodeAndToken(sub);
           let remoteDisabled = true;
           if (parsed) {
             const disabled: { disabled: boolean; message?: string } = await disablePaystackSubscription({ code: parsed.code, emailToken: parsed.token }).catch(() => ({ disabled: false, message: 'Paystack disable request failed' }));
@@ -501,6 +500,8 @@ export async function runLifecycleJobs(now: Date = new Date(), purgesEnabled: bo
               trialStartAt: null,
               trialEndsAt: null,
               paystackSubscriptionCode: null,
+              paystackEmailTokenEnc: null,
+              paystackEmailTokenHash: null,
               paystackCustomerCode: null,
               providerSubscriptionId: null,
               providerCustomerId: null,

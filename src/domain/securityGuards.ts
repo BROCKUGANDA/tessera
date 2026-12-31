@@ -248,6 +248,7 @@ export function safeOutboundFetch(rawUrl: string, init: SafeFetchInit = {}): Pro
           method: init.method || 'GET',
           path: pathWithQuery,
           headers,
+          minVersion: parsed.protocol === 'https:' ? 'TLSv1.2' : undefined,
           rejectUnauthorized: parsed.protocol === 'https:' ? true : undefined,
         },
         (res) => {
