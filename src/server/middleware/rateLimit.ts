@@ -234,6 +234,8 @@ export function rateLimit(
     void store
       .consume(bucketKey, { capacity, refillPerSecond })
       .then((decision) => {
+        res.setHeader('X-RateLimit-Limit', String(capacity));
+        res.setHeader('X-RateLimit-Remaining', String(Math.max(0, decision.remaining)));
         if (decision.allowed) {
           next();
           return;

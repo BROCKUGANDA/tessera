@@ -29,6 +29,24 @@ test('apiFetch retries safe GET requests on transient failures', async () => {
   }
 });
 
+test('apiFetch echoes the CSRF cookie on mutations', async () => {
+  const originalFetch = globalThis.fetch;
+  const originalDocument = (globalThis as { document?: unknown }).document;
+  let sentHeader: string | null = null;
+  (globalThis as { document?: unknown }).document = { cookie: 'tessera_csrf=csrf-token-1234567890' };
+  globalThis.fetch = (async (_input: string, init?: RequestInit) => {
+    sentHeader = new Headers(init?.headers).get('X-CSRF-Token');
+    return response(200);
+  }) as typeof fetch;
+  try {
+    await apiFetch('/api/v1/org/teams', { method: 'POST', body: JSON.stringify({ name: 'Probe' }) });
+    assert.equal(sentHeader, 'csrf-token-1234567890');
+  } finally {
+    globalThis.fetch = originalFetch;
+    (globalThis as { document?: unknown }).document = originalDocument;
+  }
+});
+
 test('apiFetch never retries POST mutations', async () => {
   const originalFetch = globalThis.fetch;
   let calls = 0;

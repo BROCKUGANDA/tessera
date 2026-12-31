@@ -18,7 +18,7 @@ import { shouldBootstrapPlatformAdmin } from '../services/adminBootstrap.ts';
 import { resolveActiveApiKeyOwner } from '../services/apiKeyOwner.ts';
 import { verifySessionJwt } from '../services/sessionJwt.ts';
 import { recordSecurityEvent } from '../services/audit.ts';
-import { parseCookies, SESSION_COOKIE_NAME } from '../cookies.ts';
+import { csrfHeaderMatchesCookie, parseCookies, SESSION_COOKIE_NAME } from '../cookies.ts';
 
 // Ephemeral in-memory HMAC secret for isolated sandbox preview tokens (never written to disk or .env.example).
 const SANDBOX_SIGNING_KEY =
@@ -104,6 +104,8 @@ function cookieOriginAllowed(req: AuthedRequest): boolean {
 export interface AuthedRequest extends Request {
   actor?: AuthActor;
   correlationId?: string;
+  /** Raw session JWT from the cookie; used to refresh Set-Cookie on admin surfaces. */
+  sessionToken?: string;
 }
 
 export function correlationMiddleware(req: AuthedRequest, res: Response, next: NextFunction): void {
@@ -369,7 +371,12 @@ export async function requireAuth(
           res.status(401).json({ error: 'Session token is invalid or expired.' });
           return;
         }
-        if (authSource === 'cookie' && !SAFE_METHODS.has(req.method.toUpperCase()) && !cookieOriginAllowed(req)) {
+        if (
+          authSource === 'cookie' &&
+          !SAFE_METHODS.has(req.method.toUpperCase()) &&
+          !cookieOriginAllowed(req) &&
+          !csrfHeaderMatchesCookie(req)
+        ) {
           res.status(403).json({ error: 'Cross-site request refused.' });
           return;
         }
@@ -411,6 +418,7 @@ export async function requireAuth(
           });
           return;
         }
+        if (authSource === 'cookie') req.sessionToken = token;
         req.actor = {
           userId: userRow.id,
           uid: `sso_${userRow.uid}`,
@@ -451,6 +459,26 @@ export function isSandboxPlatformPreviewRoute(req: { originalUrl?: string; path?
   return p.startsWith('/api/v1/platform/');
 }
 
+export function hasRoleAccess(req: AuthedRequest, allowed: RoleKey[]): boolean {
+  const actor = req.actor;
+  if (!actor) return false;
+  // A sandbox persona must never satisfy a platform_admin requirement outside
+  // the sandbox preview platform routes (/api/v1/platform/*), which stay
+  // pinned to the persona's own demo tenant. Persona roles stay demo-only
+  // everywhere else.
+  if (
+    actor.isSandbox &&
+    allowed.includes('platform_admin') &&
+    actor.role === 'platform_admin' &&
+    !isSandboxPlatformPreviewRoute(req)
+  ) {
+    return false;
+  }
+  const platformAdminOk =
+    allowed.includes('platform_admin') && actor.platformRole === 'platform_admin' && !actor.isSandbox;
+  return allowed.includes(actor.role) || platformAdminOk;
+}
+
 export function requireRole(...allowed: RoleKey[]) {
   return (req: AuthedRequest, res: Response, next: NextFunction): void => {
     const actor = req.actor;
@@ -458,28 +486,7 @@ export function requireRole(...allowed: RoleKey[]) {
       res.status(401).json({ error: 'Authentication required.' });
       return;
     }
-    // A sandbox persona must never satisfy a platform_admin requirement outside
-    // the sandbox preview platform routes (/api/v1/platform/*), which stay
-    // pinned to the persona's own demo tenant. Persona roles stay demo-only
-    // everywhere else.
-    if (
-      actor.isSandbox &&
-      allowed.includes('platform_admin') &&
-      actor.role === 'platform_admin' &&
-      !isSandboxPlatformPreviewRoute(req)
-    ) {
-      res.status(403).json({
-        error: "You don't have permission for this area.",
-      });
-      return;
-    }
-    const platformAdminOk =
-      allowed.includes('platform_admin') && actor.platformRole === 'platform_admin' && !actor.isSandbox;
-    if (allowed.includes(actor.role)) {
-      next();
-      return;
-    }
-    if (platformAdminOk) {
+    if (hasRoleAccess(req, allowed)) {
       next();
       return;
     }

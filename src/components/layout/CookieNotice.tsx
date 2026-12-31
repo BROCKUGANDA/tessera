@@ -40,8 +40,8 @@ export function CookieNotice() {
     >
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <p className="text-xs leading-relaxed text-ink-secondary">
-          Tessera uses an essential HttpOnly session cookie, local storage for theme and notice preferences, and a
-          short-lived referral click cookie. We do not use advertising or analytics cookies.{' '}
+          Tessera uses an essential HttpOnly session cookie, a CSRF protection cookie, local storage for theme and
+          notice preferences, and a short-lived referral click cookie. We do not use advertising or analytics cookies.{' '}
           <Link to="/cookies" className="font-medium text-accent underline underline-offset-2">
             Read the Cookie Policy
           </Link>

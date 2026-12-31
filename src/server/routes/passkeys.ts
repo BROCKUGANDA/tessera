@@ -15,7 +15,7 @@ import { rateLimit } from '../middleware/rateLimit.ts';
 import { appendAuditEvent } from '../services/audit.ts';
 import { mintBoundSessionJwt } from '../services/sessionJwt.ts';
 import { verifyMfaStepUpCode } from '../services/mfaStepUp.ts';
-import { buildSessionCookie } from '../cookies.ts';
+import { buildCsrfCookie, buildSessionCookie, issueCsrfToken } from '../cookies.ts';
 import { verifyPasskeyEnrollmentProof } from '../services/passkeyEnrollment.ts';
 import {
   generateRegistrationOptions,
@@ -584,6 +584,7 @@ export function createPasskeysRouter(): Router {
         isDemo: Boolean(user.isDemo),
       });
       res.append('Set-Cookie', buildSessionCookie(token));
+      res.append('Set-Cookie', buildCsrfCookie(issueCsrfToken(req)));
       res.json({
         token,
         user: { id: user.id, email: user.email, displayName: user.displayName, organizationId: orgId, role: roleKey },

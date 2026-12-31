@@ -1,6 +1,44 @@
-import { requireOrgAdmin, requirePlatformAdmin } from './auth.ts';
+import type { NextFunction, Response } from 'express';
+import { requireOrgAdmin, requirePlatformAdmin, type AuthedRequest } from './auth.ts';
+import {
+  buildCsrfCookie,
+  buildSessionCookie,
+  issueCsrfToken,
+  SESSION_COOKIE_MAX_AGE_SECONDS,
+} from '../cookies.ts';
 
 /** Centralizes the organization/platform administrator boundary. */
 export function requireAdminSurface(surface: 'org' | 'platform') {
   return surface === 'platform' ? requirePlatformAdmin : requireOrgAdmin;
+}
+
+/**
+ * Re-issue the HttpOnly session cookie and a double-submit CSRF cookie on every
+ * administrator surface response. The session token itself is unchanged; only
+ * the browser cookie lifetime is refreshed to the session row's remaining life.
+ */
+export function adminSessionCookie(req: AuthedRequest, res: Response, next: NextFunction): void {
+  const actor = req.actor;
+  if (!actor) {
+    next();
+    return;
+  }
+  const isAdmin =
+    actor.role === 'org_admin' ||
+    actor.role === 'platform_admin' ||
+    actor.platformRole === 'platform_admin';
+  if (!isAdmin) {
+    next();
+    return;
+  }
+
+  if (actor.authSource === 'cookie' && req.sessionToken) {
+    const expiresMs = actor.sessionExpiresAt ? new Date(actor.sessionExpiresAt).getTime() : NaN;
+    const maxAgeSeconds = Number.isFinite(expiresMs)
+      ? Math.min(SESSION_COOKIE_MAX_AGE_SECONDS, Math.max(1, Math.floor((expiresMs - Date.now()) / 1000)))
+      : SESSION_COOKIE_MAX_AGE_SECONDS;
+    res.append('Set-Cookie', buildSessionCookie(req.sessionToken, { maxAgeSeconds }));
+  }
+  res.append('Set-Cookie', buildCsrfCookie(issueCsrfToken(req)));
+  next();
 }

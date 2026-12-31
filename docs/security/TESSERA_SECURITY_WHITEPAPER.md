@@ -58,7 +58,10 @@ The platform intentionally separates **verified runtime controls** from **extern
 
 - Interactive sessions use **HS256-signed session JWTs** bound to a server-side `sessions` row (`sid`). A token is only valid while its session row remains active and unrevoked.
 - Session identity is re-resolved server-side from the user and active organization; client-supplied organization identifiers are not trusted.
-- Logout revokes the server session before clearing client state.
+- Browser sessions use an `HttpOnly`, `SameSite=Lax`, `Secure`-in-production `tessera_session` cookie. Password, passkey, and SAML SSO sign-in all establish the same cookie session; bearer JWTs are not placed in redirect URLs.
+- State-changing cookie-authenticated requests require a same-origin `Origin`/`Referer` check or a matching double-submit `tessera_csrf` cookie echoed in `X-CSRF-Token`.
+- Administrator surface responses (`/api/v1/org`, `/api/v1/platform`) refresh the session cookie lifetime to the server session row’s remaining life and issue the CSRF cookie.
+- Logout revokes the server session before clearing client state and both auth cookies.
 - Password reset revokes existing sessions and enrolled passkeys.
 - Session-expiry handling returns the user to sign-in rather than leaving stale authenticated UI.
 
@@ -192,11 +195,15 @@ These controls are covered by domain and adversarial privacy tests, including co
 - Organization audit events are appended with a SHA-256 hash chain: each event hash links to the previous event hash and canonical payload.
 - Administrators can verify the chain through the audit verification endpoint.
 - Security-relevant actions (authentication, membership changes, billing administration, consent changes, integration changes) are recorded as audit/security events.
+- A mutation backstop records every state-changing API request (`http.<method>`) with outcome and correlation ID; administrator prefixes mount it before role gating so denied admin mutations are recorded too.
+- Platform feature-flag changes and sandbox previews write explicit audit events.
 - Audit logs are tenant-scoped and covered by RLS.
 
 ### 8.2 Rate limiting and abuse controls
 
 - Authentication, MFA, passkey, billing, extension, and API routes use token-bucket rate limiting.
+- Administrator surfaces have dedicated read and write budgets: `/api/v1/org` and `/api/v1/platform` (120 requests, 3/s refill) plus a shared write limiter (60 mutations, 1/s refill) for `POST`/`PUT`/`PATCH`/`DELETE`.
+- Allowed and denied responses expose `X-RateLimit-Limit` and `X-RateLimit-Remaining`; denials return `429` with `Retry-After`.
 - The limiter has a PostgreSQL-backed store for cross-instance consistency; local and production verification cover the `consume_rate_limit_bucket` path.
 - Per-account lockout protects sign-in and MFA verification.
 

@@ -19,7 +19,7 @@ import {
   mintSandboxToken,
   type AuthedRequest,
 } from './src/server/middleware/auth.ts';
-import { requireAdminSurface } from './src/server/middleware/adminGate.ts';
+import { adminSessionCookie, requireAdminSurface } from './src/server/middleware/adminGate.ts';
 import { API_VERSION, APP_VERSION, RELEASE_COMMIT } from './src/server/version.ts';
 import { tenantScope, applyTenant } from './src/db/tenant.ts';
 import { securityHeaders, rateLimit } from './src/server/middleware/rateLimit.ts';
@@ -168,7 +168,7 @@ async function start() {
       res.setHeader('Access-Control-Allow-Origin', origin);
       res.setHeader('Vary', 'Origin');
       res.setHeader('Access-Control-Allow-Credentials', 'true');
-      res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, X-Correlation-ID');
+      res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, X-Correlation-ID, X-CSRF-Token, X-MFA-Step-Up');
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
       res.setHeader('Access-Control-Max-Age', '600');
     }
@@ -580,17 +580,49 @@ async function start() {
   // token, and it is mounted once for every /api/v1 request.
   const apiLimiter = rateLimit({ name: 'api.v1', capacity: 240, refillPerSecond: 8 });
   app.use('/api/v1', apiLimiter);
-  // Defense-in-depth: block non-admin users from admin/platform route prefixes.
-  // `/org/support` is intentionally available to every workspace member so
-  // they can open a support case without an administrator account.
-  app.use('/api/v1/org', requireAuthScoped, subscriptionAccessGate, (req, res, next) => {
-    if ((req.method === 'POST' || req.method === 'GET') && req.path === '/support') {
+  // Dedicated budgets for administrator surfaces. The write limiter is applied
+  // only to state-changing methods so a noisy dashboard poll cannot consume a
+  // mutation budget (and vice versa).
+  const adminOrgLimiter = rateLimit({ name: 'admin.org', capacity: 120, refillPerSecond: 3 });
+  const adminPlatformLimiter = rateLimit({ name: 'admin.platform', capacity: 120, refillPerSecond: 3 });
+  const adminWriteLimiter = rateLimit({ name: 'admin.write', capacity: 60, refillPerSecond: 1 });
+  const adminWriteLimit = (req: AuthedRequest, res: Response, next: NextFunction): void => {
+    if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') {
       next();
       return;
     }
-    requireAdminSurface('org')(req, res, next);
-  });
-  app.use('/api/v1/platform', requireAuthScoped, requireAdminSurface('platform'));
+    adminWriteLimiter(req, res, next);
+  };
+  // Defense-in-depth: block non-admin users from admin/platform route prefixes.
+  // `/org/support` is intentionally available to every workspace member so
+  // they can open a support case without an administrator account.
+  app.use(
+    '/api/v1/org',
+    adminOrgLimiter,
+    adminWriteLimit,
+    requireAuthScoped,
+    adminSessionCookie,
+    auditMutationMiddleware,
+    (req, res, next) => {
+      if ((req.method === 'POST' || req.method === 'GET') && req.path === '/support') {
+        next();
+        return;
+      }
+      // Role denial must win over the subscription gate: a normal member must
+      // see the authorization boundary, not an upgrade prompt for a workspace
+      // they cannot administer.
+      requireAdminSurface('org')(req, res, () => subscriptionAccessGate(req, res, next));
+    },
+  );
+  app.use(
+    '/api/v1/platform',
+    adminPlatformLimiter,
+    adminWriteLimit,
+    requireAuthScoped,
+    adminSessionCookie,
+    auditMutationMiddleware,
+    requireAdminSurface('platform'),
+  );
 
   // Tenant lock gate: suspended / pending-deletion tenants keep read/export
   // access but every write is refused with 423 TENANT_LOCKED.

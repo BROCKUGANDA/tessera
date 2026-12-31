@@ -15,7 +15,7 @@ import { tenantSubscriptionRow } from '../services/subscriptionGate.ts';
 import { appendAuditEvent } from '../services/audit.ts';
 import { fireAndForget, sendVerificationEmail } from '../services/email.ts';
 import { mintEmailVerificationToken } from '../services/localAuth.ts';
-import { buildClearSessionCookie } from '../cookies.ts';
+import { buildClearCsrfCookie, buildClearSessionCookie } from '../cookies.ts';
 import { pageMeta, parsePageQuery } from '../pagination.ts';
 import { consumeUsage, requireIntentRoom, usageGate } from '../services/entitlements.ts';
 import {
@@ -92,6 +92,7 @@ export function createCoreRouter(): Router {
           .where(and(eq(s.sessions.id, actor.sessionId), eq(s.sessions.userId, actor.userId)));
       }
       res.append('Set-Cookie', buildClearSessionCookie());
+      res.append('Set-Cookie', buildClearCsrfCookie());
       res.json({ ok: true });
     } catch {
       res.status(500).json({ error: 'Unable to sign out right now.' });

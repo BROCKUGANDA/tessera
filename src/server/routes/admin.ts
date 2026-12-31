@@ -866,6 +866,17 @@ export function createAdminRouter(): Router {
           res.status(404).json({ error: 'Feature flag not found.' });
           return;
         }
+        await appendAuditEvent({
+          organizationId: req.actor!.organizationId,
+          actorUserId: req.actor!.userId,
+          actorLabel: req.actor!.displayName,
+          action: 'platform.feature_flag_previewed',
+          resourceType: 'feature_flag',
+          resourceId: id,
+          summary: `Previewed feature flag "${existing.key}" as ${enabled ? 'enabled' : 'disabled'} in sandbox.`,
+          correlationId: req.correlationId,
+          isDemo: true,
+        });
         res.json({
           flag: { ...existing, enabled, updatedAt: new Date().toISOString() },
           sandboxSimulated: true,
@@ -878,6 +889,17 @@ export function createAdminRouter(): Router {
         .set({ enabled, updatedAt: new Date() })
         .where(eq(s.featureFlags.id, id))
         .returning();
+      await appendAuditEvent({
+        organizationId: req.actor!.organizationId,
+        actorUserId: req.actor!.userId,
+        actorLabel: req.actor!.displayName,
+        action: 'platform.feature_flag_updated',
+        resourceType: 'feature_flag',
+        resourceId: id,
+        summary: `Set feature flag "${updated?.key ?? id}" to ${enabled ? 'enabled' : 'disabled'}.`,
+        correlationId: req.correlationId,
+        isDemo: false,
+      });
       res.json({ flag: updated });
     } catch {
       res.status(500).json({ error: 'Unable to toggle feature flag.' });

@@ -503,7 +503,8 @@ export function SecurityWhitepaperPage() {
 export function CookiePolicyPage() {
   const rows = [
     ['refc_<referral-id>', 'First-party cookie', 'Prevents duplicate referral click counting. SameSite=Lax; Path=/.', '24 hours'],
-    ['tessera_session', 'First-party cookie', 'HttpOnly; Secure in production; SameSite=Lax. Authenticates the workspace session.', '7 days'],
+    ['tessera_session', 'First-party cookie', 'HttpOnly; Secure in production; SameSite=Lax. Authenticates the workspace session and is refreshed on administrator surfaces.', '7 days'],
+    ['tessera_csrf', 'First-party cookie', 'SameSite=Lax; Secure in production. Double-submit CSRF token echoed in X-CSRF-Token on authenticated mutations.', '7 days'],
     ['tessera_workbench_theme', 'Browser localStorage', 'Remembers light/dark interface preference.', 'Until cleared'],
     ['tessera_cookie_notice_v1', 'Browser localStorage', 'Remembers that this notice was acknowledged.', 'Until cleared'],
   ];

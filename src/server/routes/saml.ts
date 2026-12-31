@@ -1,14 +1,16 @@
 import crypto from 'node:crypto';
 import express from 'express';
-import { Router } from 'express';
+import { Router, type Request } from 'express';
 import { createSafeRouter } from '../middleware/safeRouter.ts';
 import { SAML } from '@node-saml/node-saml';
 import { eq, and } from 'drizzle-orm';
 import { db, bypassScope } from '../../db/index.ts';
 import * as s from '../../db/schema.ts';
 import { mintBoundSessionJwt } from '../../server/services/sessionJwt.ts';
+import { buildCsrfCookie, buildSessionCookie, issueCsrfToken } from '../cookies.ts';
+import { dashboardPathForRole } from '../../lib/dashboard.ts';
 
-function getAppOrigin(req: any): string {
+function getAppOrigin(req: Request): string {
   const configured = (process.env['APP_URL'] || '').trim().replace(/\/$/, '');
   if (configured && configured.startsWith('http')) return configured;
   const proto = (req.headers?.['x-forwarded-proto'] || req.protocol || 'http') as string;
@@ -130,7 +132,13 @@ export function createSamlRouter(): Router {
         { sub: user.id, org: orgId, role, name: user.displayName, email: user.email },
         'saml_sso',
       );
-      const redirect = `${getAppOrigin(req)}/?ssoToken=${encodeURIComponent(token)}`;
+      // SSO login establishes the same HttpOnly cookie session as password and
+      // passkey login. Never put the bearer JWT in a redirect URL: it would leak
+      // into browser history, referrers and access logs.
+      res.append('Set-Cookie', buildSessionCookie(token));
+      res.append('Set-Cookie', buildCsrfCookie(issueCsrfToken(req)));
+      const platformRole = user.platformRole === 'platform_admin' ? 'platform_admin' : 'user';
+      const redirect = `${getAppOrigin(req)}${dashboardPathForRole(role, platformRole)}`;
       res.redirect(302, redirect);
     } catch (err) {
       res.status(401).send('SAML assertion validation failed.');

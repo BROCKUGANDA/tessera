@@ -13,6 +13,23 @@ export function getSandboxToken(): string | null {
   return sandboxTokenMemory;
 }
 
+function readBrowserCookie(name: string): string | null {
+  if (typeof document === 'undefined') return null;
+  for (const part of document.cookie.split(';')) {
+    const trimmed = part.trim();
+    const index = trimmed.indexOf('=');
+    if (index <= 0) continue;
+    if (trimmed.slice(0, index) === name) {
+      try {
+        return decodeURIComponent(trimmed.slice(index + 1));
+      } catch {
+        return trimmed.slice(index + 1);
+      }
+    }
+  }
+  return null;
+}
+
 export async function logOut(): Promise<void> {
   // B-10/G-04: revoke the server session; the server also clears the session cookie.
   await apiFetch('/api/v1/auth/logout', { method: 'POST' }).catch(() => undefined);
@@ -67,6 +84,10 @@ export async function apiFetch(input: string, init: RequestInit = {}): Promise<R
   }
 
   const method = (init.method || 'GET').toUpperCase();
+  if (method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS' && !headers.has('X-CSRF-Token')) {
+    const csrf = readBrowserCookie('tessera_csrf');
+    if (csrf) headers.set('X-CSRF-Token', csrf);
+  }
   const canRetry = method === 'GET' || method === 'HEAD';
   const attempts = canRetry ? 3 : 1;
   const requestInit: RequestInit = { ...init, headers, credentials: init.credentials ?? 'same-origin' };
