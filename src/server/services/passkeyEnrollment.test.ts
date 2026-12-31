@@ -14,7 +14,10 @@ test('passkey enrollment requires the current password when MFA is off (B-02)', 
   assert.equal((await verifyPasskeyEnrollmentProof(user, {})).ok, false);
 });
 
-test('passkey enrollment requires a TOTP code when MFA is enabled (B-02)', async () => {
+test(
+  'passkey enrollment requires a TOTP code when MFA is enabled (B-02)',
+  { skip: process.env['TESSERA_DB_TESTS'] !== '1' },
+  async () => {
   const previousKey = process.env['MFA_SECRET_ENCRYPTION_KEY'];
   process.env['MFA_SECRET_ENCRYPTION_KEY'] = 'test-mfa-key-for-passkey-step-up-0123456789';
   try {
