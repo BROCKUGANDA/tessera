@@ -21,7 +21,12 @@ export function toUsdMinor(amountMinor: number, currency: string | null | undefi
 export interface FeatureProfitabilityRow {
   featureKey: string;
   usageCount: number;
+  uniqueOrganizations: number;
+  /** Share of active/trialing customer organisations that used this feature in the 30-day window. */
+  adoptionRatePercent: number | null;
   directCostUsd: number;
+  directCostPerUseUsd: number | null;
+  directCostPerOrganizationUsd: number | null;
   revenueMinor: number | null;
   note: string;
 }
@@ -31,6 +36,7 @@ export interface CommercialAnalytics {
   mrrUsd: number;
   arrUsd: number;
   activeSubscriptions: number;
+  activeCustomerOrganizations: number;
   trialingSubscriptions: number;
   churnedSubscriptions: number;
   mrrByPlan: Array<{ planKey: string; mrrUsd: number; count: number }>;
@@ -43,6 +49,10 @@ export interface CommercialAnalytics {
   outstandingMinor: number;
   refundedMinor: number;
   totalAiCostUsd: number;
+  aiCostUsdLast30Days: number;
+  arpaUsd: number | null;
+  arpaUsdMinor: number | null;
+  featureProfitabilityWindowDays: number;
   acquisitionCostUsdMinor: number;
   acquisitionCostMinor: number;
   cacUsdMinor: number | null;
@@ -67,12 +77,14 @@ export interface CommercialAnalytics {
 }
 
 export async function getCommercialAnalytics(now: Date = new Date()): Promise<CommercialAnalytics> {
-  const [subs, invoices, adjustments, aiCosts, usage, acquisition, health, ledger, addOnPurchases, contracts, commissions, wallets, cancellations, dunning, marketplacePurchases] = await Promise.all([
+  const windowStart = new Date(now.getTime() - 30 * 86_400_000);
+  const [orgs, subs, invoices, adjustments, aiCosts, usage, acquisition, health, ledger, addOnPurchases, contracts, commissions, wallets, cancellations, dunning, marketplacePurchases] = await Promise.all([
+    db.select({ id: s.organizations.id, isDemo: s.organizations.isDemo }).from(s.organizations),
     db.select().from(s.subscriptions).where(eq(s.subscriptions.isDemo, false)),
     db.select().from(s.invoices).where(eq(s.invoices.isDemo, false)),
     db.select().from(s.billingAdjustments).where(eq(s.billingAdjustments.isDemo, false)),
     db.select().from(s.aiCostEvents).where(eq(s.aiCostEvents.isDemo, false)),
-    db.select().from(s.usageEvents).where(and(eq(s.usageEvents.status, 'committed'), gte(s.usageEvents.occurredAt, new Date(now.getTime() - 30 * 86_400_000)))),
+    db.select().from(s.usageEvents).where(and(eq(s.usageEvents.status, 'committed'), gte(s.usageEvents.occurredAt, windowStart))),
     db.select().from(s.acquisitionCosts),
     db.select().from(s.customerHealthScores),
     db.select().from(s.financialLedgerEntries),
@@ -88,6 +100,9 @@ export async function getCommercialAnalytics(now: Date = new Date()): Promise<Co
   const active = subs.filter((sub) => sub.status === 'active');
   const trialing = subs.filter((sub) => sub.status === 'trialing');
   const churned = subs.filter((sub) => ['cancelled', 'expired', 'unpaid'].includes(sub.status));
+  const activeCustomerOrganizations = new Set([...active, ...trialing].map((sub) => sub.organizationId)).size;
+  const realOrgIds = new Set(orgs.filter((org) => !org.isDemo).map((org) => org.id));
+  const realUsage = usage.filter((event) => realOrgIds.has(event.organizationId));
   const mrrUsd = active.reduce((sum, sub) => sum + Number(sub.monthlyPriceUsd || 0), 0);
   const mrrByPlanMap = new Map<string, { mrrUsd: number; count: number }>();
   for (const sub of active) {
@@ -100,25 +115,40 @@ export async function getCommercialAnalytics(now: Date = new Date()): Promise<Co
   const outstandingMinor = invoices.reduce((sum, inv) => sum + toUsdMinor(Number(inv.amountDueMinor || 0), inv.currency), 0);
   const refundedMinor = adjustments.filter((a) => a.kind === 'refund' && a.status === 'processed').reduce((sum, a) => sum + toUsdMinor(Number(a.amountMinor || 0), a.currency), 0);
   const totalAiCostUsd = aiCosts.reduce((sum, row) => sum + Number(row.costUsd || 0), 0);
+  const windowAiCosts = aiCosts.filter((row) => row.createdAt >= windowStart);
+  const aiCostUsdLast30Days = windowAiCosts.reduce((sum, row) => sum + Number(row.costUsd || 0), 0);
   const acquisitionCostMinor = acquisition.reduce((sum, row) => sum + toUsdMinor(Number(row.amountMinor || 0), row.currency), 0);
   const cacMinor = active.length > 0 ? Math.round(acquisitionCostMinor / active.length) : null;
 
   const usageByFeature = new Map<string, number>();
-  for (const event of usage) {
+  const orgsByFeature = new Map<string, Set<string>>();
+  for (const event of realUsage) {
     usageByFeature.set(event.featureKey, (usageByFeature.get(event.featureKey) ?? 0) + Number(event.quantity));
+    const orgsUsing = orgsByFeature.get(event.featureKey) ?? new Set<string>();
+    orgsUsing.add(event.organizationId);
+    orgsByFeature.set(event.featureKey, orgsUsing);
   }
   const costByFeature = new Map<string, number>();
-  for (const cost of aiCosts) {
+  for (const cost of windowAiCosts) {
     costByFeature.set(cost.feature, (costByFeature.get(cost.feature) ?? 0) + Number(cost.costUsd || 0));
   }
   const featureKeys = new Set([...usageByFeature.keys(), ...costByFeature.keys()]);
-  const featureProfitability: FeatureProfitabilityRow[] = [...featureKeys].map((featureKey) => ({
-    featureKey,
-    usageCount: usageByFeature.get(featureKey) ?? 0,
-    directCostUsd: costByFeature.get(featureKey) ?? 0,
-    revenueMinor: null,
-    note: 'Plan revenue is reported by tier; feature revenue is only attributed when separately invoiced as an add-on or service.',
-  }));
+  const featureProfitability: FeatureProfitabilityRow[] = [...featureKeys].map((featureKey) => {
+    const usageCount = usageByFeature.get(featureKey) ?? 0;
+    const uniqueOrganizations = orgsByFeature.get(featureKey)?.size ?? 0;
+    const directCostUsd = costByFeature.get(featureKey) ?? 0;
+    return {
+      featureKey,
+      usageCount,
+      uniqueOrganizations,
+      adoptionRatePercent: activeCustomerOrganizations > 0 ? Number(((uniqueOrganizations / activeCustomerOrganizations) * 100).toFixed(1)) : null,
+      directCostUsd,
+      directCostPerUseUsd: usageCount > 0 ? directCostUsd / usageCount : null,
+      directCostPerOrganizationUsd: uniqueOrganizations > 0 ? directCostUsd / uniqueOrganizations : null,
+      revenueMinor: null,
+      note: '30-day window, demo tenants excluded. Direct AI cost uses the same window. Plan revenue is reported by tier; feature revenue is attributed only when separately invoiced as an add-on or service.',
+    };
+  });
 
   const healthBandsMap = new Map<string, number>();
   for (const row of health) healthBandsMap.set(row.band, (healthBandsMap.get(row.band) ?? 0) + 1);
@@ -137,6 +167,7 @@ export async function getCommercialAnalytics(now: Date = new Date()): Promise<Co
     mrrUsd,
     arrUsd: mrrUsd * 12,
     activeSubscriptions: active.length,
+    activeCustomerOrganizations,
     trialingSubscriptions: trialing.length,
     churnedSubscriptions: churned.length,
     mrrByPlan: [...mrrByPlanMap.entries()].map(([planKey, value]) => ({ planKey, ...value })),
@@ -148,6 +179,10 @@ export async function getCommercialAnalytics(now: Date = new Date()): Promise<Co
     outstandingMinor,
     refundedMinor,
     totalAiCostUsd,
+    aiCostUsdLast30Days,
+    arpaUsd: activeCustomerOrganizations > 0 ? mrrUsd / activeCustomerOrganizations : null,
+    arpaUsdMinor: activeCustomerOrganizations > 0 ? Math.round((mrrUsd / activeCustomerOrganizations) * 100) : null,
+    featureProfitabilityWindowDays: 30,
     acquisitionCostUsdMinor: acquisitionCostMinor,
     acquisitionCostMinor,
     cacUsdMinor: cacMinor,

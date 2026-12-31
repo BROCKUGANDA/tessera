@@ -1405,7 +1405,8 @@ export function CommercialAdminPage() {
   const fixedRule = (data.pricingRules ?? []).find((r) => r.scope === 'pricing' && r.ruleKey === 'minimum_charge_usd');
   const analyticsTiles: Array<[string, string, 'usd' | 'number']> = [
     ['MRR USD', 'mrrUsd', 'number'], ['ARR USD', 'arrUsd', 'number'], ['Active subscriptions', 'activeSubscriptions', 'number'], ['Churned subscriptions', 'churnedSubscriptions', 'number'],
-    ['Collected (USD)', 'collectedUsdMinor', 'usd'], ['Outstanding (USD)', 'outstandingUsdMinor', 'usd'], ['Refunded (USD)', 'refundedUsdMinor', 'usd'], ['Total AI cost USD', 'totalAiCostUsd', 'number'],
+    ['Active customer organisations', 'activeCustomerOrganizations', 'number'], ['ARPA (USD)', 'arpaUsdMinor', 'usd'],
+    ['Collected (USD)', 'collectedUsdMinor', 'usd'], ['Outstanding (USD)', 'outstandingUsdMinor', 'usd'], ['Refunded (USD)', 'refundedUsdMinor', 'usd'], ['Total AI cost USD', 'totalAiCostUsd', 'number'], ['AI cost last 30 days USD', 'aiCostUsdLast30Days', 'number'],
     ['Acquisition cost (USD)', 'acquisitionCostUsdMinor', 'usd'], ['CAC (USD)', 'cacUsdMinor', 'usd'], ['Active add-ons', 'addonCount', 'number'], ['Enterprise contract value (USD)', 'enterpriseContractValueUsdMinor', 'usd'],
     ['Partner commission accrued (USD)', 'partnerCommissionAccruedUsdMinor', 'usd'], ['Credit liability (credits)', 'creditLiability', 'number'], ['Dunning scheduled', 'dunningScheduled', 'number'], ['Marketplace purchases', 'marketplacePurchaseCount', 'number'],
   ];
@@ -2405,10 +2406,12 @@ export function CommercialAdminPage() {
               </Surface>
               <Surface className="space-y-2">
                 <h2 className="text-sm font-semibold text-ink">Feature profitability</h2>
-                {Array.isArray(analytics.featureProfitability) && (analytics.featureProfitability as Array<{ featureKey: string; usageCount: number; directCostUsd: number; note: string }>).length > 0 ? (analytics.featureProfitability as Array<{ featureKey: string; usageCount: number; directCostUsd: number; note: string }>).map((row) => (
+                {Array.isArray(analytics.featureProfitability) && (analytics.featureProfitability as Array<{ featureKey: string; usageCount: number; uniqueOrganizations?: number; adoptionRatePercent?: number | null; directCostUsd: number; directCostPerUseUsd?: number | null; directCostPerOrganizationUsd?: number | null; note: string }>).length > 0 ? (analytics.featureProfitability as Array<{ featureKey: string; usageCount: number; uniqueOrganizations?: number; adoptionRatePercent?: number | null; directCostUsd: number; directCostPerUseUsd?: number | null; directCostPerOrganizationUsd?: number | null; note: string }>).map((row) => (
                   <div key={row.featureKey} className="flex flex-wrap justify-between gap-2 border-b border-line py-2 text-xs last:border-0">
-                    <span>{row.featureKey} · {row.usageCount} uses</span>
-                    <span className="min-w-0 break-words">${Number(row.directCostUsd).toFixed(2)} direct cost · {row.note}</span>
+                    <span>{row.featureKey} · {row.usageCount} uses · {row.uniqueOrganizations ?? 0} organisations · {row.adoptionRatePercent == null ? 'adoption n/a' : `${row.adoptionRatePercent}% adoption`}</span>
+                    <span className="min-w-0 break-words">
+                      ${Number(row.directCostUsd).toFixed(2)} direct cost{row.directCostPerUseUsd != null ? ` · $${Number(row.directCostPerUseUsd).toFixed(4)}/use` : ''}{row.directCostPerOrganizationUsd != null ? ` · $${Number(row.directCostPerOrganizationUsd).toFixed(4)}/org` : ''} · {row.note}
+                    </span>
                   </div>
                 )) : <p className="text-xs text-ink-muted">No feature usage or AI cost records yet.</p>}
               </Surface>
