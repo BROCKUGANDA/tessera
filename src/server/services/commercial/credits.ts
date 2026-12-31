@@ -2,6 +2,12 @@ import crypto from 'node:crypto';
 import { and, asc, eq, gt, inArray, isNull, or, sql } from 'drizzle-orm';
 import { db } from '../../../db/index.ts';
 import * as s from '../../../db/schema.ts';
+import type { LedgerTransaction } from './ledger.ts';
+import {
+  recognizeCreditConsumptionInTransaction,
+  recognizeCreditExpiryInTransaction,
+  reverseCreditRecognitionForRefundInTransaction,
+} from './creditRecognition.ts';
 
 export type CreditCategory = 'promotional' | 'granted' | 'purchased';
 
@@ -378,6 +384,12 @@ export async function consumeCreditsInTransaction(tx: typeof db, input: ConsumeC
       .returning();
     wallet[field] = balanceAfter;
     await tx.update(s.creditWallets).set({ [field]: balanceAfter, updatedAt: new Date() }).where(eq(s.creditWallets.organizationId, input.organizationId));
+    await recognizeCreditConsumptionInTransaction(tx as unknown as LedgerTransaction, {
+      organizationId: input.organizationId,
+      creditTransactionId: lot.id,
+      creditsConsumed: take,
+      debitTransactionId: row.id,
+    });
     transactions.push(toCreditTransactionView(row));
     remainingToConsume -= take;
   }
@@ -457,8 +469,9 @@ export async function refundUsageCreditsInTransaction(tx: typeof db, input: Refu
     if (refundAmount <= 0) continue;
     const field = balanceField(category);
     const balanceAfter = wallet[field] + refundAmount;
+    const refundLotId = `ct_${crypto.randomBytes(8).toString('hex')}`;
     await tx.insert(s.creditTransactions).values({
-      id: `ct_${crypto.randomBytes(8).toString('hex')}`,
+      id: refundLotId,
       organizationId: input.organizationId,
       walletId: input.organizationId,
       kind: 'refund',
@@ -473,6 +486,13 @@ export async function refundUsageCreditsInTransaction(tx: typeof db, input: Refu
     });
     wallet[field] = balanceAfter;
     await tx.update(s.creditWallets).set({ [field]: balanceAfter, updatedAt: new Date() }).where(eq(s.creditWallets.organizationId, input.organizationId));
+    await reverseCreditRecognitionForRefundInTransaction(tx as unknown as LedgerTransaction, {
+      organizationId: input.organizationId,
+      originalCreditTransactionId: debit.referenceId,
+      refundCreditTransactionId: refundLotId,
+      creditsRefunded: refundAmount,
+      debitTransactionId: debit.id,
+    });
     refunded += refundAmount;
   }
   return refunded;
@@ -511,8 +531,9 @@ export async function expireCredits(now: Date = new Date()): Promise<number> {
       const [wallet] = await tx.select().from(s.creditWallets).where(eq(s.creditWallets.organizationId, lot.organizationId)).limit(1).for('update');
       if (!wallet) continue;
       const balanceAfter = Math.max(0, wallet[field] - remaining);
+      const expireId = `ct_${crypto.randomBytes(8).toString('hex')}`;
       await tx.insert(s.creditTransactions).values({
-        id: `ct_${crypto.randomBytes(8).toString('hex')}`,
+        id: expireId,
         organizationId: lot.organizationId,
         walletId: lot.organizationId,
         kind: 'expire',
@@ -526,6 +547,11 @@ export async function expireCredits(now: Date = new Date()): Promise<number> {
         reason: 'Credit lot expired',
       });
       await tx.update(s.creditWallets).set({ [field]: balanceAfter, updatedAt: new Date() }).where(eq(s.creditWallets.organizationId, lot.organizationId));
+      await recognizeCreditExpiryInTransaction(tx, {
+        organizationId: lot.organizationId,
+        creditTransactionId: lot.id,
+        debitTransactionId: expireId,
+      });
       expired += 1;
     }
     return expired;

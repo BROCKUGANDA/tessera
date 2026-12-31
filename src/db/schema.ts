@@ -2244,6 +2244,27 @@ export const revenueRecognitionSchedules = pgTable(
   ],
 );
 
+export const creditRecognitionSchedules = pgTable(
+  'credit_recognition_schedules',
+  {
+    id: text('id').primaryKey(),
+    organizationId: text('organization_id').notNull().references(() => organizations.id, { onDelete: 'cascade' }),
+    creditTransactionId: text('credit_transaction_id').notNull().unique().references(() => creditTransactions.id, { onDelete: 'cascade' }),
+    currency: text('currency').notNull().default('USD'),
+    totalCredits: integer('total_credits').notNull(),
+    totalDeferredMinor: bigint('total_deferred_minor', { mode: 'number' }).notNull(),
+    recognizedMinor: bigint('recognized_minor', { mode: 'number' }).notNull().default(0),
+    recognizedCredits: integer('recognized_credits').notNull().default(0),
+    status: text('status').notNull().default('active'), // active | completed
+    createdAt: timestamp('created_at').notNull().defaultNow(),
+    updatedAt: timestamp('updated_at').notNull().defaultNow(),
+  },
+  (t) => [
+    index('idx_credit_recognition_org_status').on(t.organizationId, t.status),
+    index('idx_credit_recognition_org_created').on(t.organizationId, t.createdAt),
+  ],
+);
+
 export const dunningAttempts = pgTable(
   'dunning_attempts',
   {

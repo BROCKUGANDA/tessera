@@ -248,13 +248,13 @@ export async function getCommercialAnalytics(now: Date = new Date()): Promise<Co
     .filter((entry) => entry.referenceType === 'payment' || entry.referenceType === 'invoice')
     .reduce((sum, entry) => sum + deferredNetUsdMinor(entry), 0);
   const recognizedDeferredUsdMinor = periodDeferredEntries
-    .filter((entry) => entry.referenceType === 'revenue_recognition')
+    .filter((entry) => entry.referenceType === 'revenue_recognition' || entry.referenceType === 'credit_recognition')
     .reduce((sum, entry) => sum - deferredNetUsdMinor(entry), 0);
   const refundClearedUsdMinor = periodDeferredEntries
     .filter((entry) => entry.referenceType === 'credit_note')
     .reduce((sum, entry) => sum - deferredNetUsdMinor(entry), 0);
   const otherAdjustmentsUsdMinor = periodDeferredEntries
-    .filter((entry) => !['payment', 'invoice', 'revenue_recognition', 'credit_note'].includes(entry.referenceType))
+    .filter((entry) => !['payment', 'invoice', 'revenue_recognition', 'credit_recognition', 'credit_note'].includes(entry.referenceType))
     .reduce((sum, entry) => sum + deferredNetUsdMinor(entry), 0);
   const closingDeferredUsdMinor =
     openingDeferredUsdMinor + additionsUsdMinor + otherAdjustmentsUsdMinor - recognizedDeferredUsdMinor - refundClearedUsdMinor;
@@ -279,7 +279,7 @@ export async function getCommercialAnalytics(now: Date = new Date()): Promise<Co
     activeScheduleCount: realSchedules.filter((schedule) => schedule.status === 'active').length,
     completedScheduleCount: realSchedules.filter((schedule) => schedule.status === 'completed').length,
     cancelledScheduleCount: realSchedules.filter((schedule) => schedule.status === 'cancelled').length,
-    note: 'Month-to-date deferred-revenue ledger roll-forward in USD-normalized minor units. Closing is the deferred_revenue ledger balance; active schedule remaining covers subscription schedules only, so the difference can include credit-pack/manual deferred balances, cancelled schedules, and FX normalization effects.',
+    note: 'Month-to-date deferred-revenue ledger roll-forward in USD-normalized minor units. Closing is the deferred_revenue ledger balance; active schedule remaining covers subscription schedules only, so the difference can include credit recognition schedules, legacy credit-pack/manual deferred balances, cancelled schedules, and FX normalization effects.',
   };
 
   return {

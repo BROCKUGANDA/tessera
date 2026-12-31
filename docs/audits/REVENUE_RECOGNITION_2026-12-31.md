@@ -29,7 +29,7 @@ Migration count is now 37; public tables 137. No live provider calls were made. 
 This is a working straight-line subscription deferral engine, not a complete accounting standard implementation or a statement of compliance with IFRS 15 / ASC 606.
 
 - **Superseded by the recognition-settlement slice:** credit notes now allocate tax, unearned deferred revenue, and earned revenue against schedules and clear those balances in the credit-note transaction; see [RECOGNITION_SETTLEMENT_2026-12-31.md](./RECOGNITION_SETTLEMENT_2026-12-31.md). Remaining limits there include goodwill-refund allocation policy, manual-invoice deferred balances without schedules, and credit-pack consumption recognition.
-- Credit-pack and automatic top-up payments remain deferred with no schedule; recognition at credit consumption/expiry is not implemented.
+- **Superseded for purchased credits:** credit-pack and automatic top-up lots now carry credit recognition schedules and recognize on consumption/expiry, with reversal on usage refunds; see [CREDIT_RECOGNITION_2026-12-31.md](./CREDIT_RECOGNITION_2026-12-31.md). Legacy lots without schedules remain unrecognized.
 - Extra-seat purchases, marketplace sales and professional services currently recognize immediately; no separate service-period schedule is created for them.
 - Discount treatment keeps the existing gross-discount posting model; recognition releases the gross service deferral while the discount contra account is recorded at payment. Tax is excluded from the recognition schedule.
 - The manual `issueInvoice`/`recordPayment` path does not create a recognition schedule; the schedule currently applies to the subscription checkout activation path.

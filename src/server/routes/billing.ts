@@ -29,6 +29,7 @@ import { fulfilMarketplacePurchaseInTransaction } from '../services/commercial/m
 import { getAutoTopupSettings, saveAutoTopupMandate } from '../services/commercial/autoTopup.ts';
 import { recordSubscriptionMovement } from '../services/commercial/subscriptionMovements.ts';
 import { normalizeProviderFeeMinor, postProviderFeeJournal } from '../services/commercial/providerFees.ts';
+import { createCreditRecognitionScheduleInTransaction } from '../services/commercial/creditRecognition.ts';
 import { activateSubscriptionFromTransaction, chargedUsdFromMinor, disablePaystackSubscription, enablePaystackSubscription, ensurePaystackPlan, expectedRenewalCharge, getPaystackMode, getPaystackSecret, getPaystackWebhookSecret, isPaystackConfigured, livePaystackInitializationAllowed, parsePaystackPlanName, paystackPlanName, periodEndAligned, settleSeatPurchaseTransaction, splitPaystackSubscriptionCode, verifyPaystackTransaction } from '../services/paystack.ts';
 import { getPaymentProvider } from '../services/commercial/paystackProvider.ts';
 import { billingPlanFromVersion, getActivePlanVersion, getAddonCatalog, getPlanVersionById, getPricingRule, listCurrencyRates, listPublicPlans, resolveCurrency } from '../services/commercial/catalog.ts';
@@ -410,7 +411,7 @@ async function settleCreditPurchaseTransaction(
     return { ok: false, organizationId: tx.organizationId, status: 422, error: 'Credit package has no grantable credits.' };
   }
   const expiresAt = expiresInDays ? new Date(Date.now() + expiresInDays * 86_400_000) : null;
-  await grantCredits({
+  const grant = await grantCredits({
     organizationId: tx.organizationId,
     category: 'purchased',
     amount: grantAmount,
@@ -422,6 +423,15 @@ async function settleCreditPurchaseTransaction(
     referenceType: 'paystack_transaction',
     referenceId: tx.reference,
   });
+  if (!tx.isDemo) {
+    await db.transaction((scheduleTx) => createCreditRecognitionScheduleInTransaction(scheduleTx, {
+      organizationId: tx.organizationId,
+      creditTransactionId: grant.id,
+      totalCredits: grantAmount,
+      totalDeferredMinor: Number(tx.amountMinor),
+      currency: tx.currency,
+    }));
+  }
   await db.update(s.paystackTransactions).set({ status: 'success', paidAt: new Date(), gatewayResponse: 'Credit purchase settled via Paystack', ...(providerFeeMinor !== null ? { providerFeeMinor } : {}) }).where(and(eq(s.paystackTransactions.id, tx.id), ne(s.paystackTransactions.status, 'success')));
   if (!tx.isDemo) {
     await postLedgerEvent({

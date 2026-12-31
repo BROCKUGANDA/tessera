@@ -6,6 +6,7 @@ import type { PaymentProvider } from './paymentProvider.ts';
 import { getPaymentProvider } from './paystackProvider.ts';
 import { getUsableCreditBalance } from './credits.ts';
 import { postLedgerEvent } from './ledger.ts';
+import { createCreditRecognitionScheduleInTransaction } from './creditRecognition.ts';
 import { appendAuditEvent } from '../audit.ts';
 import { normalizeProviderFeeMinor, postProviderFeeJournal } from './providerFees.ts';
 
@@ -177,6 +178,13 @@ async function settleConfirmedTopup(attempt: typeof s.creditAutoTopupAttempts.$i
       reason: `Automatic top-up: ${packageName}`,
     });
     await tx.update(s.creditWallets).set({ purchasedBalance: balanceAfter, updatedAt: new Date() }).where(eq(s.creditWallets.organizationId, attempt.organizationId));
+    await createCreditRecognitionScheduleInTransaction(tx, {
+      organizationId: attempt.organizationId,
+      creditTransactionId: grantId,
+      totalCredits: attempt.credits,
+      totalDeferredMinor: attempt.amountMinor,
+      currency: attempt.currency,
+    });
     await postLedgerEvent({
       organizationId: attempt.organizationId,
       referenceType: 'payment',

@@ -62,6 +62,14 @@ test('auto top-up requires explicit consent, charges once at threshold, and post
     assert.equal(attempt.rows[0]?.fee, '75');
     const credits = await pool.query(`SELECT count(*)::text AS count FROM credit_transactions WHERE organization_id = $1 AND idempotency_key = $2`, [orgId, `auto-topup:${attempt.rows[0]?.reference}`]);
     assert.equal(credits.rows[0]?.count, '1');
+    const creditSchedule = await pool.query(
+      `SELECT crs.total_credits::text AS credits, crs.total_deferred_minor::text AS deferred, crs.recognized_minor::text AS recognized
+       FROM credit_recognition_schedules crs
+       JOIN credit_transactions ct ON ct.id = crs.credit_transaction_id
+       WHERE ct.organization_id = $1 AND ct.idempotency_key = $2`,
+      [orgId, `auto-topup:${attempt.rows[0]?.reference}`],
+    );
+    assert.deepEqual(creditSchedule.rows, [{ credits: '50', deferred: '5000', recognized: '0' }]);
     const ledger = await pool.query(
       `SELECT account, debit_minor::text AS debit, credit_minor::text AS credit FROM financial_ledger_entries WHERE organization_id = $1 AND reference_type = 'payment' ORDER BY account`,
       [orgId],

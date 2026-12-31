@@ -430,6 +430,14 @@ test('checkout verify settles a credit purchase once and never upgrades the plan
     assert.equal(wallet.rows[0]?.purchased_balance, snapshotCredits, 'must grant the checkout snapshot, not the edited current package');
     const credits = await pool.query(`SELECT count(*)::text AS count FROM credit_transactions WHERE organization_id = $1 AND idempotency_key = $2`, [orgId, `credit-purchase:${reference}`]);
     assert.equal(credits.rows[0]?.count, '1');
+    const schedule = await pool.query(
+      `SELECT crs.total_credits::text AS credits, crs.total_deferred_minor::text AS deferred, crs.recognized_minor::text AS recognized
+       FROM credit_recognition_schedules crs
+       JOIN credit_transactions ct ON ct.id = crs.credit_transaction_id
+       WHERE ct.organization_id = $1 AND ct.idempotency_key = $2`,
+      [orgId, `credit-purchase:${reference}`],
+    );
+    assert.deepEqual(schedule.rows, [{ credits: String(snapshotCredits), deferred: String(amountMinor), recognized: '0' }], 'paid credit purchase must create a deferred recognition schedule');
 
     // Re-verify: terminal transaction, so no extra grant or ledger rows.
     const second = await verify();
@@ -616,6 +624,7 @@ test('checkout verify settles a marketplace purchase once even if the listing is
 async function cleanupBillingVerifyFixture(orgId: string, ids: { creditPackageId: string | null; marketplaceListingId: string | null }): Promise<void> {
   for (const table of [
     'credit_transactions',
+    'credit_recognition_schedules',
     'financial_ledger_entries',
     'audit_events',
     'webhook_events',
