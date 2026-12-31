@@ -105,6 +105,115 @@ export function createAdminRouter(): Router {
     }
   });
 
+  router.get('/org/procurement', requireRole('org_admin', 'platform_admin'), async (req: AuthedRequest, res) => {
+    try {
+      const orgId = req.actor!.organizationId;
+      const [purchaseOrders, costCenters, spendingApprovals, workspaceLicenses, whiteLabelLicenses, enterpriseContracts] = await Promise.all([
+        db.select().from(s.purchaseOrders).where(eq(s.purchaseOrders.organizationId, orgId)).orderBy(desc(s.purchaseOrders.receivedAt)),
+        db.select().from(s.costCenters).where(eq(s.costCenters.organizationId, orgId)).orderBy(desc(s.costCenters.name)),
+        db.select().from(s.spendingApprovals).where(eq(s.spendingApprovals.organizationId, orgId)).orderBy(desc(s.spendingApprovals.createdAt)),
+        db.select().from(s.workspaceLicenses).where(eq(s.workspaceLicenses.organizationId, orgId)).orderBy(desc(s.workspaceLicenses.startsAt)),
+        db.select().from(s.whiteLabelLicenses).where(eq(s.whiteLabelLicenses.organizationId, orgId)).orderBy(desc(s.whiteLabelLicenses.brandName)),
+        db.select().from(s.enterpriseContracts).where(eq(s.enterpriseContracts.organizationId, orgId)).orderBy(desc(s.enterpriseContracts.createdAt)),
+      ]);
+      res.json({ purchaseOrders, costCenters, spendingApprovals, workspaceLicenses, whiteLabelLicenses, enterpriseContracts });
+    } catch {
+      res.status(500).json({ error: 'Unable to load organization procurement.' });
+    }
+  });
+
+  router.post('/org/procurement/cost-centers', requireRole('org_admin', 'platform_admin'), async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      const parsed = z.object({ name: z.string().min(2).max(160), budgetMinor: z.number().int().min(0).default(0), currency: z.string().length(3).default('USD'), active: z.boolean().default(true) }).safeParse(req.body);
+      if (!parsed.success) { res.status(400).json({ error: firstFieldMessage(parsed.error, 'Invalid cost center.') }); return; }
+      const [center] = await db.insert(s.costCenters).values({ id: `cc_${crypto.randomBytes(6).toString('hex')}`, organizationId: actor.organizationId, name: parsed.data.name, budgetMinor: parsed.data.budgetMinor, currency: parsed.data.currency.toUpperCase(), active: parsed.data.active }).returning();
+      await appendAuditEvent({ organizationId: actor.organizationId, actorUserId: actor.userId, actorLabel: actor.displayName, action: 'org.cost_center_created', resourceType: 'cost_center', resourceId: center.id, summary: `Created cost center ${center.name}.`, correlationId: req.correlationId, isDemo: actor.isSandbox });
+      res.status(201).json({ costCenter: center });
+    } catch {
+      res.status(500).json({ error: 'Unable to create cost center.' });
+    }
+  });
+
+  router.post('/org/procurement/spending-approvals', requireRole('org_admin', 'platform_admin'), async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      const parsed = z.object({ costCenterId: z.string().nullable().optional(), amountMinor: z.number().int().positive(), currency: z.string().length(3).default('USD'), reason: z.string().min(2).max(400) }).safeParse(req.body);
+      if (!parsed.success) { res.status(400).json({ error: firstFieldMessage(parsed.error, 'Invalid spending approval.') }); return; }
+      if (parsed.data.costCenterId) {
+        const [center] = await db.select({ id: s.costCenters.id }).from(s.costCenters).where(and(eq(s.costCenters.id, parsed.data.costCenterId), eq(s.costCenters.organizationId, actor.organizationId))).limit(1);
+        if (!center) { res.status(400).json({ error: 'Cost center not found in this organization.' }); return; }
+      }
+      const [approval] = await db.insert(s.spendingApprovals).values({ id: `sa_${crypto.randomBytes(6).toString('hex')}`, organizationId: actor.organizationId, costCenterId: parsed.data.costCenterId ?? null, requestedByUserId: actor.userId, amountMinor: parsed.data.amountMinor, currency: parsed.data.currency.toUpperCase(), status: 'pending', reason: parsed.data.reason }).returning();
+      await appendAuditEvent({ organizationId: actor.organizationId, actorUserId: actor.userId, actorLabel: actor.displayName, action: 'org.spending_approval_created', resourceType: 'spending_approval', resourceId: approval.id, summary: `Requested spending approval ${approval.currency} ${approval.amountMinor}.`, correlationId: req.correlationId, isDemo: actor.isSandbox });
+      res.status(201).json({ spendingApproval: approval });
+    } catch {
+      res.status(500).json({ error: 'Unable to create spending approval.' });
+    }
+  });
+
+  router.patch('/org/procurement/spending-approvals/:id', requireRole('org_admin', 'platform_admin'), async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      const parsed = z.object({ status: z.enum(['approved', 'rejected']) }).safeParse(req.body);
+      if (!parsed.success) { res.status(400).json({ error: 'Provide approved or rejected.' }); return; }
+      const [existing] = await db.select().from(s.spendingApprovals).where(and(eq(s.spendingApprovals.id, String(req.params.id)), eq(s.spendingApprovals.organizationId, actor.organizationId))).limit(1);
+      if (!existing) { res.status(404).json({ error: 'Spending approval not found.' }); return; }
+      if (existing.requestedByUserId === actor.userId) {
+        res.status(403).json({ error: 'You cannot approve or reject your own spending request.', code: 'SELF_APPROVAL_FORBIDDEN' });
+        return;
+      }
+      const [approval] = await db.update(s.spendingApprovals).set({ status: parsed.data.status, approvedByUserId: actor.userId }).where(eq(s.spendingApprovals.id, existing.id)).returning();
+      await appendAuditEvent({ organizationId: actor.organizationId, actorUserId: actor.userId, actorLabel: actor.displayName, action: 'org.spending_approval_updated', resourceType: 'spending_approval', resourceId: approval.id, summary: `Spending approval ${approval.status}.`, correlationId: req.correlationId, isDemo: actor.isSandbox });
+      res.json({ spendingApproval: approval });
+    } catch {
+      res.status(500).json({ error: 'Unable to update spending approval.' });
+    }
+  });
+
+  router.post('/org/procurement/purchase-orders', requireRole('org_admin', 'platform_admin'), async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      const parsed = z.object({ poNumber: z.string().min(1).max(120), amountMinor: z.number().int().positive(), currency: z.string().length(3).default('USD'), contractId: z.string().nullable().optional() }).safeParse(req.body);
+      if (!parsed.success) { res.status(400).json({ error: firstFieldMessage(parsed.error, 'Invalid purchase order.') }); return; }
+      if (parsed.data.contractId) {
+        const [contract] = await db.select({ id: s.enterpriseContracts.id }).from(s.enterpriseContracts).where(and(eq(s.enterpriseContracts.id, parsed.data.contractId), eq(s.enterpriseContracts.organizationId, actor.organizationId))).limit(1);
+        if (!contract) { res.status(400).json({ error: 'Contract not found in this organization.' }); return; }
+      }
+      const [po] = await db.insert(s.purchaseOrders).values({ id: `po_${crypto.randomBytes(6).toString('hex')}`, organizationId: actor.organizationId, contractId: parsed.data.contractId ?? null, poNumber: parsed.data.poNumber, amountMinor: parsed.data.amountMinor, currency: parsed.data.currency.toUpperCase(), status: 'received' }).returning();
+      await appendAuditEvent({ organizationId: actor.organizationId, actorUserId: actor.userId, actorLabel: actor.displayName, action: 'org.purchase_order_created', resourceType: 'purchase_order', resourceId: po.id, summary: `Recorded purchase order ${po.poNumber}.`, correlationId: req.correlationId, isDemo: actor.isSandbox });
+      res.status(201).json({ purchaseOrder: po });
+    } catch {
+      res.status(500).json({ error: 'Unable to create purchase order.' });
+    }
+  });
+
+  router.post('/org/procurement/workspace-licenses', requireRole('org_admin', 'platform_admin'), async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      const parsed = z.object({ parentOrganizationId: z.string().optional(), seats: z.number().int().positive(), priceMinor: z.number().int().min(0), currency: z.string().length(3).default('USD'), startsAt: z.string().datetime().optional(), endsAt: z.string().datetime().nullable().optional() }).safeParse(req.body);
+      if (!parsed.success) { res.status(400).json({ error: firstFieldMessage(parsed.error, 'Invalid workspace license.') }); return; }
+      const [license] = await db.insert(s.workspaceLicenses).values({ id: `wl_${crypto.randomBytes(6).toString('hex')}`, organizationId: actor.organizationId, parentOrganizationId: parsed.data.parentOrganizationId || actor.organizationId, seats: parsed.data.seats, status: 'active', priceMinor: parsed.data.priceMinor, currency: parsed.data.currency.toUpperCase(), startsAt: parsed.data.startsAt ? new Date(parsed.data.startsAt) : new Date(), endsAt: parsed.data.endsAt ? new Date(parsed.data.endsAt) : null }).returning();
+      await appendAuditEvent({ organizationId: actor.organizationId, actorUserId: actor.userId, actorLabel: actor.displayName, action: 'org.workspace_license_created', resourceType: 'workspace_license', resourceId: license.id, summary: `Created workspace license (${license.seats} seats).`, correlationId: req.correlationId, isDemo: actor.isSandbox });
+      res.status(201).json({ workspaceLicense: license });
+    } catch {
+      res.status(500).json({ error: 'Unable to create workspace license.' });
+    }
+  });
+
+  router.post('/org/procurement/white-label-licenses', requireRole('org_admin', 'platform_admin'), async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      const parsed = z.object({ brandName: z.string().min(2).max(160), customDomain: z.string().max(200).default(''), logoUrl: z.string().max(400).default(''), annualFeeMinor: z.number().int().min(0), currency: z.string().length(3).default('USD') }).safeParse(req.body);
+      if (!parsed.success) { res.status(400).json({ error: firstFieldMessage(parsed.error, 'Invalid white-label license.') }); return; }
+      const [license] = await db.insert(s.whiteLabelLicenses).values({ id: `wll_${crypto.randomBytes(6).toString('hex')}`, organizationId: actor.organizationId, brandName: parsed.data.brandName, customDomain: parsed.data.customDomain, logoUrl: parsed.data.logoUrl, status: 'pending', annualFeeMinor: parsed.data.annualFeeMinor, currency: parsed.data.currency.toUpperCase() }).returning();
+      await appendAuditEvent({ organizationId: actor.organizationId, actorUserId: actor.userId, actorLabel: actor.displayName, action: 'org.white_label_license_requested', resourceType: 'white_label_license', resourceId: license.id, summary: `Requested white-label license ${license.brandName}.`, correlationId: req.correlationId, isDemo: actor.isSandbox });
+      res.status(201).json({ whiteLabelLicense: license });
+    } catch {
+      res.status(500).json({ error: 'Unable to request white-label license.' });
+    }
+  });
+
   router.post('/org/teams', requireRole('org_admin', 'platform_admin'), async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;

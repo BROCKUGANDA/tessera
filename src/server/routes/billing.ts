@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { Router, type Request, type Response } from 'express';
 import { createSafeRouter } from '../middleware/safeRouter.ts';
-import { and, desc, eq, like, lt, ne, or, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, isNull, like, lt, ne, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { firstFieldMessage } from '../zodFriendly.ts';
 import { db, bypassScope, scopeRequestTenant, tenantAls } from '../../db/index.ts';
@@ -11,21 +11,186 @@ import {
   BILLING_PLANS,
   CURRENCIES,
   calculateBillingQuote,
+  type BillingAddonDef,
   type BillingCycle,
+  type BillingQuote,
   type CurrencyCode,
+  type CurrencyDef,
   type PlanKey,
 } from '../../domain/billingAndTools.ts';
 import { verifyPaystackWebhookRequest } from '../../domain/securityGuards.ts';
+import { calculateTax, type TaxConfiguration } from '../../domain/commercial/tax.ts';
 import { requireBillingAccess, requireRole, type AuthedRequest } from '../middleware/auth.ts';
 import { appendAuditEvent, recordSecurityEvent } from '../services/audit.ts';
 import { fireAndForget, sendFounderBillingEventEmail, sendOpsNotificationEmail, sendPaymentFailedEmail, sendSubscriptionChangedEmail, supportOpsEmail } from '../services/email.ts';
 import { listUsage, loadEntitlement, syncSeatsUsed } from '../services/entitlements.ts';
 import { activateSubscriptionFromTransaction, chargedUsdFromMinor, disablePaystackSubscription, enablePaystackSubscription, ensurePaystackPlan, expectedRenewalCharge, getPaystackMode, getPaystackSecret, getPaystackWebhookSecret, isPaystackConfigured, livePaystackInitializationAllowed, parsePaystackPlanName, paystackPlanName, periodEndAligned, settleSeatPurchaseTransaction, splitPaystackSubscriptionCode, verifyPaystackTransaction } from '../services/paystack.ts';
 import { getPaymentProvider } from '../services/commercial/paystackProvider.ts';
-import { billingPlanFromVersion, getActivePlanVersion, getPlanVersionById, listCurrencyRates, listPublicPlans, resolveCurrency } from '../services/commercial/catalog.ts';
+import { billingPlanFromVersion, getActivePlanVersion, getAddonCatalog, getPlanVersionById, getPricingRule, listCurrencyRates, listPublicPlans, resolveCurrency } from '../services/commercial/catalog.ts';
 import { getCreditPackage, getWallet, grantCredits, listCreditPackages, listCreditTransactions } from '../services/commercial/credits.ts';
-import { generateInvoicePdf, getTaxConfiguration, requestRefund } from '../services/commercial/invoicing.ts';
+import { generateInvoicePdf, getTaxConfiguration, issueCreditNote, requestRefund } from '../services/commercial/invoicing.ts';
 import { scheduleDunning } from '../services/commercial/dunning.ts';
+import { postLedgerEvent } from '../services/commercial/ledger.ts';
+import { verifyMfaStepUpCode } from '../services/mfaStepUp.ts';
+
+interface CheckoutLineItem {
+  kind: string;
+  refKey: string;
+  description: string;
+  quantity: number;
+  unitAmountMinor: number;
+  amountMinor: number;
+}
+
+function buildCheckoutMetadata(
+  quote: BillingQuote,
+  addonCatalog: BillingAddonDef[],
+  settlementCurrency: string,
+  curDef: CurrencyDef,
+  annualDiscountPercent: number,
+  taxConfig: TaxConfiguration | null,
+  minimumChargeUsd: number | undefined,
+) {
+  // Everything stored on the invoice/ledger must be denominated in the currency
+  // actually charged. For currencies Paystack cannot settle (GBP/EUR) the quote
+  // is converted to USD via totalUsd; subtotal/discount/tax must follow the same
+  // conversion instead of staying in the quote currency.
+  const factor = settlementCurrency === quote.currency ? curDef.rateFromUsd * curDef.minorFactor : 100;
+  const lineItems: CheckoutLineItem[] = [
+    {
+      kind: 'plan',
+      refKey: quote.planKey,
+      description: `${quote.planName} plan`,
+      quantity: quote.monthsBilled,
+      unitAmountMinor: Math.round(quote.baseMonthlyUsd * factor),
+      amountMinor: Math.round(quote.baseMonthlyUsd * quote.monthsBilled * factor),
+    },
+  ];
+  if (quote.extraSeats > 0) {
+    lineItems.push({
+      kind: 'seat',
+      refKey: 'extra_seats',
+      description: 'Extra seats',
+      quantity: quote.monthsBilled,
+      unitAmountMinor: Math.round((quote.extraSeatsMonthlyUsd / quote.extraSeats) * factor),
+      amountMinor: Math.round(quote.extraSeatsMonthlyUsd * quote.monthsBilled * factor),
+    });
+  }
+  for (const key of quote.addonKeys) {
+    const addon = addonCatalog.find((a) => a.key === key);
+    if (!addon) continue;
+    lineItems.push({
+      kind: 'addon',
+      refKey: addon.key,
+      description: addon.name,
+      quantity: quote.monthsBilled,
+      unitAmountMinor: Math.round(addon.monthlyUsd * factor),
+      amountMinor: Math.round(addon.monthlyUsd * quote.monthsBilled * factor),
+    });
+  }
+  // A configured minimum charge can raise the amount due above the catalog
+  // price. It must appear as its own line so invoice subtotal/discount/tax
+  // reconcile to the amount actually captured.
+  const afterDiscountUsd = quote.subtotalUsd - quote.annualDiscountUsd - quote.promoDiscountUsd - quote.prorationCreditUsd;
+  const effectiveMinimumUsd = minimumChargeUsd != null ? Math.max(0, Math.floor(minimumChargeUsd)) : quote.subtotalUsd === 0 ? 0 : 1;
+  const minimumAdjustmentUsd = Math.max(0, effectiveMinimumUsd - afterDiscountUsd);
+  if (minimumAdjustmentUsd > 0) {
+    lineItems.push({
+      kind: 'minimum',
+      refKey: 'minimum_charge',
+      description: 'Minimum charge adjustment',
+      quantity: 1,
+      unitAmountMinor: Math.round(minimumAdjustmentUsd * factor),
+      amountMinor: Math.round(minimumAdjustmentUsd * factor),
+    });
+  }
+  if (quote.annualDiscountUsd > 0) {
+    lineItems.push({
+      kind: 'discount',
+      refKey: 'annual_discount',
+      description: `Annual discount (${annualDiscountPercent}%)`,
+      quantity: 1,
+      unitAmountMinor: -Math.round(quote.annualDiscountUsd * factor),
+      amountMinor: -Math.round(quote.annualDiscountUsd * factor),
+    });
+  }
+  if (quote.promoDiscountUsd > 0) {
+    lineItems.push({
+      kind: 'promo',
+      refKey: quote.promoCode ?? 'promo',
+      description: `Promo ${quote.promoCode ?? ''} (${quote.promoDiscountPercent}%)`.trim(),
+      quantity: 1,
+      unitAmountMinor: -Math.round(quote.promoDiscountUsd * factor),
+      amountMinor: -Math.round(quote.promoDiscountUsd * factor),
+    });
+  }
+  if (quote.prorationCreditUsd > 0) {
+    lineItems.push({
+      kind: 'proration',
+      refKey: 'proration_credit',
+      description: 'Upgrade proration credit',
+      quantity: 1,
+      unitAmountMinor: -Math.round(quote.prorationCreditUsd * factor),
+      amountMinor: -Math.round(quote.prorationCreditUsd * factor),
+    });
+  }
+  const sumItems = (kind: string, sign: 1 | -1) => lineItems.filter((item) => sign * item.amountMinor > 0 && (kind === '*' || item.kind === kind)).reduce((sum, item) => sum + item.amountMinor, 0);
+  let subtotalMinor = sumItems('*', 1);
+  let discountMinor = -sumItems('*', -1);
+  const preTaxGrossMinor = subtotalMinor - discountMinor;
+  const settlementTotalMinor = settlementCurrency === quote.currency ? quote.totalMinor : Math.round(quote.totalUsd * 100);
+  let taxMinor = 0;
+  if (taxConfig && taxConfig.ratePercent > 0) {
+    if (taxConfig.inclusive) {
+      // Inclusive tax: restate subtotal/discount excluding the embedded tax so
+      // that subtotal - discount + tax === total, which is what the invoice
+      // template and ledger posting assume (tax is not added on top).
+      const taxBeforeDiscount = calculateTax(subtotalMinor, taxConfig).taxMinor;
+      const taxAfterDiscount = calculateTax(preTaxGrossMinor, taxConfig).taxMinor;
+      const netSubtotal = subtotalMinor - taxBeforeDiscount;
+      const netDiscount = discountMinor - (taxBeforeDiscount - taxAfterDiscount);
+      const restate = (items: CheckoutLineItem[], target: number, gross: number) => {
+        if (items.length === 0 || gross === 0) return;
+        let allocated = 0;
+        items.forEach((item, index) => {
+          if (index === items.length - 1) {
+            item.amountMinor = target - allocated;
+          } else {
+            item.amountMinor = Math.round((item.amountMinor * target) / gross);
+            allocated += item.amountMinor;
+          }
+          item.unitAmountMinor = item.quantity > 0 ? Math.round(item.amountMinor / item.quantity) : item.amountMinor;
+        });
+      };
+      restate(lineItems.filter((item) => item.amountMinor > 0), netSubtotal, subtotalMinor);
+      restate(lineItems.filter((item) => item.amountMinor < 0), netDiscount, discountMinor);
+      subtotalMinor = netSubtotal;
+      discountMinor = netDiscount;
+      taxMinor = taxAfterDiscount;
+    } else {
+      // For USD fallback the FX-rounded total is authoritative; derive the tax
+      // portion so the invoice lines always sum to the captured amount.
+      taxMinor = Math.max(0, settlementTotalMinor - preTaxGrossMinor);
+    }
+  }
+  return {
+    quote: {
+      subtotalMinor,
+      discountMinor,
+      annualDiscountMinor: -sumItems('discount', -1),
+      promoDiscountMinor: -sumItems('promo', -1),
+      prorationCreditMinor: -sumItems('proration', -1),
+      taxMinor,
+      taxName: quote.taxName,
+      taxRatePercent: quote.taxRatePercent,
+      taxInclusive: Boolean(taxConfig?.inclusive),
+      minimumChargeUsd: effectiveMinimumUsd,
+      currency: settlementCurrency,
+      totalMinor: settlementTotalMinor,
+      lineItems,
+    },
+  };
+}
 
 const quoteSchema = z.object({
   planKey: z.enum(['free', 'professional', 'team', 'network', 'enterprise']),
@@ -185,7 +350,53 @@ async function applyCreditPurchaseWebhook(input: { reference: string; paid: numb
     referenceId: input.reference,
   });
   await db.update(s.paystackTransactions).set({ status: 'success', paidAt: new Date(), gatewayResponse: 'Credit purchase settled via Paystack' }).where(eq(s.paystackTransactions.id, tx.id));
+  if (!tx.isDemo) {
+    await postLedgerEvent({
+      organizationId: tx.organizationId,
+      referenceType: 'payment',
+      referenceId: input.reference,
+      currency: tx.currency,
+      idempotencyKey: `credit-purchase:${input.reference}`,
+      entries: [
+        { account: 'cash', debitMinor: Number(tx.amountMinor), description: `Credit package payment ${input.reference}` },
+        { account: 'deferred_revenue', creditMinor: Number(tx.amountMinor), description: `Credit package ${pkg.name}` },
+      ],
+    }).catch((e) => console.error('Credit purchase ledger posting failed:', e instanceof Error ? e.message : e));
+  }
   await db.update(s.webhookEvents).set({ status: 'processed', organizationId: tx.organizationId, payloadSummary: `charge.success · credit purchase ref ${input.reference}` }).where(eq(s.webhookEvents.id, input.eventId));
+  return { organizationId: tx.organizationId, applied: true, response: { status: 200, body: { received: true } } };
+}
+
+async function applyMarketplacePurchaseWebhook(input: { reference: string; paid: number; currency: string; eventId: string }): Promise<{ organizationId: string | null; applied: boolean; response: { status: number; body: unknown } }> {
+  const [tx] = await db.select().from(s.paystackTransactions).where(eq(s.paystackTransactions.reference, input.reference)).limit(1);
+  if (!tx) return { organizationId: null, applied: false, response: { status: 502, body: { received: true, rejected: true, error: 'Marketplace purchase transaction not found; retryable.' } } };
+  if (input.currency !== tx.currency.toUpperCase() || input.paid !== tx.amountMinor) {
+    await db.update(s.webhookEvents).set({ status: 'rejected', organizationId: tx.organizationId, payloadSummary: `Rejected marketplace purchase amount/currency ${input.currency}/${input.paid} vs ${tx.currency}/${tx.amountMinor}.` }).where(eq(s.webhookEvents.id, input.eventId));
+    return { organizationId: tx.organizationId, applied: false, response: { status: 502, body: { received: true, rejected: true, error: 'Marketplace purchase amount does not match initialized transaction; retryable.' } } };
+  }
+  if (tx.planKey !== 'marketplace') {
+    await db.update(s.webhookEvents).set({ status: 'rejected', organizationId: tx.organizationId, payloadSummary: `Rejected marketplace reference ${input.reference}: initialized transaction is not a marketplace purchase.` }).where(eq(s.webhookEvents.id, input.eventId));
+    return { organizationId: tx.organizationId, applied: false, response: { status: 422, body: { received: true, rejected: true, error: 'Transaction is not a marketplace purchase.' } } };
+  }
+  const listingId = Array.isArray(tx.addons) && typeof tx.addons[0] === 'string' ? tx.addons[0] : '';
+  const [listing] = listingId ? await db.select().from(s.marketplaceListings).where(eq(s.marketplaceListings.id, listingId)).limit(1) : [];
+  if (!listing || listing.status !== 'approved') {
+    await db.update(s.webhookEvents).set({ status: 'rejected', organizationId: tx.organizationId, payloadSummary: `Marketplace listing ${listingId || 'unknown'} is not approved.` }).where(eq(s.webhookEvents.id, input.eventId));
+    return { organizationId: tx.organizationId, applied: false, response: { status: 422, body: { received: true, rejected: true, error: 'Marketplace listing is not approved.' } } };
+  }
+  await db.transaction(async (txDb) => {
+    await txDb.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`marketplace-purchase:${input.reference}`}))`);
+    await txDb.update(s.paystackTransactions).set({ status: 'success', paidAt: new Date(), gatewayResponse: 'Marketplace purchase settled via Paystack' }).where(eq(s.paystackTransactions.id, tx.id));
+    const [existingPurchase] = await txDb.select().from(s.marketplacePurchases).where(eq(s.marketplacePurchases.providerReference, input.reference)).limit(1);
+    if (!existingPurchase) {
+      await txDb.insert(s.marketplacePurchases).values({ id: `mp_${crypto.randomBytes(6).toString('hex')}`, organizationId: tx.organizationId, listingId: listing.id, status: 'active', providerReference: input.reference });
+    }
+  });
+  if (!tx.isDemo) {
+    await postLedgerEvent({ organizationId: tx.organizationId, referenceType: 'payment', referenceId: input.reference, currency: tx.currency, idempotencyKey: `marketplace-purchase:${input.reference}`, entries: [{ account: 'cash', debitMinor: Number(tx.amountMinor), description: `Marketplace purchase ${input.reference}` }, { account: 'marketplace_revenue', creditMinor: Number(tx.amountMinor), description: listing.name }] }).catch((e) => console.error('Marketplace ledger posting failed:', e instanceof Error ? e.message : e));
+  }
+  await appendAuditEvent({ organizationId: tx.organizationId, actorUserId: null, actorLabel: 'Paystack Webhook', action: 'billing.marketplace_purchase_settled', resourceType: 'marketplace_purchase', resourceId: input.reference, summary: `Marketplace purchase ${listing.name} settled.`, isDemo: tx.isDemo });
+  await db.update(s.webhookEvents).set({ status: 'processed', organizationId: tx.organizationId, payloadSummary: `charge.success · marketplace purchase ref ${input.reference}` }).where(eq(s.webhookEvents.id, input.eventId));
   return { organizationId: tx.organizationId, applied: true, response: { status: 200, body: { received: true } } };
 }
 
@@ -319,6 +530,11 @@ export function createPaystackWebhookHandler() {
             orgId = creditOutcome.organizationId;
             return creditOutcome.response;
           }
+          if (reference && reference.startsWith('TSR-MKT-')) {
+            const marketplaceOutcome = await applyMarketplacePurchaseWebhook({ reference, paid, currency, eventId });
+            orgId = marketplaceOutcome.organizationId;
+            return marketplaceOutcome.response;
+          }
           let tx: typeof s.paystackTransactions.$inferSelect | null = null;
           if (reference) { const [row] = await db.select().from(s.paystackTransactions).where(eq(s.paystackTransactions.reference, reference)); tx = row ?? null; }
           if (!tx && resolved.organizationId && resolved.subscription && reference) {
@@ -356,7 +572,7 @@ export function createPaystackWebhookHandler() {
               fireAndForget('charge-mismatch-founder', () => sendOpsNotificationEmail(supportOpsEmail(), `Rejected Paystack charge.success amount mismatch`, reference || eventId, [['Reference', reference || ''], ['Paid', `${currency} ${paid}`], ['Expected', `${tx.currency} ${tx.amountMinor}`]], `Under/overpayment rejected; Paystack retries.`));
               return { status: 502, body: { received: true, rejected: true, error: 'Charge amount does not match the initialized transaction; retryable webhook error recorded.' } };
             }
-            await activateSubscriptionFromTransaction(tx.id, { actorLabel: 'Paystack Webhook', channel: String(data['channel'] || tx.channel), gatewayResponse: String(data['gateway_response'] || 'Webhook charge.success'), cardBrand: webhookString(auth['brand']) || webhookString(auth['card_type']) || null, cardLast4: webhookString(auth['last4']) || null, cardBank: webhookString(auth['bank']) || null, customerCode: webhookString(customer['customer_code']) || null });
+            await activateSubscriptionFromTransaction(tx.id, { actorLabel: 'Paystack Webhook', channel: String(data['channel'] || tx.channel), gatewayResponse: String(data['gateway_response'] || 'Webhook charge.success'), cardBrand: webhookString(auth['brand']) || webhookString(auth['card_type']) || null, cardLast4: webhookString(auth['last4']) || null, cardBank: webhookString(auth['bank']) || null, customerCode: webhookString(customer['customer_code']) || null, authorizationCode: webhookString(auth['authorization_code']) || null, expMonth: Number.isFinite(Number(auth['exp_month'])) ? Number(auth['exp_month']) : null, expYear: Number.isFinite(Number(auth['exp_year'])) ? Number(auth['exp_year']) : null });
           } else if (reference) {
             // R3-C-12: never silently accept a paid charge that matched no local
             // transaction or subscription. Surface it for reconciliation.
@@ -438,7 +654,15 @@ export function createPaystackWebhookHandler() {
               }
               if (eventType === 'refund.processed') {
                 await db.update(s.paystackTransactions).set({ status: 'refunded', gatewayResponse: 'Paystack refund processed' }).where(eq(s.paystackTransactions.id, tx.id));
-                await db.update(s.invoices).set({ status: 'void' }).where(eq(s.invoices.paystackReference, reference));
+                const [refundInvoice] = await db.select().from(s.invoices).where(and(eq(s.invoices.paystackReference, reference), eq(s.invoices.organizationId, tx.organizationId))).limit(1);
+                await db.update(s.invoices).set({ status: 'void' }).where(and(eq(s.invoices.paystackReference, reference), eq(s.invoices.organizationId, tx.organizationId)));
+                if (refundInvoice) {
+                  const reason = webhookString(data['merchant_note']) || webhookString(data['customer_note']) || eventType;
+                  const [existingNote] = await db.select({ id: s.creditNotes.id }).from(s.creditNotes).where(and(eq(s.creditNotes.invoiceId, refundInvoice.id), eq(s.creditNotes.amountMinor, amountMinor), eq(s.creditNotes.reason, reason))).limit(1);
+                  if (!existingNote) {
+                    await issueCreditNote({ invoiceId: refundInvoice.id, amountMinor, reason, actor: null }).catch((e) => console.error('Credit note creation failed:', e instanceof Error ? e.message : e));
+                  }
+                }
                 if (!tx.isDemo && amountMinor > 0) {
                   await revokeSubscriptionAfterRefund(tx.organizationId, `Refund processed for ${reference}`, reference);
                 }
@@ -609,7 +833,7 @@ export function createBillingRouter(): Router {
   router.get('/billing/overview', requireBillingAccess, async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
-      const [subRows, profileRows, txRows, invoiceRows, promoRows, planRows, currencyRows] = await Promise.all([
+      const [subRows, profileRows, txRows, invoiceRows, promoRows, planRows, currencyRows, addonRows, paymentMethodRows, addonPurchaseRows] = await Promise.all([
         db.select().from(s.subscriptions).where(eq(s.subscriptions.organizationId, actor.organizationId)),
         db.select().from(s.billingProfiles).where(eq(s.billingProfiles.organizationId, actor.organizationId)),
         db
@@ -627,6 +851,27 @@ export function createBillingRouter(): Router {
         db.select().from(s.promoCodes).where(eq(s.promoCodes.active, true)),
         listPublicPlans(),
         listCurrencyRates(),
+        getAddonCatalog(),
+        db
+          .select({
+            id: s.paymentMethods.id,
+            provider: s.paymentMethods.provider,
+            brand: s.paymentMethods.brand,
+            last4: s.paymentMethods.last4,
+            expMonth: s.paymentMethods.expMonth,
+            expYear: s.paymentMethods.expYear,
+            isDefault: s.paymentMethods.isDefault,
+            status: s.paymentMethods.status,
+          })
+          .from(s.paymentMethods)
+          .where(eq(s.paymentMethods.organizationId, actor.organizationId))
+          .orderBy(desc(s.paymentMethods.isDefault), desc(s.paymentMethods.createdAt)),
+        db
+          .select()
+          .from(s.addOnPurchases)
+          .where(eq(s.addOnPurchases.organizationId, actor.organizationId))
+          .orderBy(desc(s.addOnPurchases.startsAt))
+          .limit(20),
       ]);
 
       res.json({
@@ -643,7 +888,9 @@ export function createBillingRouter(): Router {
           .filter((p) => (!p.expiresAt || p.expiresAt.getTime() > Date.now()) && p.redemptionCount < p.maxRedemptions)
           .map((p) => ({ code: p.code, description: p.description, discountPercent: p.discountPercent })),
         plans: planRows,
-        addons: BILLING_ADDONS,
+        addons: addonRows,
+        paymentMethods: paymentMethodRows,
+        addOnPurchases: addonPurchaseRows,
         currencies: currencyRows,
       });
     } catch (err) {
@@ -677,16 +924,21 @@ export function createBillingRouter(): Router {
         res.status(400).json({ error: `Your ${version.planName} plan allows at most ${version.maxExtraSeats} extra seats.` });
         return;
       }
-      const unknownAddons = (d.addonKeys ?? []).filter((key) => !BILLING_ADDONS.some((a) => a.key === key));
+      const addonCatalog = await getAddonCatalog();
+      const unknownAddons = (d.addonKeys ?? []).filter((key) => !addonCatalog.some((a) => a.key === key));
       if (unknownAddons.length > 0) {
         res.status(400).json({ error: 'One or more add-on keys are not recognized. Choose from the available add-ons.' });
         return;
       }
       const promo = await resolvePromo(d.promoCode);
-      const [sub] = await db
-        .select()
-        .from(s.subscriptions)
-        .where(eq(s.subscriptions.organizationId, actor.organizationId));
+      const [[sub], [profile]] = await Promise.all([
+        db.select().from(s.subscriptions).where(eq(s.subscriptions.organizationId, actor.organizationId)),
+        db.select().from(s.billingProfiles).where(eq(s.billingProfiles.organizationId, actor.organizationId)),
+      ]);
+      const country = (profile?.country || 'Nigeria').trim();
+      const taxConfig = country ? await getTaxConfiguration(country) : null;
+      const minimumRule = await getPricingRule('pricing', 'minimum_charge_usd');
+      const minimumChargeUsd = typeof minimumRule?.usd === 'number' ? minimumRule.usd : undefined;
 
       const curDef = await resolveCurrency(d.currency);
       const quote = calculateBillingQuote({
@@ -704,8 +956,11 @@ export function createBillingRouter(): Router {
         currentExtraSeats: sub && sub.status === 'active' ? (sub.extraSeats ?? 0) : null,
         currentAddons: sub && sub.status === 'active' && Array.isArray(sub.addons) ? (sub.addons as string[]) : null,
         plan: billingPlanFromVersion(version),
+        addonsCatalog: addonCatalog,
         annualDiscountPercent: version.annualDiscountPercent,
         currencyCatalog: { [curDef.code]: curDef },
+        taxConfig,
+        minimumChargeUsd,
       });
 
       const settlementCurrency = curDef.paystackSupported ? quote.currency : 'USD';
@@ -816,7 +1071,8 @@ export function createBillingRouter(): Router {
         res.status(400).json({ error: `Your ${version.planName} plan allows at most ${version.maxExtraSeats} extra seats.` });
         return;
       }
-      const unknownAddons = (d.addonKeys ?? []).filter((key) => !BILLING_ADDONS.some((a) => a.key === key));
+      const addonCatalog = await getAddonCatalog();
+      const unknownAddons = (d.addonKeys ?? []).filter((key) => !addonCatalog.some((a) => a.key === key));
       if (unknownAddons.length > 0) {
         res.status(400).json({ error: 'One or more add-on keys are not recognized. Choose from the available add-ons.' });
         return;
@@ -835,6 +1091,10 @@ export function createBillingRouter(): Router {
         .select()
         .from(s.billingProfiles)
         .where(eq(s.billingProfiles.organizationId, actor.organizationId));
+      const country = (profile?.country || 'Nigeria').trim();
+      const taxConfig = country ? await getTaxConfiguration(country) : null;
+      const minimumRule = await getPricingRule('pricing', 'minimum_charge_usd');
+      const minimumChargeUsd = typeof minimumRule?.usd === 'number' ? minimumRule.usd : undefined;
 
       const curDef = await resolveCurrency(d.currency);
       const quote = calculateBillingQuote({
@@ -852,12 +1112,16 @@ export function createBillingRouter(): Router {
         currentExtraSeats: sub && sub.status === 'active' ? (sub.extraSeats ?? 0) : null,
         currentAddons: sub && sub.status === 'active' && Array.isArray(sub.addons) ? (sub.addons as string[]) : null,
         plan: billingPlanFromVersion(version),
+        addonsCatalog: addonCatalog,
         annualDiscountPercent: version.annualDiscountPercent,
         currencyCatalog: { [curDef.code]: curDef },
+        taxConfig,
+        minimumChargeUsd,
       });
 
       const settlementCurrency = curDef.paystackSupported ? quote.currency : 'USD';
       const settlementAmountMinor = curDef.paystackSupported ? quote.totalMinor : quote.totalUsd * 100;
+      const checkoutMetadata = buildCheckoutMetadata(quote, addonCatalog, settlementCurrency, curDef, version.annualDiscountPercent, taxConfig, minimumChargeUsd);
       const idempotencyKey = String(req.headers['idempotency-key'] || d.idempotencyKey || '').trim() || null;
       if (idempotencyKey) {
         const [existing] = await db.select().from(s.paystackTransactions).where(eq(s.paystackTransactions.idempotencyKey, idempotencyKey)).limit(1);
@@ -898,17 +1162,13 @@ export function createBillingRouter(): Router {
         res.status(409).json({ error: 'This subscription is already active. Use billing management to change or renew it.', code: 'SUBSCRIPTION_ALREADY_ACTIVE' });
         return;
       }
-      if (!actor.isSandbox) {
-        const country = (profile?.country || 'Nigeria').trim();
-        const taxConfig = await getTaxConfiguration(country);
-        if (!taxConfig) {
-          res.status(409).json({
-            error: `Tax configuration is required for ${country} before live checkout can start. An administrator must configure the applicable tax rate.`,
-            code: 'TAX_CONFIG_REQUIRED',
-            country,
-          });
-          return;
-        }
+      if (!actor.isSandbox && !taxConfig) {
+        res.status(409).json({
+          error: `Tax configuration is required for ${country} before live checkout can start. An administrator must configure the applicable tax rate.`,
+          code: 'TAX_CONFIG_REQUIRED',
+          country,
+        });
+        return;
       }
       const customerEmail = d.billingEmail || profile?.billingEmail || actor.email;
       const ym = new Date().toISOString().slice(0, 7).replace('-', '');
@@ -936,6 +1196,7 @@ export function createBillingRouter(): Router {
             status: 'initialized',
             mode: 'sandbox',
             gatewayResponse: 'Awaiting sandbox checkout confirmation',
+            metadata: checkoutMetadata,
             idempotencyKey,
             isDemo: true,
           })
@@ -989,8 +1250,11 @@ export function createBillingRouter(): Router {
         extraSeats: quote.extraSeats,
         addonKeys: quote.addonKeys,
         plan: billingPlanFromVersion(version),
+        addonsCatalog: addonCatalog,
         annualDiscountPercent: version.annualDiscountPercent,
         currencyCatalog: { [curDef.code]: curDef },
+        taxConfig,
+        minimumChargeUsd,
       });
       const recurringCurDef = curDef;
       const recurringSettlementCurrency = recurringCurDef.paystackSupported ? recurringQuote.currency : 'USD';
@@ -1019,6 +1283,7 @@ export function createBillingRouter(): Router {
           status: 'initializing',
           mode: 'live',
           gatewayResponse: 'Awaiting Paystack initialization',
+          metadata: checkoutMetadata,
           idempotencyKey,
           isDemo: false,
         })
@@ -1214,6 +1479,9 @@ export function createBillingRouter(): Router {
               cardLast4: verified.cardLast4,
               cardBank: verified.cardBank,
               customerCode: verified.customerCode,
+              authorizationCode: verified.authorizationCode,
+              expMonth: verified.expMonth,
+              expYear: verified.expYear,
               correlationId: req.correlationId,
             });
         res.json({ verified: true, transaction: result.transaction, invoice: result.invoice });
@@ -1342,14 +1610,20 @@ export function createBillingRouter(): Router {
   router.post('/billing/subscription/cancel', requireBillingAccess, async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
-      const cancelParsed = z.object({ reason: z.string().nullable().optional() }).optional().safeParse(req.body);
+      const cancelParsed = z.object({
+        reason: z.string().max(400).nullable().optional(),
+        reasonCode: z.enum(['too_expensive', 'missing_features', 'low_usage', 'switching', 'business_closed', 'temporary_pause', 'support_issue', 'other']).default('other'),
+        offeredAlternative: z.enum(['downgrade', 'pause', 'reduce_seats', 'annual_switch', 'support', 'none']).default('none'),
+      }).optional().safeParse(req.body);
       if (!cancelParsed.success) {
         res.status(400).json({ error: firstFieldMessage(cancelParsed.error, 'Invalid cancellation reason.') });
         return;
       }
       const reasonRaw = cancelParsed.data?.reason;
+      const reasonCode = cancelParsed.data?.reasonCode ?? 'other';
+      const offeredAlternative = cancelParsed.data?.offeredAlternative ?? 'none';
       const reason =
-        typeof reasonRaw === 'string' && reasonRaw ? reasonRaw.slice(0, 400) : 'Requested by workspace admin';
+        typeof reasonRaw === 'string' && reasonRaw ? reasonRaw.slice(0, 400) : reasonCode;
       const [updated] = await db
         .update(s.subscriptions)
         .set({ cancelAtPeriodEnd: true, cancelledReason: reason, updatedAt: new Date() })
@@ -1362,9 +1636,9 @@ export function createBillingRouter(): Router {
       await db.insert(s.cancellationEvents).values({
         id: `cancev_${crypto.randomBytes(8).toString('hex')}`,
         organizationId: actor.organizationId,
-        reasonCode: reason.slice(0, 80),
+        reasonCode,
         reasonText: reason,
-        offeredAlternative: 'downgrade,pause,reduce_seats,annual_switch,support',
+        offeredAlternative,
       }).catch(() => undefined);
       // Merchant cancel must stop Paystack subscription renewals at period end;
       // without disabling the remote subscription the next renewal charge would
@@ -1586,6 +1860,302 @@ export function createBillingRouter(): Router {
     } catch (err) {
       console.error('POST /billing/credits/packages/:id/checkout failed:', err instanceof Error ? err.message : err);
       res.status(500).json({ error: 'Unable to start credit purchase.' });
+    }
+  });
+
+  router.get('/billing/marketplace', requireBillingAccess, async (_req: AuthedRequest, res) => {
+    try {
+      const listings = await db.select().from(s.marketplaceListings).where(eq(s.marketplaceListings.status, 'approved')).orderBy(desc(s.marketplaceListings.createdAt));
+      res.json({ listings });
+    } catch {
+      res.status(500).json({ error: 'Unable to load marketplace listings.' });
+    }
+  });
+
+  router.get('/billing/marketplace/purchases', requireBillingAccess, async (req: AuthedRequest, res) => {
+    try {
+      const purchases = await db.select().from(s.marketplacePurchases).where(eq(s.marketplacePurchases.organizationId, req.actor!.organizationId)).orderBy(desc(s.marketplacePurchases.createdAt));
+      res.json({ purchases });
+    } catch {
+      res.status(500).json({ error: 'Unable to load marketplace purchases.' });
+    }
+  });
+
+  router.post('/billing/marketplace/listings/:id/checkout', requireBillingAccess, async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      const listingId = String(req.params.id || '');
+      const [listing] = await db.select().from(s.marketplaceListings).where(and(eq(s.marketplaceListings.id, listingId), eq(s.marketplaceListings.status, 'approved'))).limit(1);
+      if (!listing) {
+        res.status(404).json({ error: 'Marketplace listing not found or not approved.' });
+        return;
+      }
+      // The listing price/currency are server-side data, but an admin can still
+      // create a zero-price or unsupported-currency listing. Never open a
+      // Paystack transaction for a listing that cannot be charged correctly.
+      const priceMinor = Number(listing.priceMinor);
+      const listingCurrency = String(listing.currency || '').trim().toUpperCase();
+      const listingCurDef = CURRENCIES[listingCurrency as CurrencyCode];
+      if (!Number.isFinite(priceMinor) || priceMinor <= 0) {
+        res.status(409).json({ error: 'This marketplace listing is not available for purchase (invalid price).', code: 'LISTING_NOT_PURCHASABLE' });
+        return;
+      }
+      if (!listingCurDef || !listingCurDef.paystackSupported) {
+        res.status(409).json({ error: `Marketplace listings priced in ${listingCurrency || 'an unknown currency'} cannot be checked out; only Paystack-settled currencies are supported.`, code: 'LISTING_CURRENCY_UNSUPPORTED' });
+        return;
+      }
+      const amountUsd = chargedUsdFromMinor(priceMinor, listingCurrency);
+      const ym = new Date().toISOString().slice(0, 7).replace('-', '');
+      const reference = `TSR-MKT-${actor.isSandbox ? 'SBX' : 'PAY'}-${ym}-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+      const metadata = { marketplace_listing_id: listing.id };
+      if (actor.isSandbox) {
+        await db.insert(s.paystackTransactions).values({
+          id: `ptx_${crypto.randomBytes(6).toString('hex')}`,
+          organizationId: actor.organizationId,
+          userId: actor.userId,
+          reference,
+          planKey: 'marketplace',
+          billingCycle: 'one_off',
+          currency: listingCurrency,
+          amountMinor: priceMinor,
+          amountUsd,
+          extraSeats: 0,
+          addons: [listing.id],
+          promoCode: null,
+          discountMinor: 0,
+          channel: 'card',
+          status: 'initialized',
+          mode: 'sandbox',
+          gatewayResponse: 'Awaiting sandbox marketplace purchase confirmation',
+          metadata,
+          isDemo: true,
+        });
+        res.status(201).json({ mode: 'sandbox', reference, listing });
+        return;
+      }
+      if (!isPaystackConfigured()) {
+        res.status(503).json({ error: 'Live Paystack billing is not configured.', code: 'PAYSTACK_NOT_CONFIGURED' });
+        return;
+      }
+      const [profile] = await db.select().from(s.billingProfiles).where(eq(s.billingProfiles.organizationId, actor.organizationId)).limit(1);
+      const init = await getPaymentProvider('paystack').createCheckout({
+        email: profile?.billingEmail || actor.email,
+        amountMinor: priceMinor,
+        currency: listingCurrency,
+        reference,
+        callbackUrl: `${getAppOrigin(req)}/org/billing/marketplace?reference=${encodeURIComponent(reference)}`,
+        channels: ['card', 'bank_transfer', 'bank', 'ussd', 'mobile_money'],
+        metadata: { organization_id: actor.organizationId, marketplace_listing_id: listing.id },
+      });
+      await db.insert(s.paystackTransactions).values({
+        id: `ptx_${crypto.randomBytes(6).toString('hex')}`,
+        organizationId: actor.organizationId,
+        userId: actor.userId,
+        reference: init.reference,
+        planKey: 'marketplace',
+        billingCycle: 'one_off',
+        currency: listingCurrency,
+        amountMinor: priceMinor,
+        amountUsd,
+        extraSeats: 0,
+        addons: [listing.id],
+        promoCode: null,
+        discountMinor: 0,
+        channel: 'card',
+        status: 'initialized',
+        mode: 'live',
+        authorizationUrl: init.authorizationUrl,
+        accessCode: init.accessCode,
+        gatewayResponse: 'Initialized with Paystack',
+        metadata,
+        isDemo: false,
+      });
+      res.status(201).json({ mode: 'live', reference: init.reference, authorizationUrl: init.authorizationUrl, accessCode: init.accessCode, listing });
+    } catch (err) {
+      console.error('POST /billing/marketplace/listings/:id/checkout failed:', err instanceof Error ? err.message : err);
+      res.status(500).json({ error: 'Unable to start marketplace purchase.' });
+    }
+  });
+
+  router.post('/billing/marketplace/purchases/sandbox-complete', requireBillingAccess, async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      if (!actor.isSandbox) {
+        res.status(403).json({ error: 'Sandbox completion is restricted to demonstration sessions.' });
+        return;
+      }
+      const parsed = z.object({ reference: z.string().min(6).max(80) }).safeParse(req.body);
+      if (!parsed.success) { res.status(400).json({ error: 'Provide a valid marketplace reference.' }); return; }
+      const [tx] = await db.select().from(s.paystackTransactions).where(and(eq(s.paystackTransactions.reference, parsed.data.reference), eq(s.paystackTransactions.organizationId, actor.organizationId), eq(s.paystackTransactions.mode, 'sandbox'), eq(s.paystackTransactions.planKey, 'marketplace'))).limit(1);
+      if (!tx) { res.status(404).json({ error: 'Marketplace transaction not found.' }); return; }
+      const listingId = Array.isArray(tx.addons) && typeof tx.addons[0] === 'string' ? tx.addons[0] : '';
+      const [listing] = listingId ? await db.select().from(s.marketplaceListings).where(eq(s.marketplaceListings.id, listingId)).limit(1) : [];
+      if (!listing) { res.status(404).json({ error: 'Marketplace listing not found.' }); return; }
+      if (listing.status !== 'approved') { res.status(409).json({ error: 'Marketplace listing is no longer available.' }); return; }
+      const purchase = await db.transaction(async (txDb) => {
+        await txDb.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`marketplace-purchase:${tx.reference}`}))`);
+        await txDb.update(s.paystackTransactions).set({ status: 'success', paidAt: new Date(), gatewayResponse: 'Approved via sandbox marketplace checkout' }).where(eq(s.paystackTransactions.id, tx.id));
+        const [existing] = await txDb.select().from(s.marketplacePurchases).where(eq(s.marketplacePurchases.providerReference, tx.reference)).limit(1);
+        if (existing) return existing;
+        const [inserted] = await txDb.insert(s.marketplacePurchases).values({ id: `mp_${crypto.randomBytes(6).toString('hex')}`, organizationId: actor.organizationId, listingId: listing.id, status: 'active', providerReference: tx.reference }).returning();
+        return inserted;
+      });
+      await appendAuditEvent({ organizationId: actor.organizationId, actorUserId: actor.userId, actorLabel: actor.displayName, action: 'billing.marketplace_purchase_settled', resourceType: 'marketplace_purchase', resourceId: purchase.id, summary: `Sandbox marketplace purchase ${listing.name}.`, correlationId: req.correlationId, isDemo: true });
+      res.json({ ok: true, purchase });
+    } catch (err) {
+      console.error('POST /billing/marketplace/purchases/sandbox-complete failed:', err instanceof Error ? err.message : err);
+      res.status(500).json({ error: 'Unable to complete marketplace purchase.' });
+    }
+  });
+
+  router.get('/billing/payment-methods', requireBillingAccess, async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      const rows = await db
+        .select({
+          id: s.paymentMethods.id,
+          provider: s.paymentMethods.provider,
+          brand: s.paymentMethods.brand,
+          last4: s.paymentMethods.last4,
+          expMonth: s.paymentMethods.expMonth,
+          expYear: s.paymentMethods.expYear,
+          isDefault: s.paymentMethods.isDefault,
+          status: s.paymentMethods.status,
+        })
+        .from(s.paymentMethods)
+        .where(eq(s.paymentMethods.organizationId, actor.organizationId))
+        .orderBy(desc(s.paymentMethods.isDefault), desc(s.paymentMethods.createdAt));
+      res.json({ paymentMethods: rows });
+    } catch (err) {
+      console.error('GET /billing/payment-methods failed:', err instanceof Error ? err.message : err);
+      res.status(500).json({ error: 'Unable to load payment methods.' });
+    }
+  });
+
+  router.patch('/billing/payment-methods/:id/default', requireBillingAccess, async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      const id = String(req.params.id || '');
+      const [method] = await db.select().from(s.paymentMethods).where(and(eq(s.paymentMethods.id, id), eq(s.paymentMethods.organizationId, actor.organizationId))).limit(1);
+      if (!method) {
+        res.status(404).json({ error: 'Payment method not found.' });
+        return;
+      }
+      if (method.status !== 'active') {
+        res.status(409).json({ error: 'A removed payment method cannot be made the default.', code: 'PAYMENT_METHOD_INACTIVE' });
+        return;
+      }
+      await db.transaction(async (tx) => {
+        await tx.update(s.paymentMethods).set({ isDefault: false }).where(eq(s.paymentMethods.organizationId, actor.organizationId));
+        await tx.update(s.paymentMethods).set({ isDefault: true }).where(eq(s.paymentMethods.id, id));
+        await tx.update(s.subscriptions).set({ paymentMethodId: id, updatedAt: new Date() }).where(eq(s.subscriptions.organizationId, actor.organizationId));
+      });
+      await appendAuditEvent({ organizationId: actor.organizationId, actorUserId: actor.userId, actorLabel: actor.displayName, action: 'billing.payment_method_default_changed', resourceType: 'payment_method', resourceId: id, summary: `Set ${method.brand || 'card'} ending ${method.last4} as default.`, correlationId: req.correlationId, isDemo: actor.isSandbox });
+      res.json({ ok: true });
+    } catch (err) {
+      console.error('PATCH /billing/payment-methods/:id/default failed:', err instanceof Error ? err.message : err);
+      res.status(500).json({ error: 'Unable to set default payment method.' });
+    }
+  });
+
+  router.delete('/billing/payment-methods/:id', requireBillingAccess, async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      const id = String(req.params.id || '');
+      const [method] = await db.select().from(s.paymentMethods).where(and(eq(s.paymentMethods.id, id), eq(s.paymentMethods.organizationId, actor.organizationId))).limit(1);
+      if (!method) {
+        res.status(404).json({ error: 'Payment method not found.' });
+        return;
+      }
+      await db.transaction(async (tx) => {
+        await tx.update(s.paymentMethods).set({ status: 'removed', isDefault: false }).where(eq(s.paymentMethods.id, id));
+        const [replacement] = await tx.select().from(s.paymentMethods).where(and(eq(s.paymentMethods.organizationId, actor.organizationId), eq(s.paymentMethods.status, 'active'))).orderBy(desc(s.paymentMethods.createdAt)).limit(1);
+        if (replacement) {
+          await tx.update(s.paymentMethods).set({ isDefault: true }).where(eq(s.paymentMethods.id, replacement.id));
+        }
+        const [sub] = await tx.select({ paymentMethodId: s.subscriptions.paymentMethodId }).from(s.subscriptions).where(eq(s.subscriptions.organizationId, actor.organizationId)).limit(1);
+        if (sub && (sub.paymentMethodId === id || method.isDefault)) {
+          await tx.update(s.subscriptions).set({ paymentMethodId: replacement?.id ?? null, updatedAt: new Date() }).where(eq(s.subscriptions.organizationId, actor.organizationId));
+        }
+      });
+      await appendAuditEvent({ organizationId: actor.organizationId, actorUserId: actor.userId, actorLabel: actor.displayName, action: 'billing.payment_method_removed', resourceType: 'payment_method', resourceId: id, summary: `Removed ${method.brand || 'card'} ending ${method.last4}.`, correlationId: req.correlationId, isDemo: actor.isSandbox });
+      res.json({ ok: true });
+    } catch (err) {
+      console.error('DELETE /billing/payment-methods/:id failed:', err instanceof Error ? err.message : err);
+      res.status(500).json({ error: 'Unable to remove payment method.' });
+    }
+  });
+
+  router.get('/org/billing/credits/allocations', requireRole('org_admin', 'platform_admin'), async (req: AuthedRequest, res) => {
+    try {
+      const rows = await db.select().from(s.creditAllocations).where(eq(s.creditAllocations.organizationId, req.actor!.organizationId)).orderBy(desc(s.creditAllocations.createdAt));
+      res.json({ allocations: rows });
+    } catch {
+      res.status(500).json({ error: 'Unable to load credit allocations.' });
+    }
+  });
+
+  router.post('/org/billing/credits/allocations', requireRole('org_admin', 'platform_admin'), async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      const parsed = z.object({
+        userId: z.string().min(1).optional(),
+        teamId: z.string().min(1).optional(),
+        amount: z.number().int().positive(),
+        expiresAt: z.string().datetime().nullable().optional(),
+      }).refine((d) => Boolean(d.userId) !== Boolean(d.teamId), { message: 'Provide exactly one of userId or teamId.' }).safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid credit allocation.' });
+        return;
+      }
+      if (parsed.data.userId) {
+        const [member] = await db.select({ id: s.organizationMembers.id }).from(s.organizationMembers).where(and(eq(s.organizationMembers.organizationId, actor.organizationId), eq(s.organizationMembers.userId, parsed.data.userId), eq(s.organizationMembers.status, 'active'))).limit(1);
+        if (!member) { res.status(400).json({ error: 'User is not an active member of this organization.' }); return; }
+      }
+      if (parsed.data.teamId) {
+        const [team] = await db.select({ id: s.teams.id }).from(s.teams).where(and(eq(s.teams.id, parsed.data.teamId), eq(s.teams.organizationId, actor.organizationId))).limit(1);
+        if (!team) { res.status(400).json({ error: 'Team does not belong to this organization.' }); return; }
+      }
+      const expiresAt = parsed.data.expiresAt ? new Date(parsed.data.expiresAt) : null;
+      if (expiresAt && expiresAt.getTime() <= Date.now()) {
+        res.status(400).json({ error: 'Credit allocation expiry must be in the future.' });
+        return;
+      }
+      // Serialize with credit consumption/expiry for this wallet (same advisory
+      // lock key) so concurrent allocations cannot exceed the unallocated balance.
+      const allocation = await db.transaction(async (txDb) => {
+        await txDb.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`credits:${actor.organizationId}`}))`);
+        await txDb.insert(s.creditWallets).values({ organizationId: actor.organizationId }).onConflictDoNothing();
+        const [wallet] = await txDb.select().from(s.creditWallets).where(eq(s.creditWallets.organizationId, actor.organizationId)).limit(1).for('update');
+        const totalBalance = (wallet?.purchasedBalance ?? 0) + (wallet?.promotionalBalance ?? 0) + (wallet?.grantedBalance ?? 0);
+        const activeAllocations = await txDb.select({ amount: s.creditAllocations.amount }).from(s.creditAllocations).where(and(eq(s.creditAllocations.organizationId, actor.organizationId), or(isNull(s.creditAllocations.expiresAt), gt(s.creditAllocations.expiresAt, new Date()))));
+        const allocated = activeAllocations.reduce((sum, row) => sum + Number(row.amount || 0), 0);
+        if (allocated + parsed.data.amount > totalBalance) {
+          const error = new Error(`Allocation exceeds available wallet balance (${totalBalance - allocated} unallocated credits).`);
+          Object.assign(error, { status: 402, code: 'INSUFFICIENT_CREDITS' });
+          throw error;
+        }
+        const [row] = await txDb.insert(s.creditAllocations).values({
+          id: `ca_${crypto.randomBytes(6).toString('hex')}`,
+          organizationId: actor.organizationId,
+          userId: parsed.data.userId ?? null,
+          teamId: parsed.data.teamId ?? null,
+          amount: parsed.data.amount,
+          expiresAt,
+          createdBy: actor.userId,
+        }).returning();
+        return row;
+      });
+      await appendAuditEvent({ organizationId: actor.organizationId, actorUserId: actor.userId, actorLabel: actor.displayName, action: 'billing.credits_allocated', resourceType: 'credit_allocation', resourceId: allocation.id, summary: `Allocated ${allocation.amount} credits to ${allocation.userId ? `user ${allocation.userId}` : `team ${allocation.teamId}`}.`, correlationId: req.correlationId, isDemo: actor.isSandbox });
+      res.status(201).json({ allocation });
+    } catch (err) {
+      console.error('POST /org/billing/credits/allocations failed:', err instanceof Error ? err.message : err);
+      const status = (err as { status?: number }).status;
+      if (status === 402) {
+        res.status(402).json({ error: err instanceof Error ? err.message : 'Insufficient unallocated credits.', code: 'INSUFFICIENT_CREDITS' });
+        return;
+      }
+      res.status(500).json({ error: 'Unable to allocate credits.' });
     }
   });
 

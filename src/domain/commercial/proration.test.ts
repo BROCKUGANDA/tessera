@@ -40,6 +40,40 @@ test('Network is a self-serve paid tier with the same quote rules as Pro and Bus
   assert.equal(quote.totalSeats, 50);
 });
 
+test('tax is applied to the post-discount amount and inclusive tax extracts from the total', () => {
+  const exclusive = calculateBillingQuote({
+    planKey: 'professional',
+    billingCycle: 'monthly',
+    currency: 'USD',
+    plan: BILLING_PLANS.professional,
+    taxConfig: { countryCode: 'NG', taxName: 'VAT', ratePercent: 7.5, inclusive: false },
+  });
+  assert.equal(exclusive.taxMinor, 713);
+  assert.equal(exclusive.totalMinor, 10213);
+  const inclusive = calculateBillingQuote({
+    planKey: 'professional',
+    billingCycle: 'monthly',
+    currency: 'USD',
+    plan: BILLING_PLANS.professional,
+    taxConfig: { countryCode: 'NG', taxName: 'VAT', ratePercent: 7.5, inclusive: true },
+  });
+  assert.ok(inclusive.taxMinor > 0);
+  assert.equal(inclusive.totalMinor, 9500);
+});
+
+test('minimum charge rule overrides the default floor', () => {
+  const quote = calculateBillingQuote({
+    planKey: 'professional',
+    billingCycle: 'monthly',
+    currency: 'USD',
+    plan: BILLING_PLANS.professional,
+    promoDiscountPercent: 100,
+    minimumChargeUsd: 25,
+  });
+  assert.equal(quote.totalUsd, 25);
+  assert.equal(quote.totalMinor, 2500);
+});
+
 test('mid-cycle upgrade credits unused value and previews the amount due', () => {
   const renewsAt = new Date(Date.now() + 15 * 86_400_000);
   const quote = calculateBillingQuote({

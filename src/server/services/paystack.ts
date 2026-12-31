@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { and, desc, eq, inArray, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNotNull, ne, sql } from 'drizzle-orm';
 import { db } from '../../db/index.ts';
 import * as s from '../../db/schema.ts';
 import { BILLING_ADDONS, BILLING_PLANS, CURRENCIES, calculateBillingQuote, type CurrencyCode, type PlanKey } from '../../domain/billingAndTools.ts';
@@ -10,6 +10,7 @@ import { currentPeriodLabel, syncSeatsUsed, syncUsageLimits } from './entitlemen
 import { PLAN_RETENTION_DAY_CAPS, clampRetentionDays, planRetentionCapDays } from '../../domain/entitlements.ts';
 import { isRetryableHttpStatus, withRetry } from './retry.ts';
 import { billingPlanFromVersion, getActivePlanVersion, getPlanVersionById } from './commercial/catalog.ts';
+import { postLedgerEvent } from './commercial/ledger.ts';
 
 const PAYSTACK_API_BASE = 'https://api.paystack.co';
 
@@ -152,10 +153,26 @@ export function chargedUsdFromMinor(amountMinor: number, currency: string): numb
   return Math.round((amountMinor / cur.minorFactor) / cur.rateFromUsd);
 }
 
-export async function expectedRenewalCharge(subscription: { planKey: string; billingCycle: string; currency: string; extraSeats: number; addons: string[] | null; monthlyPriceUsd?: number | null; planVersionId?: string | null }) {
+export async function expectedRenewalCharge(subscription: { organizationId?: string; planKey: string; billingCycle: string; currency: string; extraSeats: number; addons: string[] | null; monthlyPriceUsd?: number | null; planVersionId?: string | null }) {
   const version = subscription.planVersionId
     ? await getPlanVersionById(subscription.planVersionId).catch(() => null)
     : await getActivePlanVersion(subscription.planKey).catch(() => null);
+  let taxConfig: { countryCode: string; region: string; taxName: string; ratePercent: number; inclusive: boolean } | null = null;
+  if (subscription.organizationId) {
+    const [profile] = await db.select({ country: s.billingProfiles.country }).from(s.billingProfiles).where(eq(s.billingProfiles.organizationId, subscription.organizationId)).limit(1);
+    const country = (profile?.country || '').trim();
+    if (country) {
+      const taxRows = await db
+        .select()
+        .from(s.taxConfigurations)
+        .where(and(eq(s.taxConfigurations.countryCode, country.toUpperCase()), eq(s.taxConfigurations.active, true)))
+        .orderBy(desc(s.taxConfigurations.effectiveFrom));
+      const match = taxRows.find((row) => row.region === '') ?? taxRows[0] ?? null;
+      if (match) {
+        taxConfig = { countryCode: match.countryCode, region: match.region, taxName: match.taxName, ratePercent: Number(match.ratePercent), inclusive: match.inclusive };
+      }
+    }
+  }
   const plan = version ? billingPlanFromVersion(version) : (BILLING_PLANS[(subscription.planKey as PlanKey)] ?? BILLING_PLANS.professional);
   const annualDiscountPercent = version?.annualDiscountPercent ?? 20;
   const cycle = subscription.billingCycle === 'monthly' ? 'monthly' : 'annual';
@@ -186,6 +203,7 @@ export async function expectedRenewalCharge(subscription: { planKey: string; bil
     addonKeys: Array.isArray(subscription.addons) ? subscription.addons : [],
     plan,
     annualDiscountPercent,
+    taxConfig,
   });
   const cur = CURRENCIES[quote.currency];
   return { currency: cur.paystackSupported ? quote.currency : 'USD', amountMinor: cur.paystackSupported ? quote.totalMinor : quote.totalUsd * 100, amountUsd: quote.totalUsd };
@@ -278,6 +296,9 @@ export interface PaystackVerifyResult {
   cardBrand: string | null;
   cardLast4: string | null;
   cardBank: string | null;
+  authorizationCode: string | null;
+  expMonth: number | null;
+  expYear: number | null;
 }
 
 export async function verifyPaystackTransaction(reference: string): Promise<PaystackVerifyResult> {
@@ -307,7 +328,7 @@ export async function verifyPaystackTransaction(reference: string): Promise<Pays
         gateway_response?: string;
         paid_at?: string | null;
         customer?: { customer_code?: string };
-        authorization?: { brand?: string; card_type?: string; last4?: string; bank?: string };
+        authorization?: { brand?: string; card_type?: string; last4?: string; bank?: string; authorization_code?: string; exp_month?: number; exp_year?: number };
       };
     };
     if (!resp.ok || !json.status || !json.data) {
@@ -324,6 +345,9 @@ export async function verifyPaystackTransaction(reference: string): Promise<Pays
       cardBrand: json.data.authorization?.brand || json.data.authorization?.card_type || null,
       cardLast4: json.data.authorization?.last4 || null,
       cardBank: json.data.authorization?.bank || null,
+      authorizationCode: json.data.authorization?.authorization_code || null,
+      expMonth: typeof json.data.authorization?.exp_month === 'number' ? json.data.authorization.exp_month : null,
+      expYear: typeof json.data.authorization?.exp_year === 'number' ? json.data.authorization.exp_year : null,
     };
   }
 }
@@ -359,7 +383,7 @@ export interface SubscriptionActivationResult {
   alreadyProcessed: boolean;
 }
 
-export async function activateSubscriptionFromTransaction(txId: string, meta: { actorUserId?: string | null; actorLabel?: string; channel?: string; gatewayResponse?: string; cardBrand?: string | null; cardLast4?: string | null; cardBank?: string | null; customerCode?: string | null; correlationId?: string; chargedAmountUsd?: number; nextRenewsAt?: Date | null } = {}): Promise<SubscriptionActivationResult> {
+export async function activateSubscriptionFromTransaction(txId: string, meta: { actorUserId?: string | null; actorLabel?: string; channel?: string; gatewayResponse?: string; cardBrand?: string | null; cardLast4?: string | null; cardBank?: string | null; customerCode?: string | null; authorizationCode?: string | null; expMonth?: number | null; expYear?: number | null; correlationId?: string; chargedAmountUsd?: number; nextRenewsAt?: Date | null } = {}): Promise<SubscriptionActivationResult> {
   const settled = await db.transaction(async (txDb) => {
     const [tx] = await txDb.select().from(s.paystackTransactions).where(eq(s.paystackTransactions.id, txId)).for('update');
     if (!tx) throw new Error('Transaction not found.');
@@ -384,6 +408,20 @@ export async function activateSubscriptionFromTransaction(txId: string, meta: { 
     const totalSeats = includedSeats + Math.max(0, tx.extraSeats || 0);
     const monthlyPriceUsd = tx.billingCycle === 'annual' ? Math.max(1, Math.round(tx.amountUsd / 12)) : tx.amountUsd;
     const [existingSub] = await txDb.select().from(s.subscriptions).where(eq(s.subscriptions.organizationId, tx.organizationId)).for('update');
+    type QuoteMeta = {
+      subtotalMinor?: number;
+      discountMinor?: number;
+      promoDiscountMinor?: number;
+      taxMinor?: number;
+      lineItems?: Array<{ kind: string; refKey?: string; description: string; quantity: number; unitAmountMinor: number; amountMinor: number }>;
+    };
+    const txMeta = (tx.metadata && typeof tx.metadata === 'object' ? tx.metadata : {}) as { quote?: QuoteMeta };
+    const quoteMeta = txMeta.quote;
+    const lineItems = Array.isArray(quoteMeta?.lineItems) ? quoteMeta.lineItems : [];
+    const invoiceSubtotalMinor = quoteMeta?.subtotalMinor ?? (tx.amountMinor + tx.discountMinor);
+    const invoiceDiscountMinor = quoteMeta?.discountMinor ?? tx.discountMinor;
+    const invoiceTaxMinor = quoteMeta?.taxMinor ?? 0;
+    const subscriptionId = existingSub?.id ?? `sub_${crypto.randomBytes(6).toString('hex')}`;
     const previousSubscriptionCode = existingSub?.paystackSubscriptionCode ?? null;
     const subscriptionConfigurationChanged = Boolean(
       existingSub &&
@@ -405,7 +443,23 @@ export async function activateSubscriptionFromTransaction(txId: string, meta: { 
       renewsAt = periodEndAligned(renewsBase, tx.billingCycle === 'annual' ? 12 : 1);
     }
     if (existingSub) await txDb.update(s.subscriptions).set({ planKey: plan.key, planName, planVersionId: activePlanVersion?.id ?? existingSub.planVersionId ?? null, billingCycle: tx.billingCycle, seatLimit: totalSeats, extraSeats: tx.extraSeats || 0, addons: Array.isArray(tx.addons) ? tx.addons : [], currency: tx.currency, monthlyPriceUsd, status: 'active', cancelAtPeriodEnd: false, cancelledReason: null, trialStartAt: null, trialEndsAt: null, currentPeriodStart: paidAt, ...(meta.customerCode ? { paystackCustomerCode: meta.customerCode } : {}), renewsAt, updatedAt: paidAt }).where(eq(s.subscriptions.organizationId, tx.organizationId));
-    else await txDb.insert(s.subscriptions).values({ id: `sub_${crypto.randomBytes(6).toString('hex')}`, organizationId: tx.organizationId, planKey: plan.key, planName, planVersionId: activePlanVersion?.id ?? null, billingCycle: tx.billingCycle, seatLimit: totalSeats, seatsUsed: 1, extraSeats: tx.extraSeats || 0, addons: Array.isArray(tx.addons) ? tx.addons : [], currency: tx.currency, monthlyPriceUsd, status: 'active', paystackCustomerCode: meta.customerCode ?? null, currentPeriodStart: paidAt, renewsAt, isDemo: tx.isDemo });
+    else await txDb.insert(s.subscriptions).values({ id: subscriptionId, organizationId: tx.organizationId, planKey: plan.key, planName, planVersionId: activePlanVersion?.id ?? null, billingCycle: tx.billingCycle, seatLimit: totalSeats, seatsUsed: 1, extraSeats: tx.extraSeats || 0, addons: Array.isArray(tx.addons) ? tx.addons : [], currency: tx.currency, monthlyPriceUsd, status: 'active', paystackCustomerCode: meta.customerCode ?? null, currentPeriodStart: paidAt, renewsAt, isDemo: tx.isDemo });
+    await txDb.delete(s.subscriptionItems).where(eq(s.subscriptionItems.subscriptionId, subscriptionId));
+    if (lineItems.length > 0) {
+      await txDb.insert(s.subscriptionItems).values(
+        lineItems.map((item) => ({
+          id: `si_${crypto.randomBytes(6).toString('hex')}`,
+          subscriptionId,
+          kind: item.kind,
+          refKey: item.refKey ?? '',
+          quantity: item.quantity,
+          unitAmountMinor: item.unitAmountMinor,
+          currency: tx.currency,
+          proration: item.kind === 'proration',
+          metadata: { description: item.description },
+        })),
+      );
+    }
     const [orgBefore] = await txDb.select({ planTier: s.organizations.planTier, retentionDays: s.organizations.retentionDays }).from(s.organizations).where(eq(s.organizations.id, tx.organizationId)).limit(1);
     await txDb.update(s.organizations).set({ planTier: plan.key, updatedAt: paidAt }).where(eq(s.organizations.id, tx.organizationId));
     // A self-serve personal workspace (`org_<userId>`) that buys Business or above
@@ -472,7 +526,43 @@ export async function activateSubscriptionFromTransaction(txId: string, meta: { 
     }
     const ym = `${paidAt.getUTCFullYear()}${String(paidAt.getUTCMonth() + 1).padStart(2, '0')}`;
     const invoiceNumber = `INV-TSR-${ym}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
-    const [invoice] = await txDb.insert(s.invoices).values({ id: `inv_${crypto.randomBytes(6).toString('hex')}`, organizationId: tx.organizationId, invoiceNumber, amountUsd: typeof meta.chargedAmountUsd === 'number' ? meta.chargedAmountUsd : tx.amountUsd, currency: tx.currency, amountMinor: tx.amountMinor, planName, billingCycle: tx.billingCycle, paystackReference: tx.reference, status: 'paid', periodLabel: `${paidAt.toLocaleString('en-US', { month: 'short', year: 'numeric', timeZone: 'UTC' })} · ${tx.billingCycle === 'annual' ? 'Annual' : 'Monthly'}${tx.isDemo ? ' (Sandbox)' : ''}`, issuedAt: paidAt, isDemo: tx.isDemo }).returning();
+    const [invoice] = await txDb.insert(s.invoices).values({
+      id: `inv_${crypto.randomBytes(6).toString('hex')}`,
+      organizationId: tx.organizationId,
+      invoiceNumber,
+      amountUsd: typeof meta.chargedAmountUsd === 'number' ? meta.chargedAmountUsd : tx.amountUsd,
+      currency: tx.currency,
+      amountMinor: tx.amountMinor,
+      subtotalMinor: invoiceSubtotalMinor,
+      discountMinor: invoiceDiscountMinor,
+      taxMinor: invoiceTaxMinor,
+      amountPaidMinor: tx.amountMinor,
+      amountDueMinor: 0,
+      planName,
+      billingCycle: tx.billingCycle,
+      paystackReference: tx.reference,
+      status: 'paid',
+      periodLabel: `${paidAt.toLocaleString('en-US', { month: 'short', year: 'numeric', timeZone: 'UTC' })} · ${tx.billingCycle === 'annual' ? 'Annual' : 'Monthly'}${tx.isDemo ? ' (Sandbox)' : ''}`,
+      issuedAt: paidAt,
+      isDemo: tx.isDemo,
+    }).returning();
+    const invoiceLines = lineItems.length > 0
+      ? lineItems
+      : [{ kind: 'plan', refKey: plan.key, description: `${planName} plan`, quantity: 1, unitAmountMinor: tx.amountMinor, amountMinor: tx.amountMinor }];
+    if (invoice) {
+      await txDb.insert(s.invoiceItems).values(
+        invoiceLines.map((item) => ({
+          id: `invi_${crypto.randomBytes(6).toString('hex')}`,
+          invoiceId: invoice.id,
+          description: item.description,
+          kind: item.kind,
+          quantity: String(item.quantity),
+          unitAmountMinor: item.unitAmountMinor,
+          amountMinor: item.amountMinor,
+          metadata: { refKey: item.refKey ?? '' },
+        })),
+      );
+    }
     if (Array.isArray(tx.addons)) {
       for (const addonKey of tx.addons) {
         if (typeof addonKey !== 'string' || !addonKey) continue;
@@ -480,7 +570,7 @@ export async function activateSubscriptionFromTransaction(txId: string, meta: { 
           id: `aop_${crypto.randomBytes(6).toString('hex')}`,
           organizationId: tx.organizationId,
           addonKey,
-          subscriptionId: existingSub?.id ?? null,
+          subscriptionId,
           quantity: 1,
           status: 'active',
           providerReference: tx.reference,
@@ -489,10 +579,94 @@ export async function activateSubscriptionFromTransaction(txId: string, meta: { 
         }).onConflictDoNothing();
       }
     }
-    return { transaction: updatedTx, invoice: invoice ?? null, alreadyProcessed: false, planName, invoiceNumber, totalSeats, previousSubscriptionCode, subscriptionConfigurationChanged };
+    if (tx.promoCode && !tx.isDemo) {
+      await txDb.insert(s.promotionRedemptions).values({
+        id: `pr_${tx.reference}`,
+        organizationId: tx.organizationId,
+        promoCode: tx.promoCode.toUpperCase(),
+        subscriptionId,
+        amountMinor: quoteMeta?.promoDiscountMinor ?? tx.discountMinor,
+        currency: tx.currency,
+        redeemedAt: paidAt,
+      }).onConflictDoNothing();
+    }
+    let paymentMethodId: string | null = null;
+    if (meta.cardLast4) {
+      const methodRef = meta.authorizationCode || (tx.mode === 'sandbox' ? `sandbox:${tx.reference}` : `paystack:${meta.customerCode || tx.reference}`);
+      const [method] = await txDb.insert(s.paymentMethods).values({
+        id: `pm_${crypto.randomBytes(6).toString('hex')}`,
+        organizationId: tx.organizationId,
+        provider: 'paystack',
+        providerMethodRef: methodRef,
+        brand: meta.cardBrand || 'Card',
+        last4: meta.cardLast4.slice(-4),
+        expMonth: meta.expMonth ?? null,
+        expYear: meta.expYear ?? null,
+        isDefault: true,
+        status: 'active',
+      }).onConflictDoUpdate({
+        target: s.paymentMethods.providerMethodRef,
+        set: { brand: meta.cardBrand || 'Card', last4: meta.cardLast4.slice(-4), expMonth: meta.expMonth ?? null, expYear: meta.expYear ?? null, status: 'active' },
+      }).returning();
+      if (method) {
+        paymentMethodId = method.id;
+        await txDb.update(s.paymentMethods).set({ isDefault: false }).where(and(eq(s.paymentMethods.organizationId, tx.organizationId), ne(s.paymentMethods.id, method.id)));
+        await txDb.update(s.paymentMethods).set({ isDefault: true }).where(eq(s.paymentMethods.id, method.id));
+        await txDb.update(s.subscriptions).set({ paymentMethodId: method.id, updatedAt: paidAt }).where(eq(s.subscriptions.organizationId, tx.organizationId));
+      }
+    }
+    if (!tx.isDemo && invoice) {
+      const [referral] = await txDb
+        .select({ partnerId: s.referralEvents.partnerId })
+        .from(s.referralEvents)
+        .where(and(eq(s.referralEvents.referredOrganizationId, tx.organizationId), isNotNull(s.referralEvents.partnerId), eq(s.referralEvents.eventType, 'signup')))
+        .orderBy(desc(s.referralEvents.occurredAt))
+        .limit(1);
+      if (referral?.partnerId) {
+        const [partner] = await txDb.select().from(s.partnerAccounts).where(eq(s.partnerAccounts.id, referral.partnerId)).limit(1);
+        if (partner && partner.status === 'active' && partner.commissionPercent > 0) {
+          const [existingCommission] = await txDb
+            .select({ id: s.partnerCommissions.id })
+            .from(s.partnerCommissions)
+            .where(and(eq(s.partnerCommissions.invoiceId, invoice.id), eq(s.partnerCommissions.partnerId, partner.id)))
+            .limit(1);
+          if (!existingCommission) {
+            await txDb.insert(s.partnerCommissions).values({
+              id: `pcm_${crypto.randomBytes(6).toString('hex')}`,
+              partnerId: partner.id,
+              organizationId: tx.organizationId,
+              invoiceId: invoice.id,
+              amountMinor: Math.round((Number(invoice.amountPaidMinor || invoice.amountMinor) * partner.commissionPercent) / 100),
+              currency: invoice.currency,
+              status: 'accrued',
+            });
+          }
+        }
+      }
+    }
+    return { transaction: updatedTx, invoice: invoice ?? null, alreadyProcessed: false, planName, invoiceNumber, totalSeats, previousSubscriptionCode, subscriptionConfigurationChanged, paymentMethodId };
   });
   if (settled.alreadyProcessed) return { transaction: settled.transaction, invoice: settled.invoice, alreadyProcessed: true };
   const tx = settled.transaction;
+  if (!tx.isDemo && settled.invoice) {
+    const inv = settled.invoice;
+    const discountMinor = Number(inv.discountMinor || 0);
+    const taxMinor = Number(inv.taxMinor || 0);
+    const revenueMinor = Number(tx.amountMinor) + discountMinor - taxMinor;
+    await postLedgerEvent({
+      organizationId: tx.organizationId,
+      referenceType: 'payment',
+      referenceId: tx.reference,
+      currency: tx.currency,
+      idempotencyKey: `checkout:${tx.reference}`,
+      entries: [
+        { account: 'cash', debitMinor: Number(tx.amountMinor), description: `Checkout payment ${tx.reference}` },
+        ...(discountMinor > 0 ? [{ account: 'promotional_discounts', debitMinor: discountMinor, description: `Discounts on ${inv.invoiceNumber}` }] : []),
+        { account: 'subscription_revenue', creditMinor: revenueMinor, description: `Subscription revenue ${inv.invoiceNumber}` },
+        ...(taxMinor > 0 ? [{ account: 'tax_payable', creditMinor: taxMinor, description: `Tax on ${inv.invoiceNumber}` }] : []),
+      ],
+    }).catch((e) => console.error('Checkout ledger posting failed:', e instanceof Error ? e.message : e));
+  }
   if (settled.subscriptionConfigurationChanged && settled.previousSubscriptionCode && !tx.isDemo) {
     const oldCode = splitPaystackSubscriptionCode(settled.previousSubscriptionCode);
     if (oldCode) {
@@ -642,14 +816,42 @@ export async function settleSeatPurchaseTransaction(
         billingCycle: sub.billingCycle || 'monthly',
         paystackReference: tx.reference,
         status: 'paid',
+        subtotalMinor: tx.amountMinor,
+        amountPaidMinor: tx.amountMinor,
+        amountDueMinor: 0,
         periodLabel: `${paidAt.toLocaleString('en-US', { month: 'short', year: 'numeric', timeZone: 'UTC' })} · Extra seats`,
         issuedAt: paidAt,
         isDemo: false,
       })
       .returning();
+    if (invoice) {
+      await txDb.insert(s.invoiceItems).values({
+        id: `invi_${crypto.randomBytes(6).toString('hex')}`,
+        invoiceId: invoice.id,
+        description: `Extra seats (${seats})`,
+        kind: 'seat',
+        quantity: '1',
+        unitAmountMinor: tx.amountMinor,
+        amountMinor: tx.amountMinor,
+        metadata: { seats },
+      });
+    }
     return { transaction: updatedTx, invoice: invoice ?? null, alreadyProcessed: false, seats };
   });
   if (settled.alreadyProcessed) return settled;
+  if (settled.invoice) {
+    await postLedgerEvent({
+      organizationId: settled.transaction.organizationId,
+      referenceType: 'payment',
+      referenceId: settled.transaction.reference,
+      currency: settled.transaction.currency,
+      idempotencyKey: `seat-purchase:${settled.transaction.reference}`,
+      entries: [
+        { account: 'cash', debitMinor: Number(settled.transaction.amountMinor), description: `Extra seat payment ${settled.transaction.reference}` },
+        { account: 'subscription_revenue', creditMinor: Number(settled.transaction.amountMinor), description: `Extra seats ${settled.invoice.invoiceNumber}` },
+      ],
+    }).catch((e) => console.error('Seat purchase ledger posting failed:', e instanceof Error ? e.message : e));
+  }
   await appendAuditEvent({
     organizationId: settled.transaction.organizationId,
     actorUserId: meta.actorUserId ?? null,

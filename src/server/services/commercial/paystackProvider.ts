@@ -65,6 +65,9 @@ export const paystackProvider: PaymentProvider = {
       cardBrand: result.cardBrand,
       cardLast4: result.cardLast4,
       cardBank: result.cardBank,
+      authorizationCode: result.authorizationCode,
+      expMonth: result.expMonth,
+      expYear: result.expYear,
     };
   },
 

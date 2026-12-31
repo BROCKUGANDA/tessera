@@ -1382,6 +1382,7 @@ export const paystackTransactions = pgTable(
     gatewayResponse: text('gateway_response'),
     idempotencyKey: text('idempotency_key').unique(),
     providerEventId: text('provider_event_id'),
+    metadata: jsonb('metadata').$type<Record<string, unknown>>().notNull().default({}),
     refundedMinor: bigint('refunded_minor', { mode: 'number' }).notNull().default(0),
     paidAt: timestamp('paid_at'),
     isDemo: boolean('is_demo').notNull().default(false),
@@ -1947,6 +1948,16 @@ export const planFeatures = pgTable(
   (t) => [primaryKey({ columns: [t.planVersionId, t.featureKey] })],
 );
 
+export const addOns = pgTable('add_ons', {
+  key: text('key').primaryKey(),
+  name: text('name').notNull(),
+  description: text('description').notNull().default(''),
+  monthlyPriceUsd: integer('monthly_price_usd').notNull(),
+  active: boolean('active').notNull().default(true),
+  sortOrder: integer('sort_order').notNull().default(0),
+  createdAt: timestamp('created_at').notNull().defaultNow(),
+});
+
 export const usageMeters = pgTable('usage_meters', {
   featureKey: text('feature_key').primaryKey(),
   unit: text('unit').notNull().default('units'),
@@ -2318,6 +2329,7 @@ export const partnerAccounts = pgTable('partner_accounts', {
   name: text('name').notNull(),
   type: text('type').notNull().default('referral'),
   status: text('status').notNull().default('active'),
+  referralCode: text('referral_code').notNull(),
   commissionPercent: integer('commission_percent').notNull().default(0),
   payoutTerms: text('payout_terms').notNull().default(''),
   createdAt: timestamp('created_at').notNull().defaultNow(),
@@ -2331,7 +2343,9 @@ export const referralEvents = pgTable('referral_events', {
   eventType: text('event_type').notNull(),
   occurredAt: timestamp('occurred_at').notNull().defaultNow(),
   metadata: jsonb('metadata').$type<Record<string, unknown>>().notNull().default({}),
-});
+}, (t) => [
+  uniqueIndex('uq_referral_events_partner_org_event').on(t.partnerId, t.referredOrganizationId, t.eventType),
+]);
 
 export const partnerCommissions = pgTable('partner_commissions', {
   id: text('id').primaryKey(),
@@ -2344,7 +2358,9 @@ export const partnerCommissions = pgTable('partner_commissions', {
   accruedAt: timestamp('accrued_at').notNull().defaultNow(),
   approvedAt: timestamp('approved_at'),
   paidAt: timestamp('paid_at'),
-});
+}, (t) => [
+  uniqueIndex('uq_partner_commissions_invoice').on(t.partnerId, t.invoiceId),
+]);
 
 export const partnerPayouts = pgTable('partner_payouts', {
   id: text('id').primaryKey(),

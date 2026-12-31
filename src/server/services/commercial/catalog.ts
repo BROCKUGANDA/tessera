@@ -1,4 +1,4 @@
-import { and, desc, eq, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, lte, sql } from 'drizzle-orm';
 import { db } from '../../../db/index.ts';
 import * as s from '../../../db/schema.ts';
 import {
@@ -213,7 +213,28 @@ export function billingPlanFromVersion(version: PlanVersionWithFeatures, name?: 
 }
 
 export async function getAddonCatalog(): Promise<BillingAddonDef[]> {
-  return BILLING_ADDONS;
+  const rows = await db.select().from(s.addOns).where(eq(s.addOns.active, true)).orderBy(asc(s.addOns.sortOrder));
+  if (rows.length === 0) return BILLING_ADDONS;
+  return rows.map((row) => ({
+    key: row.key,
+    name: row.name,
+    description: row.description,
+    monthlyUsd: row.monthlyPriceUsd,
+  }));
+}
+
+export async function listAllAddons(): Promise<Array<typeof s.addOns.$inferSelect>> {
+  return db.select().from(s.addOns).orderBy(asc(s.addOns.sortOrder));
+}
+
+export async function getPricingRule(scope: string, ruleKey: string): Promise<Record<string, unknown> | null> {
+  const [row] = await db
+    .select({ value: s.pricingRules.value })
+    .from(s.pricingRules)
+    .where(and(eq(s.pricingRules.scope, scope), eq(s.pricingRules.ruleKey, ruleKey), eq(s.pricingRules.active, true), lte(s.pricingRules.effectiveFrom, new Date())))
+    .orderBy(desc(s.pricingRules.effectiveFrom))
+    .limit(1);
+  return row?.value ?? null;
 }
 
 export interface CreatePlanVersionInput {

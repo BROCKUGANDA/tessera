@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { Router } from 'express';
 import { createSafeRouter } from '../middleware/safeRouter.ts';
-import { asc, desc, eq } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db, platformQuery } from '../../db/index.ts';
 import * as s from '../../db/schema.ts';
@@ -13,7 +13,7 @@ import { createPlanVersion, listPublicPlans } from '../services/commercial/catal
 import { grantCredits } from '../services/commercial/credits.ts';
 import { requestRefund } from '../services/commercial/invoicing.ts';
 import { getPaystackMode, isPaystackConfigured } from '../services/paystack.ts';
-import { getCommercialAnalytics } from '../services/commercial/analytics.ts';
+import { getCancellationAnalytics, getCommercialAnalytics } from '../services/commercial/analytics.ts';
 import { computeCustomerHealthScores } from '../services/commercial/health.ts';
 
 async function requireStepUp(req: AuthedRequest, res: { status: (code: number) => { json: (body: unknown) => void } }): Promise<boolean> {
@@ -36,6 +36,182 @@ async function requireStepUp(req: AuthedRequest, res: { status: (code: number) =
   return true;
 }
 
+const MAX_INT32 = 2_147_483_647;
+
+export const SUPPORTED_CURRENCIES = ['USD', 'NGN', 'GBP', 'EUR', 'GHS', 'KES', 'ZAR'] as const;
+
+/** Three-letter ISO-style currency code, normalized to upper case. */
+export const currencyCodeSchema = z
+  .string()
+  .trim()
+  .regex(/^[A-Za-z]{3}$/, 'Currency must be a three-letter ISO code.')
+  .transform((value) => value.toUpperCase());
+
+/** Currency that has a configured `currency_rates` row (the checkout whitelist). */
+export const supportedCurrencySchema = z.preprocess(
+  (value) => (typeof value === 'string' ? value.trim().toUpperCase() : value),
+  z.enum(SUPPORTED_CURRENCIES, { message: 'Unsupported currency.' }),
+);
+
+/** Integer that fits the Postgres `integer` columns used by catalog/procurement tables. */
+export const int32Schema = z.number().int().min(0).max(MAX_INT32);
+
+export function isSafeHttpsUrl(value: string): boolean {
+  if (value.length === 0 || value.length > 2048) return false;
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+export function isSafeActionUrl(value: string): boolean {
+  if (value.length === 0) return true;
+  // Site-relative paths are what the product UI uses for notification targets.
+  if (value.startsWith('/')) return !value.startsWith('//') && !/[\s\x00-\x1f\x7f]/.test(value);
+  return isSafeHttpsUrl(value);
+}
+
+export function isValidCustomDomain(value: string): boolean {
+  if (value.length === 0) return true;
+  if (value.length > 253 || /[\s/\\:@?#]/.test(value)) return false;
+  const labels = value.split('.');
+  if (labels.length < 2) return false;
+  const tld = labels[labels.length - 1] ?? '';
+  if (!/[a-z]/i.test(tld)) return false;
+  return labels.every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(label));
+}
+
+/** Empty, a single-slash site-relative path, or an https URL. */
+export const actionUrlSchema = z
+  .string()
+  .trim()
+  .max(240)
+  .refine(isSafeActionUrl, { message: 'Action URL must be an https URL or a site-relative path.' });
+
+/** Empty or https URL (used for stored document/logo links). */
+export function optionalHttpsUrlSchema(maxLength: number) {
+  return z
+    .string()
+    .trim()
+    .max(maxLength)
+    .refine((value) => value.length === 0 || isSafeHttpsUrl(value), { message: 'URL must use https.' });
+}
+
+/** Empty or a bare hostname (no scheme, port, path or credentials). */
+export const customDomainSchema = z
+  .string()
+  .trim()
+  .max(200)
+  .refine(isValidCustomDomain, { message: 'Custom domain must be a bare hostname such as brand.example.com.' });
+
+export function isAllowedStatusTransition(
+  current: string,
+  next: string,
+  transitions: Record<string, readonly string[]>,
+): boolean {
+  if (current === next) return true;
+  return transitions[current]?.includes(next) ?? false;
+}
+
+// Status machines for records whose status the commercial admin API mutates.
+// Same-status PATCHes are treated as idempotent no-ops by isAllowedStatusTransition.
+export const PURCHASE_ORDER_TRANSITIONS: Record<string, readonly string[]> = {
+  received: ['approved', 'paid', 'cancelled'],
+  approved: ['paid', 'cancelled'],
+  paid: [],
+  cancelled: [],
+};
+
+export const WORKSPACE_LICENSE_TRANSITIONS: Record<string, readonly string[]> = {
+  active: ['suspended', 'expired'],
+  suspended: ['active', 'expired'],
+  expired: [],
+};
+
+export const WHITE_LABEL_LICENSE_TRANSITIONS: Record<string, readonly string[]> = {
+  pending: ['active', 'rejected'],
+  active: ['suspended', 'rejected'],
+  suspended: ['active', 'rejected'],
+  rejected: [],
+};
+
+export const CONTRACT_TRANSITIONS: Record<string, readonly string[]> = {
+  draft: ['active', 'cancelled'],
+  active: ['expired', 'cancelled'],
+  expired: ['active', 'cancelled'],
+  cancelled: [],
+};
+
+export const MARKETPLACE_PURCHASE_TRANSITIONS: Record<string, readonly string[]> = {
+  pending: ['active', 'fulfilled', 'refunded'],
+  active: ['fulfilled', 'refunded'],
+  fulfilled: ['refunded'],
+  refunded: [],
+};
+
+// The 5 catalog tables in this set are RLS `public_access` (USING true): a sandbox
+// platform_admin persona stays tenant-scoped but can still write them. Real platform
+// admins are non-sandbox; sandbox preview must remain read-only for global config.
+export function rejectSandboxGlobalWrite(
+  req: AuthedRequest,
+  res: { status: (code: number) => { json: (body: unknown) => void } },
+): boolean {
+  if (req.actor?.isSandbox) {
+    res.status(403).json({ error: 'Sandbox preview cannot modify global platform configuration.', code: 'SANDBOX_READ_ONLY' });
+    return false;
+  }
+  return true;
+}
+
+export function invalidTransitionBody(current: string, next: string): { error: string; code: string; current: string; requested: string } {
+  return {
+    error: `Cannot change status from ${current} to ${next}.`,
+    code: 'INVALID_STATE_TRANSITION',
+    current,
+    requested: next,
+  };
+}
+
+async function organizationExists(organizationId: string): Promise<boolean> {
+  const [row] = await db.select({ id: s.organizations.id }).from(s.organizations).where(eq(s.organizations.id, organizationId)).limit(1);
+  return Boolean(row);
+}
+
+async function contractInOrganization(contractId: string, organizationId: string): Promise<boolean> {
+  const [row] = await db
+    .select({ id: s.enterpriseContracts.id })
+    .from(s.enterpriseContracts)
+    .where(and(eq(s.enterpriseContracts.id, contractId), eq(s.enterpriseContracts.organizationId, organizationId)))
+    .limit(1);
+  return Boolean(row);
+}
+
+async function costCenterInOrganization(costCenterId: string, organizationId: string): Promise<boolean> {
+  const [row] = await db
+    .select({ id: s.costCenters.id })
+    .from(s.costCenters)
+    .where(and(eq(s.costCenters.id, costCenterId), eq(s.costCenters.organizationId, organizationId)))
+    .limit(1);
+  return Boolean(row);
+}
+
+async function activeOrganizationMember(organizationId: string, userId: string): Promise<boolean> {
+  const [row] = await db
+    .select({ userId: s.organizationMembers.userId })
+    .from(s.organizationMembers)
+    .where(
+      and(
+        eq(s.organizationMembers.organizationId, organizationId),
+        eq(s.organizationMembers.userId, userId),
+        eq(s.organizationMembers.status, 'active'),
+      ),
+    )
+    .limit(1);
+  return Boolean(row);
+}
+
 export function createCommercialAdminRouter(): Router {
   const router = createSafeRouter();
 
@@ -48,7 +224,13 @@ export function createCommercialAdminRouter(): Router {
           res.status(400).json({ error: page.error });
           return;
         }
-        const [plans, versions, subs, invoices, wallets, dunning, ledger, webhooks, packages, taxes, coupons, adjustments, enterpriseContracts, partners, marketplaceListings, partnerCommissions, partnerPayouts, marketplacePurchases] = await Promise.all([
+        const [
+          plans, versions, subs, invoices, wallets, dunning, ledger, webhooks, packages, taxes, coupons, adjustments,
+          enterpriseContracts, partners, marketplaceListings, partnerCommissions, partnerPayouts, marketplacePurchases,
+          addons, paymentMethods, subscriptionItems, promotionRedemptions, creditAllocations, purchaseOrders,
+          costCenters, spendingApprovals, workspaceLicenses, whiteLabelLicenses, acquisitionCosts, pricingRules,
+          currencies, cancellationEvents, lifecycleCampaigns, referralEvents, addOnPurchases,
+        ] = await Promise.all([
           db.select().from(s.plans).orderBy(s.plans.sortOrder),
           db.select().from(s.planVersions).orderBy(desc(s.planVersions.createdAt)),
           db.select().from(s.subscriptions).orderBy(desc(s.subscriptions.updatedAt)).limit(page.limit).offset(page.offset),
@@ -67,6 +249,34 @@ export function createCommercialAdminRouter(): Router {
           db.select().from(s.partnerCommissions).orderBy(desc(s.partnerCommissions.accruedAt)).limit(page.limit).offset(page.offset),
           db.select().from(s.partnerPayouts).orderBy(desc(s.partnerPayouts.createdAt)).limit(page.limit).offset(page.offset),
           db.select().from(s.marketplacePurchases).orderBy(desc(s.marketplacePurchases.createdAt)).limit(page.limit).offset(page.offset),
+          db.select().from(s.addOns).orderBy(s.addOns.sortOrder),
+          db.select({
+            id: s.paymentMethods.id,
+            organizationId: s.paymentMethods.organizationId,
+            provider: s.paymentMethods.provider,
+            brand: s.paymentMethods.brand,
+            last4: s.paymentMethods.last4,
+            expMonth: s.paymentMethods.expMonth,
+            expYear: s.paymentMethods.expYear,
+            isDefault: s.paymentMethods.isDefault,
+            status: s.paymentMethods.status,
+            createdAt: s.paymentMethods.createdAt,
+          }).from(s.paymentMethods).orderBy(desc(s.paymentMethods.createdAt)).limit(page.limit).offset(page.offset),
+          db.select().from(s.subscriptionItems).orderBy(desc(s.subscriptionItems.createdAt)).limit(page.limit).offset(page.offset),
+          db.select().from(s.promotionRedemptions).orderBy(desc(s.promotionRedemptions.redeemedAt)).limit(page.limit).offset(page.offset),
+          db.select().from(s.creditAllocations).orderBy(desc(s.creditAllocations.createdAt)).limit(page.limit).offset(page.offset),
+          db.select().from(s.purchaseOrders).orderBy(desc(s.purchaseOrders.receivedAt)).limit(page.limit).offset(page.offset),
+          db.select().from(s.costCenters).orderBy(desc(s.costCenters.name)).limit(page.limit).offset(page.offset),
+          db.select().from(s.spendingApprovals).orderBy(desc(s.spendingApprovals.createdAt)).limit(page.limit).offset(page.offset),
+          db.select().from(s.workspaceLicenses).orderBy(desc(s.workspaceLicenses.startsAt)).limit(page.limit).offset(page.offset),
+          db.select().from(s.whiteLabelLicenses).orderBy(desc(s.whiteLabelLicenses.brandName)).limit(page.limit).offset(page.offset),
+          db.select().from(s.acquisitionCosts).orderBy(desc(s.acquisitionCosts.createdAt)).limit(page.limit).offset(page.offset),
+          db.select().from(s.pricingRules).orderBy(desc(s.pricingRules.effectiveFrom)).limit(page.limit).offset(page.offset),
+          db.select().from(s.currencyRates).orderBy(s.currencyRates.currency),
+          db.select().from(s.cancellationEvents).orderBy(desc(s.cancellationEvents.createdAt)).limit(page.limit).offset(page.offset),
+          db.select().from(s.lifecycleCampaigns).orderBy(desc(s.lifecycleCampaigns.createdAt)).limit(page.limit).offset(page.offset),
+          db.select().from(s.referralEvents).orderBy(desc(s.referralEvents.occurredAt)).limit(page.limit).offset(page.offset),
+          db.select().from(s.addOnPurchases).orderBy(desc(s.addOnPurchases.startsAt)).limit(page.limit).offset(page.offset),
         ]);
         const publicPlans = await listPublicPlans();
         res.json({
@@ -89,6 +299,23 @@ export function createCommercialAdminRouter(): Router {
           partnerCommissions,
           partnerPayouts,
           marketplacePurchases,
+          addons,
+          paymentMethods,
+          subscriptionItems,
+          promotionRedemptions,
+          creditAllocations,
+          purchaseOrders,
+          costCenters,
+          spendingApprovals,
+          workspaceLicenses,
+          whiteLabelLicenses,
+          acquisitionCosts,
+          pricingRules,
+          currencies,
+          cancellationEvents,
+          lifecycleCampaigns,
+          referralEvents,
+          addOnPurchases,
           provider: { paystackConfigured: isPaystackConfigured(), paystackMode: getPaystackMode() },
           actor: { id: actor.userId, displayName: actor.displayName },
           pagination: { limit: page.limit, offset: page.offset },
@@ -103,7 +330,9 @@ export function createCommercialAdminRouter(): Router {
   router.patch('/platform/commercial/plans/:key', requireRole('platform_admin'), async (req: AuthedRequest, res) => {
     await platformQuery(async () => {
       try {
+        if (!(await requireStepUp(req, res))) return;
         const actor = req.actor!;
+        if (!rejectSandboxGlobalWrite(req, res)) return;
         const key = String(req.params.key || '');
         if (!['free', 'professional', 'team', 'network', 'enterprise'].includes(key)) {
           res.status(400).json({ error: 'Unknown plan key.' });
@@ -154,14 +383,16 @@ export function createCommercialAdminRouter(): Router {
   router.post('/platform/commercial/plans/:key/versions', requireRole('platform_admin'), async (req: AuthedRequest, res) => {
     await platformQuery(async () => {
       try {
+        if (!(await requireStepUp(req, res))) return;
         const actor = req.actor!;
+        if (!rejectSandboxGlobalWrite(req, res)) return;
         const key = String(req.params.key || '');
         const parsed = z.object({
           planKey: z.enum(['free', 'professional', 'team', 'network', 'enterprise']).optional(),
-          monthlyPriceUsd: z.number().int().min(0).nullable(),
+          monthlyPriceUsd: z.number().int().min(0).max(MAX_INT32).nullable(),
           annualDiscountPercent: z.number().int().min(0).max(90).default(20),
           includedSeats: z.number().int().min(1).max(10000),
-          extraSeatMonthlyUsd: z.number().int().min(0),
+          extraSeatMonthlyUsd: z.number().int().min(0).max(MAX_INT32),
           maxExtraSeats: z.number().int().min(0).max(10000),
           trialDays: z.number().int().min(0).max(90).default(0),
           features: z.array(z.object({
@@ -169,7 +400,7 @@ export function createCommercialAdminRouter(): Router {
             enabled: z.boolean().optional(),
             limitValue: z.number().int().nullable().optional(),
             unit: z.string().max(40).optional(),
-          })).default([]),
+          })).max(100).default([]),
           reason: z.string().min(3).max(400),
         }).safeParse(req.body);
         if (!parsed.success) {
@@ -307,7 +538,9 @@ export function createCommercialAdminRouter(): Router {
   router.put('/platform/commercial/tax/:id', requireRole('platform_admin'), async (req: AuthedRequest, res) => {
     await platformQuery(async () => {
       try {
+        if (!(await requireStepUp(req, res))) return;
         const actor = req.actor!;
+        if (!rejectSandboxGlobalWrite(req, res)) return;
         const parsed = z.object({
           countryCode: z.string().min(2).max(2),
           region: z.string().max(80).default(''),
@@ -365,7 +598,9 @@ export function createCommercialAdminRouter(): Router {
   router.post('/platform/commercial/coupons', requireRole('platform_admin'), async (req: AuthedRequest, res) => {
     await platformQuery(async () => {
       try {
+        if (!(await requireStepUp(req, res))) return;
         const actor = req.actor!;
+        if (!rejectSandboxGlobalWrite(req, res)) return;
         const parsed = z.object({
           code: z.string().min(3).max(40),
           description: z.string().min(3).max(200),
@@ -412,21 +647,31 @@ export function createCommercialAdminRouter(): Router {
   router.post('/platform/commercial/contracts', requireRole('platform_admin'), async (req: AuthedRequest, res) => {
     await platformQuery(async () => {
       try {
+        if (!(await requireStepUp(req, res))) return;
         const actor = req.actor!;
+        if (!rejectSandboxGlobalWrite(req, res)) return;
         const parsed = z.object({
           organizationId: z.string().min(1),
           startAt: z.string().datetime(),
           endAt: z.string().datetime(),
           billingCycle: z.enum(['monthly', 'annual']).default('annual'),
-          currency: z.string().min(3).max(3).default('USD'),
+          currency: currencyCodeSchema.default('USD'),
           customPriceMinor: z.number().int().min(0),
           paymentTermsDays: z.number().int().min(0).max(180).default(30),
           purchaseOrderRef: z.string().max(120).default(''),
           activate: z.boolean().default(false),
-          features: z.array(z.object({ featureKey: z.string(), enabled: z.boolean().optional(), limitValue: z.number().int().nullable().optional(), unit: z.string().optional() })).default([]),
+          features: z.array(z.object({ featureKey: z.string().min(1).max(80), enabled: z.boolean().optional(), limitValue: z.number().int().nullable().optional(), unit: z.string().max(40).optional() })).max(100).default([]),
         }).safeParse(req.body);
         if (!parsed.success) {
           res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid enterprise contract.' });
+          return;
+        }
+        if (new Date(parsed.data.endAt).getTime() <= new Date(parsed.data.startAt).getTime()) {
+          res.status(400).json({ error: 'Contract end must be after its start.' });
+          return;
+        }
+        if (!(await organizationExists(parsed.data.organizationId))) {
+          res.status(400).json({ error: 'Organization not found.' });
           return;
         }
         const contractNumber = `ENT-${new Date().getUTCFullYear()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
@@ -493,6 +738,7 @@ export function createCommercialAdminRouter(): Router {
   router.post('/platform/commercial/partners', requireRole('platform_admin'), async (req: AuthedRequest, res) => {
     await platformQuery(async () => {
       try {
+        if (!(await requireStepUp(req, res))) return;
         const actor = req.actor!;
         const parsed = z.object({
           name: z.string().min(2).max(160),
@@ -500,9 +746,20 @@ export function createCommercialAdminRouter(): Router {
           commissionPercent: z.number().int().min(0).max(80).default(0),
           payoutTerms: z.string().max(240).default(''),
           organizationId: z.string().optional().nullable(),
+          referralCode: z.string().trim().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{2,39}$/, 'Referral codes are 3-40 letters, digits, hyphens or underscores.').optional(),
         }).safeParse(req.body);
         if (!parsed.success) {
           res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid partner.' });
+          return;
+        }
+        if (parsed.data.organizationId && !(await organizationExists(parsed.data.organizationId))) {
+          res.status(400).json({ error: 'Organization not found.' });
+          return;
+        }
+        const referralCode = (parsed.data.referralCode || `PARTNER-${crypto.randomBytes(3).toString('hex').toUpperCase()}`).toUpperCase();
+        const [codeInUse] = await db.select({ id: s.partnerAccounts.id }).from(s.partnerAccounts).where(eq(s.partnerAccounts.referralCode, referralCode)).limit(1);
+        if (codeInUse) {
+          res.status(409).json({ error: 'Referral code is already in use.', code: 'REFERRAL_CODE_TAKEN' });
           return;
         }
         const [partner] = await db.insert(s.partnerAccounts).values({
@@ -512,9 +769,10 @@ export function createCommercialAdminRouter(): Router {
           commissionPercent: parsed.data.commissionPercent,
           payoutTerms: parsed.data.payoutTerms,
           organizationId: parsed.data.organizationId ?? null,
+          referralCode,
         }).returning();
         await appendAuditEvent({
-          organizationId: actor.organizationId,
+          organizationId: partner.organizationId ?? actor.organizationId,
           actorUserId: actor.userId,
           actorLabel: actor.displayName,
           action: 'commercial.partner_created',
@@ -534,15 +792,18 @@ export function createCommercialAdminRouter(): Router {
   router.post('/platform/commercial/marketplace/listings', requireRole('platform_admin'), async (req: AuthedRequest, res) => {
     await platformQuery(async () => {
       try {
+        if (!(await requireStepUp(req, res))) return;
         const actor = req.actor!;
+        if (!rejectSandboxGlobalWrite(req, res)) return;
         const parsed = z.object({
           providerKey: z.string().min(2).max(80),
           name: z.string().min(2).max(160),
           description: z.string().max(1000).default(''),
           pricingModel: z.enum(['one_time', 'monthly']).default('one_time'),
-          priceMinor: z.number().int().min(0),
-          currency: z.string().min(3).max(3).default('USD'),
-          status: z.enum(['pending', 'approved', 'retired']).default('pending'),
+          priceMinor: z.number().int().min(1, 'Marketplace listings must have a positive price.'),
+          currency: supportedCurrencySchema.default('USD'),
+          // Listings always start pending; approval is a separate step-up action.
+          status: z.literal('pending').optional(),
         }).safeParse(req.body);
         if (!parsed.success) {
           res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid marketplace listing.' });
@@ -556,8 +817,8 @@ export function createCommercialAdminRouter(): Router {
           pricingModel: parsed.data.pricingModel,
           priceMinor: parsed.data.priceMinor,
           currency: parsed.data.currency.toUpperCase(),
-          status: parsed.data.status,
-          approvedBy: parsed.data.status === 'approved' ? actor.userId : null,
+          status: 'pending',
+          approvedBy: null,
         }).returning();
         await appendAuditEvent({
           organizationId: actor.organizationId,
@@ -580,6 +841,7 @@ export function createCommercialAdminRouter(): Router {
   router.post('/platform/commercial/partners/:id/commissions', requireRole('platform_admin'), async (req: AuthedRequest, res) => {
     await platformQuery(async () => {
       try {
+        if (!(await requireStepUp(req, res))) return;
         const actor = req.actor!;
         const parsed = z.object({ invoiceId: z.string().min(1) }).safeParse(req.body);
         if (!parsed.success) {
@@ -596,18 +858,39 @@ export function createCommercialAdminRouter(): Router {
           res.status(400).json({ error: 'Commissions accrue only on verified paid invoices.' });
           return;
         }
+        const [existing] = await db
+          .select()
+          .from(s.partnerCommissions)
+          .where(and(eq(s.partnerCommissions.partnerId, partner.id), eq(s.partnerCommissions.invoiceId, invoice.id)))
+          .limit(1);
+        if (existing) {
+          res.status(409).json({ error: 'Commission has already been accrued for this invoice.', code: 'COMMISSION_ALREADY_ACCRUED', commission: existing });
+          return;
+        }
         const amountMinor = Math.round((Number(invoice.amountPaidMinor || invoice.amountMinor) * partner.commissionPercent) / 100);
+        // Deterministic id + unique (partner_id, invoice_id) index make accrual idempotent
+        // even when two requests race past the existence check above.
+        const commissionId = `pcomm_${crypto.createHash('sha256').update(`${partner.id}:${invoice.id}`).digest('hex').slice(0, 24)}`;
         const [commission] = await db.insert(s.partnerCommissions).values({
-          id: `pcomm_${crypto.randomBytes(8).toString('hex')}`,
+          id: commissionId,
           partnerId: partner.id,
           organizationId: invoice.organizationId,
           invoiceId: invoice.id,
           amountMinor,
           currency: invoice.currency,
           status: 'accrued',
-        }).returning();
+        }).onConflictDoNothing().returning();
+        if (!commission) {
+          const [raced] = await db
+            .select()
+            .from(s.partnerCommissions)
+            .where(and(eq(s.partnerCommissions.partnerId, partner.id), eq(s.partnerCommissions.invoiceId, invoice.id)))
+            .limit(1);
+          res.status(409).json({ error: 'Commission has already been accrued for this invoice.', code: 'COMMISSION_ALREADY_ACCRUED', commission: raced ?? null });
+          return;
+        }
         await appendAuditEvent({
-          organizationId: actor.organizationId,
+          organizationId: invoice.organizationId,
           actorUserId: actor.userId,
           actorLabel: actor.displayName,
           action: 'commercial.partner_commission_accrued',
@@ -631,29 +914,85 @@ export function createCommercialAdminRouter(): Router {
         const actor = req.actor!;
         const parsed = z.object({
           amountMinor: z.number().int().positive(),
-          currency: z.string().min(3).max(3).default('USD'),
+          currency: supportedCurrencySchema.default('USD'),
           reference: z.string().min(2).max(120),
         }).safeParse(req.body);
         if (!parsed.success) {
           res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid partner payout.' });
           return;
         }
-        const [partner] = await db.select().from(s.partnerAccounts).where(eq(s.partnerAccounts.id, String(req.params.id))).limit(1);
-        if (!partner) {
+        const partnerId = String(req.params.id || '');
+        // Serialize payouts per partner and cap the payout at the outstanding accrued
+        // commission for the requested currency so a payout cannot exceed what is owed.
+        const result = await db.transaction(async (tx) => {
+          const [partner] = await tx
+            .select()
+            .from(s.partnerAccounts)
+            .where(eq(s.partnerAccounts.id, partnerId))
+            .limit(1)
+            .for('update');
+          if (!partner) return { kind: 'missing' as const };
+          const [duplicate] = await tx
+            .select({ id: s.partnerPayouts.id })
+            .from(s.partnerPayouts)
+            .where(and(eq(s.partnerPayouts.partnerId, partner.id), eq(s.partnerPayouts.reference, parsed.data.reference)))
+            .limit(1);
+          if (duplicate) return { kind: 'duplicate' as const };
+          const [commissionTotals] = await tx
+            .select({ total: sql<string>`coalesce(sum(${s.partnerCommissions.amountMinor}), 0)` })
+            .from(s.partnerCommissions)
+            .where(
+              and(
+                eq(s.partnerCommissions.partnerId, partner.id),
+                eq(s.partnerCommissions.currency, parsed.data.currency),
+                inArray(s.partnerCommissions.status, ['accrued', 'approved']),
+              ),
+            );
+          const [payoutTotals] = await tx
+            .select({ total: sql<string>`coalesce(sum(${s.partnerPayouts.amountMinor}), 0)` })
+            .from(s.partnerPayouts)
+            .where(
+              and(
+                eq(s.partnerPayouts.partnerId, partner.id),
+                eq(s.partnerPayouts.currency, parsed.data.currency),
+                inArray(s.partnerPayouts.status, ['pending', 'paid']),
+              ),
+            );
+          const outstanding = Number(commissionTotals?.total ?? 0) - Number(payoutTotals?.total ?? 0);
+          if (!Number.isFinite(outstanding) || parsed.data.amountMinor > outstanding) {
+            return { kind: 'exceeds' as const, outstanding: Number.isFinite(outstanding) ? Math.max(0, outstanding) : 0 };
+          }
+          const [payout] = await tx.insert(s.partnerPayouts).values({
+            id: `ppay_${crypto.randomBytes(8).toString('hex')}`,
+            partnerId: partner.id,
+            organizationId: partner.organizationId ?? null,
+            amountMinor: parsed.data.amountMinor,
+            currency: parsed.data.currency,
+            status: 'paid',
+            reference: parsed.data.reference,
+            paidAt: new Date(),
+          }).returning();
+          return { kind: 'ok' as const, payout, partner };
+        });
+        if (result.kind === 'missing') {
           res.status(404).json({ error: 'Partner not found.' });
           return;
         }
-        const [payout] = await db.insert(s.partnerPayouts).values({
-          id: `ppay_${crypto.randomBytes(8).toString('hex')}`,
-          partnerId: partner.id,
-          amountMinor: parsed.data.amountMinor,
-          currency: parsed.data.currency.toUpperCase(),
-          status: 'paid',
-          reference: parsed.data.reference,
-          paidAt: new Date(),
-        }).returning();
+        if (result.kind === 'duplicate') {
+          res.status(409).json({ error: 'A payout with this reference already exists for the partner.', code: 'PAYOUT_REFERENCE_EXISTS' });
+          return;
+        }
+        if (result.kind === 'exceeds') {
+          res.status(409).json({
+            error: 'Payout exceeds the partner\'s outstanding accrued commission for this currency.',
+            code: 'PAYOUT_EXCEEDS_OUTSTANDING',
+            outstandingMinor: result.outstanding,
+          });
+          return;
+        }
+        const { payout, partner } = result;
         await appendAuditEvent({
-          organizationId: actor.organizationId,
+          organizationId: partner.organizationId ?? actor.organizationId,
           actorUserId: actor.userId,
           actorLabel: actor.displayName,
           action: 'commercial.partner_payout_recorded',
@@ -673,14 +1012,30 @@ export function createCommercialAdminRouter(): Router {
   router.post('/platform/commercial/marketplace/listings/:id/approve', requireRole('platform_admin'), async (req: AuthedRequest, res) => {
     await platformQuery(async () => {
       try {
+        if (!(await requireStepUp(req, res))) return;
         const actor = req.actor!;
+        if (!rejectSandboxGlobalWrite(req, res)) return;
+        const listingId = String(req.params.id || '');
+        const [existing] = await db.select().from(s.marketplaceListings).where(eq(s.marketplaceListings.id, listingId)).limit(1);
+        if (!existing) {
+          res.status(404).json({ error: 'Listing not found.' });
+          return;
+        }
+        if (existing.status === 'approved') {
+          res.json({ listing: existing });
+          return;
+        }
+        if (existing.status !== 'pending') {
+          res.status(409).json(invalidTransitionBody(existing.status, 'approved'));
+          return;
+        }
         const [listing] = await db
           .update(s.marketplaceListings)
           .set({ status: 'approved', approvedBy: actor.userId })
-          .where(eq(s.marketplaceListings.id, String(req.params.id)))
+          .where(and(eq(s.marketplaceListings.id, listingId), eq(s.marketplaceListings.status, 'pending')))
           .returning();
         if (!listing) {
-          res.status(404).json({ error: 'Listing not found.' });
+          res.status(409).json({ error: 'Listing status changed; refresh and retry.', code: 'STATE_CHANGED' });
           return;
         }
         await appendAuditEvent({
@@ -697,6 +1052,700 @@ export function createCommercialAdminRouter(): Router {
       } catch (err) {
         console.error('POST /platform/commercial/marketplace/listings/:id/approve failed:', err instanceof Error ? err.message : err);
         res.status(400).json({ error: 'Unable to approve listing.' });
+      }
+    });
+  });
+
+  router.post('/platform/commercial/addons', requireRole('platform_admin'), async (req: AuthedRequest, res) => {
+    await platformQuery(async () => {
+      try {
+        if (!(await requireStepUp(req, res))) return;
+        const actor = req.actor!;
+        if (!rejectSandboxGlobalWrite(req, res)) return;
+        const parsed = z.object({
+          key: z.string().min(2).max(60).regex(/^[a-z0-9_]+$/),
+          name: z.string().min(2).max(120),
+          description: z.string().max(400).default(''),
+          monthlyPriceUsd: int32Schema,
+          active: z.boolean().default(true),
+          sortOrder: int32Schema.default(0),
+        }).safeParse(req.body);
+        if (!parsed.success) {
+          res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid add-on.' });
+          return;
+        }
+        const d = parsed.data;
+        const [addon] = await db.insert(s.addOns).values(d).onConflictDoUpdate({
+          target: s.addOns.key,
+          set: { name: d.name, description: d.description, monthlyPriceUsd: d.monthlyPriceUsd, active: d.active, sortOrder: d.sortOrder },
+        }).returning();
+        await appendAuditEvent({ organizationId: actor.organizationId, actorUserId: actor.userId, actorLabel: actor.displayName, action: 'commercial.addon_saved', resourceType: 'add_on', resourceId: addon.key, summary: `Saved add-on ${addon.name} ($${addon.monthlyPriceUsd}/mo).`, correlationId: req.correlationId });
+        res.status(201).json({ addon });
+      } catch (err) {
+        console.error('POST /platform/commercial/addons failed:', err instanceof Error ? err.message : err);
+        res.status(400).json({ error: 'Unable to save add-on.' });
+      }
+    });
+  });
+
+  router.patch('/platform/commercial/addons/:key', requireRole('platform_admin'), async (req: AuthedRequest, res) => {
+    await platformQuery(async () => {
+      try {
+        if (!(await requireStepUp(req, res))) return;
+        const actor = req.actor!;
+        if (!rejectSandboxGlobalWrite(req, res)) return;
+        const key = String(req.params.key || '');
+        const parsed = z.object({
+          name: z.string().min(2).max(120).optional(),
+          description: z.string().max(400).optional(),
+          monthlyPriceUsd: int32Schema.optional(),
+          active: z.boolean().optional(),
+          sortOrder: int32Schema.optional(),
+        }).refine((d) => Object.keys(d).length > 0).safeParse(req.body);
+        if (!parsed.success) {
+          res.status(400).json({ error: 'Invalid add-on update.' });
+          return;
+        }
+        const [addon] = await db.update(s.addOns).set(parsed.data).where(eq(s.addOns.key, key)).returning();
+        if (!addon) {
+          res.status(404).json({ error: 'Add-on not found.' });
+          return;
+        }
+        await appendAuditEvent({ organizationId: actor.organizationId, actorUserId: actor.userId, actorLabel: actor.displayName, action: 'commercial.addon_updated', resourceType: 'add_on', resourceId: key, summary: `Updated add-on ${key}.`, correlationId: req.correlationId });
+        res.json({ addon });
+      } catch (err) {
+        console.error('PATCH /platform/commercial/addons/:key failed:', err instanceof Error ? err.message : err);
+        res.status(400).json({ error: 'Unable to update add-on.' });
+      }
+    });
+  });
+
+  router.post('/platform/commercial/credit-packages', requireRole('platform_admin'), async (req: AuthedRequest, res) => {
+    await platformQuery(async () => {
+      try {
+        if (!(await requireStepUp(req, res))) return;
+        const actor = req.actor!;
+        if (!rejectSandboxGlobalWrite(req, res)) return;
+        const parsed = z.object({
+          id: z.string().trim().regex(/^[a-z0-9][a-z0-9_-]{1,79}$/i, 'Invalid credit package id.').optional(),
+          name: z.string().min(2).max(120),
+          credits: z.number().int().positive().max(MAX_INT32),
+          priceMinor: z.number().int().min(0),
+          currency: supportedCurrencySchema.default('USD'),
+          expiresInDays: z.number().int().positive().max(MAX_INT32).nullable().optional(),
+          sortOrder: int32Schema.default(0),
+          active: z.boolean().default(true),
+        }).safeParse(req.body);
+        if (!parsed.success) {
+          res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid credit package.' });
+          return;
+        }
+        const d = parsed.data;
+        const id = d.id ?? `cpkg_${crypto.randomBytes(4).toString('hex')}`;
+        const [pkg] = await db.insert(s.creditPackages).values({
+          id, name: d.name, credits: d.credits, priceMinor: d.priceMinor, currency: d.currency.toUpperCase(), expiresInDays: d.expiresInDays ?? null, sortOrder: d.sortOrder, active: d.active,
+        }).onConflictDoUpdate({
+          target: s.creditPackages.id,
+          set: { name: d.name, credits: d.credits, priceMinor: d.priceMinor, currency: d.currency.toUpperCase(), expiresInDays: d.expiresInDays ?? null, sortOrder: d.sortOrder, active: d.active },
+        }).returning();
+        await appendAuditEvent({ organizationId: actor.organizationId, actorUserId: actor.userId, actorLabel: actor.displayName, action: 'commercial.credit_package_saved', resourceType: 'credit_package', resourceId: pkg.id, summary: `Saved credit package ${pkg.name}.`, correlationId: req.correlationId });
+        res.status(201).json({ creditPackage: pkg });
+      } catch (err) {
+        console.error('POST /platform/commercial/credit-packages failed:', err instanceof Error ? err.message : err);
+        res.status(400).json({ error: 'Unable to save credit package.' });
+      }
+    });
+  });
+
+  router.patch('/platform/commercial/credit-packages/:id', requireRole('platform_admin'), async (req: AuthedRequest, res) => {
+    await platformQuery(async () => {
+      try {
+        if (!(await requireStepUp(req, res))) return;
+        const actor = req.actor!;
+        if (!rejectSandboxGlobalWrite(req, res)) return;
+        const parsed = z.object({
+          name: z.string().min(2).max(120).optional(),
+          credits: z.number().int().positive().max(MAX_INT32).optional(),
+          priceMinor: z.number().int().min(0).optional(),
+          currency: supportedCurrencySchema.optional(),
+          expiresInDays: z.number().int().positive().max(MAX_INT32).nullable().optional(),
+          sortOrder: int32Schema.optional(),
+          active: z.boolean().optional(),
+        }).refine((d) => Object.keys(d).length > 0).safeParse(req.body);
+        if (!parsed.success) {
+          res.status(400).json({ error: 'Invalid credit package update.' });
+          return;
+        }
+        const [pkg] = await db.update(s.creditPackages).set({ ...parsed.data, ...(parsed.data.currency ? { currency: parsed.data.currency.toUpperCase() } : {}) }).where(eq(s.creditPackages.id, String(req.params.id))).returning();
+        if (!pkg) {
+          res.status(404).json({ error: 'Credit package not found.' });
+          return;
+        }
+        await appendAuditEvent({ organizationId: actor.organizationId, actorUserId: actor.userId, actorLabel: actor.displayName, action: 'commercial.credit_package_updated', resourceType: 'credit_package', resourceId: pkg.id, summary: `Updated credit package ${pkg.name}.`, correlationId: req.correlationId });
+        res.json({ creditPackage: pkg });
+      } catch (err) {
+        console.error('PATCH /platform/commercial/credit-packages/:id failed:', err instanceof Error ? err.message : err);
+        res.status(400).json({ error: 'Unable to update credit package.' });
+      }
+    });
+  });
+
+  router.put('/platform/commercial/currencies/:code', requireRole('platform_admin'), async (req: AuthedRequest, res) => {
+    await platformQuery(async () => {
+      try {
+        if (!(await requireStepUp(req, res))) return;
+        const actor = req.actor!;
+        if (!rejectSandboxGlobalWrite(req, res)) return;
+        const code = String(req.params.code || '').toUpperCase();
+        if (!(SUPPORTED_CURRENCIES as readonly string[]).includes(code)) {
+          res.status(400).json({ error: 'Unknown currency code.' });
+          return;
+        }
+        const parsed = z.object({
+          // numeric(18,8): keep the rate finite and inside the column's integer range.
+          rateFromUsd: z.number().positive().max(9_999_999_999),
+          minorFactor: z.number().int().min(1).max(1000),
+          providerSupported: z.boolean(),
+          active: z.boolean().default(true),
+        }).safeParse(req.body);
+        if (!parsed.success) {
+          res.status(400).json({ error: 'Invalid currency configuration.' });
+          return;
+        }
+        const d = parsed.data;
+        const [currency] = await db.insert(s.currencyRates).values({ currency: code, rateFromUsd: String(d.rateFromUsd), minorFactor: d.minorFactor, providerSupported: d.providerSupported, active: d.active, updatedAt: new Date() }).onConflictDoUpdate({
+          target: s.currencyRates.currency,
+          set: { rateFromUsd: String(d.rateFromUsd), minorFactor: d.minorFactor, providerSupported: d.providerSupported, active: d.active, updatedAt: new Date() },
+        }).returning();
+        await appendAuditEvent({ organizationId: actor.organizationId, actorUserId: actor.userId, actorLabel: actor.displayName, action: 'commercial.currency_saved', resourceType: 'currency_rate', resourceId: code, summary: `Saved currency ${code} rate ${d.rateFromUsd}.`, correlationId: req.correlationId });
+        res.json({ currency });
+      } catch (err) {
+        console.error('PUT /platform/commercial/currencies/:code failed:', err instanceof Error ? err.message : err);
+        res.status(400).json({ error: 'Unable to save currency.' });
+      }
+    });
+  });
+
+  router.get('/platform/commercial/pricing-rules', requireRole('platform_admin'), async (req: AuthedRequest, res) => {
+    await platformQuery(async () => {
+      try {
+        const rules = await db.select().from(s.pricingRules).orderBy(desc(s.pricingRules.effectiveFrom));
+        res.json({ rules });
+      } catch {
+        res.status(500).json({ error: 'Unable to load pricing rules.' });
+      }
+    });
+  });
+
+  router.put('/platform/commercial/pricing-rules/:id', requireRole('platform_admin'), async (req: AuthedRequest, res) => {
+    await platformQuery(async () => {
+      try {
+        if (!(await requireStepUp(req, res))) return;
+        const actor = req.actor!;
+        if (!rejectSandboxGlobalWrite(req, res)) return;
+        const id = String(req.params.id || '');
+        if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{1,119}$/.test(id)) {
+          res.status(400).json({ error: 'Invalid pricing rule id.' });
+          return;
+        }
+        const parsed = z.object({
+          scope: z.string().min(2).max(60),
+          ruleKey: z.string().min(2).max(120),
+          value: z.record(z.string().regex(/^[A-Za-z0-9_.-]{1,80}$/), z.unknown()).refine(
+            (value) => {
+              const keys = Object.keys(value);
+              if (keys.length === 0 || keys.length > 40) return false;
+              if (keys.some((key) => key === '__proto__' || key === 'constructor' || key === 'prototype')) return false;
+              try {
+                return JSON.stringify(value).length <= 4000;
+              } catch {
+                return false;
+              }
+            },
+            { message: 'Pricing rule value must be a small JSON object.' },
+          ),
+          active: z.boolean().default(true),
+        }).safeParse(req.body);
+        if (!parsed.success) {
+          res.status(400).json({ error: 'Invalid pricing rule.' });
+          return;
+        }
+        const [rule] = await db.insert(s.pricingRules).values({ id, scope: parsed.data.scope, ruleKey: parsed.data.ruleKey, value: parsed.data.value, active: parsed.data.active, effectiveFrom: new Date(), updatedAt: new Date() }).onConflictDoUpdate({
+          target: s.pricingRules.id,
+          set: { scope: parsed.data.scope, ruleKey: parsed.data.ruleKey, value: parsed.data.value, active: parsed.data.active, effectiveFrom: new Date(), updatedAt: new Date() },
+        }).returning();
+        await appendAuditEvent({ organizationId: actor.organizationId, actorUserId: actor.userId, actorLabel: actor.displayName, action: 'commercial.pricing_rule_saved', resourceType: 'pricing_rule', resourceId: id, summary: `Saved pricing rule ${parsed.data.scope}/${parsed.data.ruleKey}.`, correlationId: req.correlationId });
+        res.json({ rule });
+      } catch (err) {
+        console.error('PUT /platform/commercial/pricing-rules/:id failed:', err instanceof Error ? err.message : err);
+        res.status(400).json({ error: 'Unable to save pricing rule.' });
+      }
+    });
+  });
+
+  router.post('/platform/commercial/acquisition-costs', requireRole('platform_admin'), async (req: AuthedRequest, res) => {
+    await platformQuery(async () => {
+      try {
+        if (!(await requireStepUp(req, res))) return;
+        const actor = req.actor!;
+        const parsed = z.object({
+          organizationId: z.string().nullable().optional(),
+          channel: z.string().min(2).max(80),
+          campaign: z.string().max(160).default(''),
+          amountMinor: z.number().int().positive(),
+          currency: supportedCurrencySchema.default('USD'),
+          periodStart: z.string().datetime(),
+          periodEnd: z.string().datetime(),
+        }).safeParse(req.body);
+        if (!parsed.success) {
+          res.status(400).json({ error: 'Invalid acquisition cost.' });
+          return;
+        }
+        if (new Date(parsed.data.periodEnd).getTime() < new Date(parsed.data.periodStart).getTime()) {
+          res.status(400).json({ error: 'Acquisition cost period end must not precede its start.' });
+          return;
+        }
+        if (parsed.data.organizationId && !(await organizationExists(parsed.data.organizationId))) {
+          res.status(400).json({ error: 'Organization not found.' });
+          return;
+        }
+        const [cost] = await db.insert(s.acquisitionCosts).values({
+          id: `acq_${crypto.randomBytes(6).toString('hex')}`,
+          organizationId: parsed.data.organizationId ?? null,
+          channel: parsed.data.channel,
+          campaign: parsed.data.campaign,
+          amountMinor: parsed.data.amountMinor,
+          currency: parsed.data.currency.toUpperCase(),
+          periodStart: new Date(parsed.data.periodStart),
+          periodEnd: new Date(parsed.data.periodEnd),
+        }).returning();
+        await appendAuditEvent({ organizationId: cost.organizationId ?? actor.organizationId, actorUserId: actor.userId, actorLabel: actor.displayName, action: 'commercial.acquisition_cost_saved', resourceType: 'acquisition_cost', resourceId: cost.id, summary: `Recorded acquisition cost ${cost.channel} ${cost.currency} ${cost.amountMinor}.`, correlationId: req.correlationId });
+        res.status(201).json({ acquisitionCost: cost });
+      } catch (err) {
+        console.error('POST /platform/commercial/acquisition-costs failed:', err instanceof Error ? err.message : err);
+        res.status(400).json({ error: 'Unable to record acquisition cost.' });
+      }
+    });
+  });
+
+  router.get('/platform/commercial/lifecycle-campaigns', requireRole('platform_admin'), async (req: AuthedRequest, res) => {
+    await platformQuery(async () => {
+      try {
+        const campaigns = await db.select().from(s.lifecycleCampaigns).orderBy(desc(s.lifecycleCampaigns.createdAt));
+        res.json({ campaigns });
+      } catch {
+        res.status(500).json({ error: 'Unable to load lifecycle campaigns.' });
+      }
+    });
+  });
+
+  router.post('/platform/commercial/lifecycle-campaigns', requireRole('platform_admin'), async (req: AuthedRequest, res) => {
+    await platformQuery(async () => {
+      try {
+        if (!(await requireStepUp(req, res))) return;
+        const actor = req.actor!;
+        if (!rejectSandboxGlobalWrite(req, res)) return;
+        const parsed = z.object({
+          name: z.string().min(2).max(160),
+          trigger: z.enum(['trial_will_end', 'past_due', 'cancellation_scheduled', 'win_back_30d']),
+          active: z.boolean().default(false),
+          config: z.object({ title: z.string().min(2).max(160), body: z.string().min(2).max(2000), actionUrl: actionUrlSchema.optional() }),
+        }).safeParse(req.body);
+        if (!parsed.success) {
+          res.status(400).json({ error: 'Invalid lifecycle campaign.' });
+          return;
+        }
+        const [campaign] = await db.insert(s.lifecycleCampaigns).values({ id: `camp_${crypto.randomBytes(6).toString('hex')}`, name: parsed.data.name, trigger: parsed.data.trigger, active: parsed.data.active, config: parsed.data.config }).returning();
+        await appendAuditEvent({ organizationId: actor.organizationId, actorUserId: actor.userId, actorLabel: actor.displayName, action: 'commercial.lifecycle_campaign_saved', resourceType: 'lifecycle_campaign', resourceId: campaign.id, summary: `Created lifecycle campaign ${campaign.name} (${campaign.trigger}).`, correlationId: req.correlationId });
+        res.status(201).json({ campaign });
+      } catch (err) {
+        console.error('POST /platform/commercial/lifecycle-campaigns failed:', err instanceof Error ? err.message : err);
+        res.status(400).json({ error: 'Unable to create lifecycle campaign.' });
+      }
+    });
+  });
+
+  router.patch('/platform/commercial/lifecycle-campaigns/:id', requireRole('platform_admin'), async (req: AuthedRequest, res) => {
+    await platformQuery(async () => {
+      try {
+        if (!(await requireStepUp(req, res))) return;
+        const actor = req.actor!;
+        if (!rejectSandboxGlobalWrite(req, res)) return;
+        const parsed = z.object({
+          name: z.string().min(2).max(160).optional(),
+          trigger: z.enum(['trial_will_end', 'past_due', 'cancellation_scheduled', 'win_back_30d']).optional(),
+          active: z.boolean().optional(),
+          config: z.object({ title: z.string().min(2).max(160), body: z.string().min(2).max(2000), actionUrl: actionUrlSchema.optional() }).optional(),
+        }).refine((d) => Object.keys(d).length > 0).safeParse(req.body);
+        if (!parsed.success) {
+          res.status(400).json({ error: 'Invalid lifecycle campaign update.' });
+          return;
+        }
+        const [campaign] = await db.update(s.lifecycleCampaigns).set(parsed.data).where(eq(s.lifecycleCampaigns.id, String(req.params.id))).returning();
+        if (!campaign) {
+          res.status(404).json({ error: 'Lifecycle campaign not found.' });
+          return;
+        }
+        await appendAuditEvent({ organizationId: actor.organizationId, actorUserId: actor.userId, actorLabel: actor.displayName, action: 'commercial.lifecycle_campaign_updated', resourceType: 'lifecycle_campaign', resourceId: campaign.id, summary: `Updated lifecycle campaign ${campaign.name}.`, correlationId: req.correlationId });
+        res.json({ campaign });
+      } catch (err) {
+        console.error('PATCH /platform/commercial/lifecycle-campaigns/:id failed:', err instanceof Error ? err.message : err);
+        res.status(400).json({ error: 'Unable to update lifecycle campaign.' });
+      }
+    });
+  });
+
+  router.post('/platform/commercial/purchase-orders', requireRole('platform_admin'), async (req: AuthedRequest, res) => {
+    await platformQuery(async () => {
+      try {
+        if (!(await requireStepUp(req, res))) return;
+        const actor = req.actor!;
+        const parsed = z.object({
+          organizationId: z.string().min(1),
+          contractId: z.string().max(200).nullable().optional(),
+          poNumber: z.string().trim().min(1).max(120),
+          amountMinor: z.number().int().positive(),
+          currency: supportedCurrencySchema.default('USD'),
+          // Purchase orders always enter the ledger as received; later states are PATCH-only.
+          status: z.literal('received').optional(),
+        }).safeParse(req.body);
+        if (!parsed.success) { res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid purchase order.' }); return; }
+        if (!(await organizationExists(parsed.data.organizationId))) {
+          res.status(400).json({ error: 'Organization not found.' });
+          return;
+        }
+        if (parsed.data.contractId && !(await contractInOrganization(parsed.data.contractId, parsed.data.organizationId))) {
+          res.status(400).json({ error: 'Contract not found in this organization.' });
+          return;
+        }
+        const [po] = await db.insert(s.purchaseOrders).values({ id: `po_${crypto.randomBytes(6).toString('hex')}`, organizationId: parsed.data.organizationId, contractId: parsed.data.contractId ?? null, poNumber: parsed.data.poNumber, amountMinor: parsed.data.amountMinor, currency: parsed.data.currency, status: 'received' }).returning();
+        await appendAuditEvent({ organizationId: po.organizationId, actorUserId: actor.userId, actorLabel: actor.displayName, action: 'commercial.purchase_order_saved', resourceType: 'purchase_order', resourceId: po.id, summary: `Recorded purchase order ${po.poNumber}.`, correlationId: req.correlationId });
+        res.status(201).json({ purchaseOrder: po });
+      } catch (err) { console.error('POST /platform/commercial/purchase-orders failed:', err instanceof Error ? err.message : err); res.status(400).json({ error: 'Unable to save purchase order.' }); }
+    });
+  });
+
+  router.patch('/platform/commercial/purchase-orders/:id', requireRole('platform_admin'), async (req: AuthedRequest, res) => {
+    await platformQuery(async () => {
+      try {
+        if (!(await requireStepUp(req, res))) return;
+        const actor = req.actor!;
+        const id = String(req.params.id || '');
+        const parsed = z.object({ status: z.enum(['received', 'approved', 'paid', 'cancelled']).optional(), poNumber: z.string().min(1).max(120).optional(), amountMinor: z.number().int().positive().optional() }).refine((d) => Object.keys(d).length > 0).safeParse(req.body);
+        if (!parsed.success) { res.status(400).json({ error: 'Invalid purchase order update.' }); return; }
+        const [existing] = await db.select().from(s.purchaseOrders).where(eq(s.purchaseOrders.id, id)).limit(1);
+        if (!existing) { res.status(404).json({ error: 'Purchase order not found.' }); return; }
+        if (parsed.data.status && !isAllowedStatusTransition(existing.status, parsed.data.status, PURCHASE_ORDER_TRANSITIONS)) {
+          res.status(409).json(invalidTransitionBody(existing.status, parsed.data.status));
+          return;
+        }
+        if ((existing.status === 'paid' || existing.status === 'cancelled') && (parsed.data.poNumber !== undefined || parsed.data.amountMinor !== undefined)) {
+          res.status(409).json({ error: 'Paid or cancelled purchase orders are locked.', code: 'RECORD_LOCKED' });
+          return;
+        }
+        const [po] = await db
+          .update(s.purchaseOrders)
+          .set({
+            ...(parsed.data.status ? { status: parsed.data.status } : {}),
+            ...(parsed.data.poNumber !== undefined ? { poNumber: parsed.data.poNumber } : {}),
+            ...(parsed.data.amountMinor !== undefined ? { amountMinor: parsed.data.amountMinor } : {}),
+          })
+          .where(and(eq(s.purchaseOrders.id, id), eq(s.purchaseOrders.status, existing.status)))
+          .returning();
+        if (!po) { res.status(409).json({ error: 'Purchase order changed concurrently; refresh and retry.', code: 'STATE_CHANGED' }); return; }
+        await appendAuditEvent({ organizationId: po.organizationId, actorUserId: actor.userId, actorLabel: actor.displayName, action: 'commercial.purchase_order_updated', resourceType: 'purchase_order', resourceId: po.id, summary: `Updated purchase order ${po.poNumber}.`, correlationId: req.correlationId });
+        res.json({ purchaseOrder: po });
+      } catch (err) { console.error('PATCH /platform/commercial/purchase-orders/:id failed:', err instanceof Error ? err.message : err); res.status(400).json({ error: 'Unable to update purchase order.' }); }
+    });
+  });
+
+  router.post('/platform/commercial/cost-centers', requireRole('platform_admin'), async (req: AuthedRequest, res) => {
+    await platformQuery(async () => {
+      try {
+        if (!(await requireStepUp(req, res))) return;
+        const actor = req.actor!;
+        const parsed = z.object({ organizationId: z.string().min(1), name: z.string().trim().min(2).max(160), budgetMinor: z.number().int().min(0).default(0), currency: supportedCurrencySchema.default('USD'), active: z.boolean().default(true) }).safeParse(req.body);
+        if (!parsed.success) { res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid cost center.' }); return; }
+        if (!(await organizationExists(parsed.data.organizationId))) {
+          res.status(400).json({ error: 'Organization not found.' });
+          return;
+        }
+        const [center] = await db.insert(s.costCenters).values({ id: `cc_${crypto.randomBytes(6).toString('hex')}`, organizationId: parsed.data.organizationId, name: parsed.data.name, budgetMinor: parsed.data.budgetMinor, currency: parsed.data.currency, active: parsed.data.active }).returning();
+        await appendAuditEvent({ organizationId: center.organizationId, actorUserId: actor.userId, actorLabel: actor.displayName, action: 'commercial.cost_center_saved', resourceType: 'cost_center', resourceId: center.id, summary: `Created cost center ${center.name}.`, correlationId: req.correlationId });
+        res.status(201).json({ costCenter: center });
+      } catch (err) { console.error('POST /platform/commercial/cost-centers failed:', err instanceof Error ? err.message : err); res.status(400).json({ error: 'Unable to save cost center.' }); }
+    });
+  });
+
+  router.patch('/platform/commercial/cost-centers/:id', requireRole('platform_admin'), async (req: AuthedRequest, res) => {
+    await platformQuery(async () => {
+      try {
+        if (!(await requireStepUp(req, res))) return;
+        const actor = req.actor!;
+        const parsed = z.object({ name: z.string().min(2).max(160).optional(), budgetMinor: z.number().int().min(0).optional(), active: z.boolean().optional() }).refine((d) => Object.keys(d).length > 0).safeParse(req.body);
+        if (!parsed.success) { res.status(400).json({ error: 'Invalid cost center update.' }); return; }
+        const [center] = await db.update(s.costCenters).set(parsed.data).where(eq(s.costCenters.id, String(req.params.id))).returning();
+        if (!center) { res.status(404).json({ error: 'Cost center not found.' }); return; }
+        await appendAuditEvent({ organizationId: center.organizationId, actorUserId: actor.userId, actorLabel: actor.displayName, action: 'commercial.cost_center_updated', resourceType: 'cost_center', resourceId: center.id, summary: `Updated cost center ${center.name}.`, correlationId: req.correlationId });
+        res.json({ costCenter: center });
+      } catch (err) { console.error('PATCH /platform/commercial/cost-centers/:id failed:', err instanceof Error ? err.message : err); res.status(400).json({ error: 'Unable to update cost center.' }); }
+    });
+  });
+
+  router.post('/platform/commercial/spending-approvals', requireRole('platform_admin'), async (req: AuthedRequest, res) => {
+    await platformQuery(async () => {
+      try {
+        if (!(await requireStepUp(req, res))) return;
+        const actor = req.actor!;
+        const parsed = z.object({
+          organizationId: z.string().min(1),
+          costCenterId: z.string().max(200).nullable().optional(),
+          requestedByUserId: z.string().max(200).nullable().optional(),
+          amountMinor: z.number().int().positive(),
+          currency: supportedCurrencySchema.default('USD'),
+          reason: z.string().trim().min(2).max(400),
+        }).safeParse(req.body);
+        if (!parsed.success) { res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid spending approval.' }); return; }
+        if (!(await organizationExists(parsed.data.organizationId))) {
+          res.status(400).json({ error: 'Organization not found.' });
+          return;
+        }
+        if (parsed.data.costCenterId && !(await costCenterInOrganization(parsed.data.costCenterId, parsed.data.organizationId))) {
+          res.status(400).json({ error: 'Cost center not found in this organization.' });
+          return;
+        }
+        if (parsed.data.requestedByUserId && !(await activeOrganizationMember(parsed.data.organizationId, parsed.data.requestedByUserId))) {
+          res.status(400).json({ error: 'Requester is not an active member of this organization.' });
+          return;
+        }
+        // When no requester is supplied, the creating admin is the requester so the
+        // self-approval guard below cannot be sidestepped by leaving it empty.
+        const requestedByUserId = parsed.data.requestedByUserId ?? actor.userId;
+        const [approval] = await db.insert(s.spendingApprovals).values({ id: `sa_${crypto.randomBytes(6).toString('hex')}`, organizationId: parsed.data.organizationId, costCenterId: parsed.data.costCenterId ?? null, requestedByUserId, amountMinor: parsed.data.amountMinor, currency: parsed.data.currency, status: 'pending', reason: parsed.data.reason }).returning();
+        await appendAuditEvent({ organizationId: approval.organizationId, actorUserId: actor.userId, actorLabel: actor.displayName, action: 'commercial.spending_approval_created', resourceType: 'spending_approval', resourceId: approval.id, summary: `Created spending approval ${approval.currency} ${approval.amountMinor}.`, correlationId: req.correlationId });
+        res.status(201).json({ spendingApproval: approval });
+      } catch (err) { console.error('POST /platform/commercial/spending-approvals failed:', err instanceof Error ? err.message : err); res.status(400).json({ error: 'Unable to create spending approval.' }); }
+    });
+  });
+
+  router.patch('/platform/commercial/spending-approvals/:id', requireRole('platform_admin'), async (req: AuthedRequest, res) => {
+    await platformQuery(async () => {
+      try {
+        if (!(await requireStepUp(req, res))) return;
+        const actor = req.actor!;
+        const parsed = z.object({ status: z.enum(['approved', 'rejected', 'cancelled']) }).safeParse(req.body);
+        if (!parsed.success) { res.status(400).json({ error: 'Invalid approval status.' }); return; }
+        const id = String(req.params.id || '');
+        const [existing] = await db.select().from(s.spendingApprovals).where(eq(s.spendingApprovals.id, id)).limit(1);
+        if (!existing) { res.status(404).json({ error: 'Spending approval not found.' }); return; }
+        if (existing.status !== 'pending') {
+          res.status(409).json({ error: 'Only pending spending approvals can be decided.', code: 'INVALID_STATE_TRANSITION', current: existing.status });
+          return;
+        }
+        if (parsed.data.status !== 'cancelled' && existing.requestedByUserId === actor.userId) {
+          res.status(403).json({ error: 'You cannot approve or reject your own spending request.', code: 'SELF_APPROVAL_FORBIDDEN' });
+          return;
+        }
+        // Conditional update makes the pending -> decided transition atomic: a concurrent
+        // decision loses the race instead of silently overwriting the first decision.
+        const [approval] = await db
+          .update(s.spendingApprovals)
+          .set({ status: parsed.data.status, approvedByUserId: parsed.data.status === 'approved' ? actor.userId : null })
+          .where(and(eq(s.spendingApprovals.id, id), eq(s.spendingApprovals.status, 'pending')))
+          .returning();
+        if (!approval) { res.status(409).json({ error: 'Spending approval changed concurrently; refresh and retry.', code: 'STATE_CHANGED' }); return; }
+        await appendAuditEvent({ organizationId: approval.organizationId, actorUserId: actor.userId, actorLabel: actor.displayName, action: 'commercial.spending_approval_updated', resourceType: 'spending_approval', resourceId: approval.id, summary: `Spending approval ${approval.status}.`, correlationId: req.correlationId });
+        res.json({ spendingApproval: approval });
+      } catch (err) { console.error('PATCH /platform/commercial/spending-approvals/:id failed:', err instanceof Error ? err.message : err); res.status(400).json({ error: 'Unable to update spending approval.' }); }
+    });
+  });
+
+  router.post('/platform/commercial/workspace-licenses', requireRole('platform_admin'), async (req: AuthedRequest, res) => {
+    await platformQuery(async () => {
+      try {
+        if (!(await requireStepUp(req, res))) return;
+        const actor = req.actor!;
+        const parsed = z.object({
+          organizationId: z.string().min(1),
+          parentOrganizationId: z.string().min(1),
+          seats: z.number().int().positive().max(MAX_INT32),
+          priceMinor: z.number().int().min(0),
+          currency: supportedCurrencySchema.default('USD'),
+          startsAt: z.string().datetime().optional(),
+          endsAt: z.string().datetime().nullable().optional(),
+        }).safeParse(req.body);
+        if (!parsed.success) { res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid workspace license.' }); return; }
+        if (!(await organizationExists(parsed.data.organizationId))) {
+          res.status(400).json({ error: 'Organization not found.' });
+          return;
+        }
+        if (!(await organizationExists(parsed.data.parentOrganizationId))) {
+          res.status(400).json({ error: 'Parent organization not found.' });
+          return;
+        }
+        const startsAt = parsed.data.startsAt ? new Date(parsed.data.startsAt) : new Date();
+        const endsAt = parsed.data.endsAt ? new Date(parsed.data.endsAt) : null;
+        if (endsAt && endsAt.getTime() <= startsAt.getTime()) {
+          res.status(400).json({ error: 'Workspace license end must be after its start.' });
+          return;
+        }
+        const [license] = await db.insert(s.workspaceLicenses).values({ id: `wl_${crypto.randomBytes(6).toString('hex')}`, organizationId: parsed.data.organizationId, parentOrganizationId: parsed.data.parentOrganizationId, seats: parsed.data.seats, status: 'active', priceMinor: parsed.data.priceMinor, currency: parsed.data.currency, startsAt, endsAt }).returning();
+        await appendAuditEvent({ organizationId: license.organizationId, actorUserId: actor.userId, actorLabel: actor.displayName, action: 'commercial.workspace_license_saved', resourceType: 'workspace_license', resourceId: license.id, summary: `Created workspace license (${license.seats} seats).`, correlationId: req.correlationId });
+        res.status(201).json({ workspaceLicense: license });
+      } catch (err) { console.error('POST /platform/commercial/workspace-licenses failed:', err instanceof Error ? err.message : err); res.status(400).json({ error: 'Unable to save workspace license.' }); }
+    });
+  });
+
+  router.patch('/platform/commercial/workspace-licenses/:id', requireRole('platform_admin'), async (req: AuthedRequest, res) => {
+    await platformQuery(async () => {
+      try {
+        if (!(await requireStepUp(req, res))) return;
+        const actor = req.actor!;
+        const parsed = z.object({ status: z.enum(['active', 'suspended', 'expired']) }).safeParse(req.body);
+        if (!parsed.success) { res.status(400).json({ error: 'Invalid workspace license status.' }); return; }
+        const id = String(req.params.id || '');
+        const [existing] = await db.select().from(s.workspaceLicenses).where(eq(s.workspaceLicenses.id, id)).limit(1);
+        if (!existing) { res.status(404).json({ error: 'Workspace license not found.' }); return; }
+        if (!isAllowedStatusTransition(existing.status, parsed.data.status, WORKSPACE_LICENSE_TRANSITIONS)) {
+          res.status(409).json(invalidTransitionBody(existing.status, parsed.data.status));
+          return;
+        }
+        const [license] = await db.update(s.workspaceLicenses).set({ status: parsed.data.status }).where(and(eq(s.workspaceLicenses.id, id), eq(s.workspaceLicenses.status, existing.status))).returning();
+        if (!license) { res.status(409).json({ error: 'Workspace license changed concurrently; refresh and retry.', code: 'STATE_CHANGED' }); return; }
+        await appendAuditEvent({ organizationId: license.organizationId, actorUserId: actor.userId, actorLabel: actor.displayName, action: 'commercial.workspace_license_updated', resourceType: 'workspace_license', resourceId: license.id, summary: `Workspace license ${license.status}.`, correlationId: req.correlationId });
+        res.json({ workspaceLicense: license });
+      } catch (err) { console.error('PATCH /platform/commercial/workspace-licenses/:id failed:', err instanceof Error ? err.message : err); res.status(400).json({ error: 'Unable to update workspace license.' }); }
+    });
+  });
+
+  router.post('/platform/commercial/white-label-licenses', requireRole('platform_admin'), async (req: AuthedRequest, res) => {
+    await platformQuery(async () => {
+      try {
+        if (!(await requireStepUp(req, res))) return;
+        const actor = req.actor!;
+        const parsed = z.object({
+          organizationId: z.string().min(1),
+          brandName: z.string().trim().min(2).max(160),
+          customDomain: customDomainSchema.default(''),
+          logoUrl: optionalHttpsUrlSchema(400).default(''),
+          annualFeeMinor: z.number().int().min(0),
+          currency: supportedCurrencySchema.default('USD'),
+          contractId: z.string().max(200).nullable().optional(),
+        }).safeParse(req.body);
+        if (!parsed.success) { res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid white-label license.' }); return; }
+        if (!(await organizationExists(parsed.data.organizationId))) {
+          res.status(400).json({ error: 'Organization not found.' });
+          return;
+        }
+        if (parsed.data.contractId && !(await contractInOrganization(parsed.data.contractId, parsed.data.organizationId))) {
+          res.status(400).json({ error: 'Contract not found in this organization.' });
+          return;
+        }
+        const [license] = await db.insert(s.whiteLabelLicenses).values({ id: `wll_${crypto.randomBytes(6).toString('hex')}`, organizationId: parsed.data.organizationId, brandName: parsed.data.brandName, customDomain: parsed.data.customDomain, logoUrl: parsed.data.logoUrl, status: 'pending', annualFeeMinor: parsed.data.annualFeeMinor, currency: parsed.data.currency, contractId: parsed.data.contractId ?? null }).returning();
+        await appendAuditEvent({ organizationId: license.organizationId, actorUserId: actor.userId, actorLabel: actor.displayName, action: 'commercial.white_label_license_saved', resourceType: 'white_label_license', resourceId: license.id, summary: `Created white-label license ${license.brandName}.`, correlationId: req.correlationId });
+        res.status(201).json({ whiteLabelLicense: license });
+      } catch (err) { console.error('POST /platform/commercial/white-label-licenses failed:', err instanceof Error ? err.message : err); res.status(400).json({ error: 'Unable to save white-label license.' }); }
+    });
+  });
+
+  router.patch('/platform/commercial/white-label-licenses/:id', requireRole('platform_admin'), async (req: AuthedRequest, res) => {
+    await platformQuery(async () => {
+      try {
+        if (!(await requireStepUp(req, res))) return;
+        const actor = req.actor!;
+        const parsed = z.object({ status: z.enum(['pending', 'active', 'suspended', 'rejected']) }).safeParse(req.body);
+        if (!parsed.success) { res.status(400).json({ error: 'Invalid white-label license status.' }); return; }
+        const id = String(req.params.id || '');
+        const [existing] = await db.select().from(s.whiteLabelLicenses).where(eq(s.whiteLabelLicenses.id, id)).limit(1);
+        if (!existing) { res.status(404).json({ error: 'White-label license not found.' }); return; }
+        if (!isAllowedStatusTransition(existing.status, parsed.data.status, WHITE_LABEL_LICENSE_TRANSITIONS)) {
+          res.status(409).json(invalidTransitionBody(existing.status, parsed.data.status));
+          return;
+        }
+        const [license] = await db.update(s.whiteLabelLicenses).set({ status: parsed.data.status }).where(and(eq(s.whiteLabelLicenses.id, id), eq(s.whiteLabelLicenses.status, existing.status))).returning();
+        if (!license) { res.status(409).json({ error: 'White-label license changed concurrently; refresh and retry.', code: 'STATE_CHANGED' }); return; }
+        await appendAuditEvent({ organizationId: license.organizationId, actorUserId: actor.userId, actorLabel: actor.displayName, action: 'commercial.white_label_license_updated', resourceType: 'white_label_license', resourceId: license.id, summary: `White-label license ${license.status}.`, correlationId: req.correlationId });
+        res.json({ whiteLabelLicense: license });
+      } catch (err) { console.error('PATCH /platform/commercial/white-label-licenses/:id failed:', err instanceof Error ? err.message : err); res.status(400).json({ error: 'Unable to update white-label license.' }); }
+    });
+  });
+
+  router.patch('/platform/commercial/contracts/:id', requireRole('platform_admin'), async (req: AuthedRequest, res) => {
+    await platformQuery(async () => {
+      try {
+        if (!(await requireStepUp(req, res))) return;
+        const actor = req.actor!;
+        const id = String(req.params.id || '');
+        const parsed = z.object({ status: z.enum(['draft', 'active', 'expired', 'cancelled']).optional(), endAt: z.string().datetime().optional(), customPriceMinor: z.number().int().min(0).optional(), paymentTermsDays: z.number().int().min(0).max(180).optional(), purchaseOrderRef: z.string().max(120).optional(), documentUrl: optionalHttpsUrlSchema(500).optional() }).refine((d) => Object.keys(d).length > 0).safeParse(req.body);
+        if (!parsed.success) { res.status(400).json({ error: 'Invalid contract update.' }); return; }
+        const [existing] = await db.select().from(s.enterpriseContracts).where(eq(s.enterpriseContracts.id, id)).limit(1);
+        if (!existing) { res.status(404).json({ error: 'Contract not found.' }); return; }
+        if (parsed.data.status && !isAllowedStatusTransition(existing.status, parsed.data.status, CONTRACT_TRANSITIONS)) {
+          res.status(409).json(invalidTransitionBody(existing.status, parsed.data.status));
+          return;
+        }
+        if (parsed.data.endAt && new Date(parsed.data.endAt).getTime() <= existing.startAt.getTime()) {
+          res.status(400).json({ error: 'Contract end must be after its start.' });
+          return;
+        }
+        const changesTerms = parsed.data.customPriceMinor !== undefined || parsed.data.paymentTermsDays !== undefined || parsed.data.endAt !== undefined;
+        if (existing.status === 'cancelled' && changesTerms) {
+          res.status(409).json({ error: 'Cancelled contracts are locked.', code: 'RECORD_LOCKED' });
+          return;
+        }
+        const [contract] = await db.update(s.enterpriseContracts).set({ ...(parsed.data.status ? { status: parsed.data.status } : {}), ...(parsed.data.endAt ? { endAt: new Date(parsed.data.endAt) } : {}), ...(parsed.data.customPriceMinor !== undefined ? { customPriceMinor: parsed.data.customPriceMinor } : {}), ...(parsed.data.paymentTermsDays !== undefined ? { paymentTermsDays: parsed.data.paymentTermsDays } : {}), ...(parsed.data.purchaseOrderRef !== undefined ? { purchaseOrderRef: parsed.data.purchaseOrderRef } : {}), ...(parsed.data.documentUrl !== undefined ? { documentUrl: parsed.data.documentUrl } : {}) }).where(and(eq(s.enterpriseContracts.id, id), eq(s.enterpriseContracts.status, existing.status))).returning();
+        if (!contract) { res.status(409).json({ error: 'Contract changed concurrently; refresh and retry.', code: 'STATE_CHANGED' }); return; }
+        await appendAuditEvent({ organizationId: contract.organizationId, actorUserId: actor.userId, actorLabel: actor.displayName, action: 'commercial.contract_updated', resourceType: 'enterprise_contract', resourceId: contract.id, summary: `Updated enterprise contract ${contract.contractNumber}.`, correlationId: req.correlationId });
+        res.json({ contract });
+      } catch (err) { console.error('PATCH /platform/commercial/contracts/:id failed:', err instanceof Error ? err.message : err); res.status(400).json({ error: 'Unable to update contract.' }); }
+    });
+  });
+
+  router.patch('/platform/commercial/partners/:id', requireRole('platform_admin'), async (req: AuthedRequest, res) => {
+    await platformQuery(async () => {
+      try {
+        if (!(await requireStepUp(req, res))) return;
+        const actor = req.actor!;
+        const parsed = z.object({ status: z.enum(['active', 'suspended', 'inactive']).optional(), commissionPercent: z.number().int().min(0).max(80).optional(), payoutTerms: z.string().max(240).optional() }).refine((d) => Object.keys(d).length > 0).safeParse(req.body);
+        if (!parsed.success) { res.status(400).json({ error: 'Invalid partner update.' }); return; }
+        const [partner] = await db.update(s.partnerAccounts).set(parsed.data).where(eq(s.partnerAccounts.id, String(req.params.id))).returning();
+        if (!partner) { res.status(404).json({ error: 'Partner not found.' }); return; }
+        await appendAuditEvent({ organizationId: partner.organizationId ?? actor.organizationId, actorUserId: actor.userId, actorLabel: actor.displayName, action: 'commercial.partner_updated', resourceType: 'partner_account', resourceId: partner.id, summary: `Updated partner ${partner.name}.`, correlationId: req.correlationId });
+        res.json({ partner });
+      } catch (err) { console.error('PATCH /platform/commercial/partners/:id failed:', err instanceof Error ? err.message : err); res.status(400).json({ error: 'Unable to update partner.' }); }
+    });
+  });
+
+  router.patch('/platform/commercial/marketplace/purchases/:id', requireRole('platform_admin'), async (req: AuthedRequest, res) => {
+    await platformQuery(async () => {
+      try {
+        if (!(await requireStepUp(req, res))) return;
+        const actor = req.actor!;
+        const parsed = z.object({ status: z.enum(['pending', 'active', 'fulfilled', 'refunded']) }).safeParse(req.body);
+        if (!parsed.success) { res.status(400).json({ error: 'Invalid marketplace purchase status.' }); return; }
+        const id = String(req.params.id || '');
+        const [existing] = await db.select().from(s.marketplacePurchases).where(eq(s.marketplacePurchases.id, id)).limit(1);
+        if (!existing) { res.status(404).json({ error: 'Marketplace purchase not found.' }); return; }
+        if (!isAllowedStatusTransition(existing.status, parsed.data.status, MARKETPLACE_PURCHASE_TRANSITIONS)) {
+          res.status(409).json(invalidTransitionBody(existing.status, parsed.data.status));
+          return;
+        }
+        const [purchase] = await db.update(s.marketplacePurchases).set({ status: parsed.data.status }).where(and(eq(s.marketplacePurchases.id, id), eq(s.marketplacePurchases.status, existing.status))).returning();
+        if (!purchase) { res.status(409).json({ error: 'Marketplace purchase changed concurrently; refresh and retry.', code: 'STATE_CHANGED' }); return; }
+        await appendAuditEvent({ organizationId: purchase.organizationId, actorUserId: actor.userId, actorLabel: actor.displayName, action: 'commercial.marketplace_purchase_updated', resourceType: 'marketplace_purchase', resourceId: purchase.id, summary: `Marketplace purchase ${purchase.status}.`, correlationId: req.correlationId });
+        res.json({ purchase });
+      } catch (err) { console.error('PATCH /platform/commercial/marketplace/purchases/:id failed:', err instanceof Error ? err.message : err); res.status(400).json({ error: 'Unable to update marketplace purchase.' }); }
+    });
+  });
+
+  router.get('/platform/commercial/cancellations', requireRole('platform_admin'), async (_req: AuthedRequest, res) => {
+    await platformQuery(async () => {
+      try {
+        const analytics = await getCancellationAnalytics();
+        res.json(analytics);
+      } catch (err) {
+        console.error('GET /platform/commercial/cancellations failed:', err instanceof Error ? err.message : err);
+        res.status(500).json({ error: 'Unable to load cancellation analytics.' });
       }
     });
   });

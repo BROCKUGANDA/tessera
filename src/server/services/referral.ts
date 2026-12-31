@@ -2,6 +2,7 @@ import { and, eq, sql } from 'drizzle-orm';
 import { db } from '../../db/index.ts';
 import * as s from '../../db/schema.ts';
 import { emitWebhookEvent } from './webhookDispatcher.ts';
+import { recordPartnerReferral, resolvePartnerByCode } from './commercial/partners.ts';
 
 function normalizeRefCode(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
@@ -18,7 +19,14 @@ export async function creditReferralSignup(rawRef: unknown, referredOrganization
       .from(s.referralLinks)
       .where(eq(s.referralLinks.code, code))
       .limit(1);
-    if (!link || link.isDemo) return;
+    if (!link) {
+      const partner = await resolvePartnerByCode(code);
+      if (partner && referredOrganizationId) {
+        await recordPartnerReferral({ partner, referredOrganizationId, code });
+      }
+      return;
+    }
+    if (link.isDemo) return;
     if (referredOrganizationId) {
       const [existing] = await db
         .select({ id: s.referralEvents.id })

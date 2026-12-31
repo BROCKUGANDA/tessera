@@ -1,4 +1,4 @@
-import { and, asc, eq, gt, inArray, lt, ne, or, sql } from 'drizzle-orm';
+import { and, asc, eq, gt, gte, inArray, lt, ne, or, sql } from 'drizzle-orm';
 import { withSystemDb } from '../../db/index.ts';
 import * as s from '../../db/schema.ts';
 import { appendAuditEvent } from './audit.ts';
@@ -26,7 +26,7 @@ export function dunningGraceDays(): number { return positiveDays(process.env['BI
 export function scheduledDeletionAt(from: Date = new Date(), graceDays: number = deletionGraceDays()): Date { return new Date(from.getTime() + graceDays * 86_400_000); }
 function splitCode(raw: string | null | undefined) { if (!raw) return null; const [code, token] = raw.split('|'); return code?.startsWith('SUB_') ? { code, token: token || null } : null; }
 
-export interface LifecycleResult { purgedAccounts: number; skippedAccounts: number; purgedOrganizations: number; retentionRowsDeleted: number; billingTransitions: number; dunningProcessed?: number; scheduledChangesApplied?: number; creditsExpired?: number; expiredProposals?: number; expiredConsents?: number; expiredInvitations?: number; seatsSynced?: number; retentionAuditPurgeRefused?: number; errors: string[]; }
+export interface LifecycleResult { purgedAccounts: number; skippedAccounts: number; purgedOrganizations: number; retentionRowsDeleted: number; billingTransitions: number; dunningProcessed?: number; scheduledChangesApplied?: number; creditsExpired?: number; expiredProposals?: number; expiredConsents?: number; expiredInvitations?: number; seatsSynced?: number; retentionAuditPurgeRefused?: number; lifecycleNotifications?: number; errors: string[]; }
 type SystemDb = Parameters<Parameters<typeof withSystemDb>[0]>[0];
 
 const USER_OWNERSHIP_FK_EXCLUDE_COLUMNS = new Set(['actor_user_id']);
@@ -111,6 +111,48 @@ async function notifyAdmins(sys: SystemDb, organizationId: string, title: string
     await sys.insert(s.notifications).values({ id: `not_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`, organizationId, userId: admin.userId, kind: 'governance', title, body, actionUrl, read: false, isDemo: false }).catch((e) => console.error('Admin notification insert failed:', e instanceof Error ? e.message : e));
   }
   void emitWebhookEvent(organizationId, 'notification.created', { kind: 'governance', title, body }).catch(() => undefined);
+}
+
+export async function processLifecycleCampaigns(now: Date, sys: SystemDb): Promise<number> {
+  const campaigns = await sys.select().from(s.lifecycleCampaigns).where(eq(s.lifecycleCampaigns.active, true));
+  if (campaigns.length === 0) return 0;
+  const subs = await sys.select().from(s.subscriptions).where(eq(s.subscriptions.isDemo, false));
+  let sent = 0;
+  for (const campaign of campaigns) {
+    const config = (campaign.config && typeof campaign.config === 'object' ? campaign.config : {}) as Record<string, unknown>;
+    const title = typeof config['title'] === 'string' && config['title'] ? config['title'].slice(0, 160) : campaign.name;
+    const body = typeof config['body'] === 'string' && config['body'] ? config['body'].slice(0, 2000) : '';
+    const actionUrl = typeof config['actionUrl'] === 'string' && config['actionUrl'] ? config['actionUrl'].slice(0, 240) : '/org/billing';
+    const orgIds = new Set<string>();
+    for (const sub of subs) {
+      let matches = false;
+      if (campaign.trigger === 'trial_will_end') {
+        const end = trialWindowEndsAt(sub);
+        matches = sub.status === 'trialing' && Boolean(end) && end!.getTime() > now.getTime() && end!.getTime() <= now.getTime() + 86_400_000;
+      } else if (campaign.trigger === 'past_due') {
+        matches = sub.status === 'past_due';
+      } else if (campaign.trigger === 'cancellation_scheduled') {
+        matches = Boolean(sub.cancelAtPeriodEnd && sub.renewsAt && new Date(sub.renewsAt).getTime() > now.getTime());
+      } else if (campaign.trigger === 'win_back_30d') {
+        const changed = sub.cancelledAt ?? sub.updatedAt;
+        const ageDays = changed ? (now.getTime() - new Date(changed).getTime()) / 86_400_000 : NaN;
+        matches = sub.status === 'cancelled' && Number.isFinite(ageDays) && ageDays >= 30 && ageDays <= 45;
+      }
+      if (matches) orgIds.add(sub.organizationId);
+    }
+    for (const orgId of orgIds) {
+      const admins = await sys.select({ userId: s.organizationMembers.userId }).from(s.organizationMembers).where(and(eq(s.organizationMembers.organizationId, orgId), eq(s.organizationMembers.status, 'active'), eq(s.organizationMembers.roleKey, 'org_admin')));
+      for (const admin of admins) {
+        const since = new Date(now.getTime() - 86_400_000);
+        const [existing] = await sys.select({ id: s.notifications.id }).from(s.notifications).where(and(eq(s.notifications.organizationId, orgId), eq(s.notifications.userId, admin.userId), eq(s.notifications.title, title), eq(s.notifications.body, body), gte(s.notifications.createdAt, since))).limit(1);
+        if (existing) continue;
+        await sys.insert(s.notifications).values({ id: `not_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`, organizationId: orgId, userId: admin.userId, kind: 'system', title, body, actionUrl, read: false, isDemo: false }).catch(() => undefined);
+        await appendAuditEvent({ organizationId: orgId, actorUserId: null, actorLabel: 'Lifecycle worker', action: 'lifecycle.campaign_sent', resourceType: 'lifecycle_campaign', resourceId: campaign.id, summary: `Sent lifecycle campaign ${campaign.name} (${campaign.trigger}).`, isDemo: false }, sys);
+        sent += 1;
+      }
+    }
+  }
+  return sent;
 }
 
 async function auditCutoffFor(orgId: string, orgCutoff: Date, now: Date, sys: SystemDb): Promise<Date> {
@@ -463,6 +505,7 @@ export async function runLifecycleJobs(now: Date = new Date(), purgesEnabled: bo
       result.scheduledChangesApplied = await applyScheduledChanges(now, sys);
       result.dunningProcessed = await processDunningAttempts(now, sys);
       result.creditsExpired = await expireCredits(now);
+      result.lifecycleNotifications = await processLifecycleCampaigns(now, sys);
       await computeCustomerHealthScores(now);
     } catch (err) {
       result.errors.push(`commercial lifecycle: ${err instanceof Error ? err.message : String(err)}`);

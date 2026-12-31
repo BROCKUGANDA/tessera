@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
   ArrowLeft,
@@ -11,6 +11,7 @@ import {
   Minus,
   Plus,
   Printer,
+  RefreshCw,
   ShieldCheck,
   Smartphone,
   Tag,
@@ -85,6 +86,11 @@ const CHANNELS: Array<{ key: PaystackChannel; label: string; desc: string; icon:
   { key: 'bank', label: 'Direct Bank', desc: 'Pay with bank account', icon: Landmark },
 ];
 
+const LINK_BUTTON_SECONDARY =
+  'inline-flex h-9 shrink-0 cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-[4px] border border-line-strong bg-surface px-3 text-xs font-medium text-ink transition-colors hover:bg-surface-hover';
+const LINK_BUTTON_PRIMARY =
+  'inline-flex h-9 shrink-0 cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-[4px] bg-accent px-3 text-xs font-medium text-accent-ink transition-colors hover:bg-accent-hover';
+
 export function CheckoutPage() {
   const [params] = useSearchParams();
   const { pushToast } = useToast();
@@ -112,6 +118,7 @@ export function CheckoutPage() {
   const [quote, setQuote] = useState<BillingQuote | null>(null);
   const [settlementInfo, setSettlementInfo] = useState<{ currency: string; amountMinor: number; converted: boolean } | null>(null);
   const [quoting, setQuoting] = useState(false);
+  const [quoteError, setQuoteError] = useState<string | null>(null);
 
   const [legalName, setLegalName] = useState('');
   const [billingEmail, setBillingEmail] = useState('');
@@ -129,6 +136,7 @@ export function CheckoutPage() {
 
   const [liveSession, setLiveSession] = useState<{ reference: string; authorizationUrl: string } | null>(null);
   const [verifying, setVerifying] = useState(false);
+  const [paymentNotice, setPaymentNotice] = useState<string | null>(null);
   const [receipt, setReceipt] = useState<{
     invoiceNumber: string;
     reference: string;
@@ -141,6 +149,11 @@ export function CheckoutPage() {
     issuedAt: string;
     mode: string;
   } | null>(null);
+
+  // Reuse one idempotency key for retries of the same checkout configuration so
+  // a lost response or double submit cannot create a second Paystack charge.
+  const idempotencyKeyRef = useRef<string | null>(null);
+  const quoteRequestSeq = useRef(0);
 
   const loadOverview = useCallback(async () => {
     setLoading(true);
@@ -173,7 +186,10 @@ export function CheckoutPage() {
   }, [loadOverview]);
 
   const fetchQuote = useCallback(async () => {
+    const seq = ++quoteRequestSeq.current;
     setQuoting(true);
+    setQuoteError(null);
+    setCheckoutError(null);
     try {
       const res = await apiJson<{
         quote: BillingQuote;
@@ -192,6 +208,7 @@ export function CheckoutPage() {
           promoCode: appliedPromo,
         }),
       });
+      if (seq !== quoteRequestSeq.current) return;
       setQuote(res.quote);
       setPromoError(res.promoError);
       setSettlementInfo({
@@ -199,10 +216,13 @@ export function CheckoutPage() {
         amountMinor: res.settlementAmountMinor,
         converted: res.convertedForSettlement,
       });
-    } catch {
-      // keep previous quote visible
+    } catch (err) {
+      if (seq !== quoteRequestSeq.current) return;
+      // Keep the last good quote visible for reference, but never let the user
+      // pay against a stale total: checkout is disabled while quoteError is set.
+      setQuoteError(err instanceof Error ? err.message : 'Unable to calculate the order total.');
     } finally {
-      setQuoting(false);
+      if (seq === quoteRequestSeq.current) setQuoting(false);
     }
   }, [planKey, billingCycle, currency, extraSeats, addonKeys, appliedPromo]);
 
@@ -210,10 +230,15 @@ export function CheckoutPage() {
     if (!loading) void fetchQuote();
   }, [loading, fetchQuote]);
 
+  useEffect(() => {
+    idempotencyKeyRef.current = null;
+  }, [planKey, billingCycle, currency, extraSeats, addonKeys, appliedPromo, channel]);
+
   const verifyReference = useCallback(
     async (reference: string) => {
       setVerifying(true);
       setCheckoutError(null);
+      setPaymentNotice(null);
       try {
         const res = await apiJson<{
           verified: boolean;
@@ -240,13 +265,16 @@ export function CheckoutPage() {
             mode: res.transaction?.mode || 'live',
           });
           setLiveSession(null);
+          idempotencyKeyRef.current = null;
           pushToast('Payment verified.', 'ok');
           await loadOverview();
           // G-02: refresh the auth `/me` snapshot so the locked-out banner and
           // upgrade gate clear without a full page reload.
           await refreshMe().catch(() => null);
         } else {
-          pushToast(res.message || 'Payment not yet settled.', 'info');
+          const message = res.message || 'Payment is not settled yet. If you just paid, wait a moment and verify again.';
+          setPaymentNotice(message);
+          pushToast(message, 'info');
         }
       } catch (err) {
         setCheckoutError(err instanceof Error ? err.message : 'Unable to verify payment.');
@@ -254,7 +282,7 @@ export function CheckoutPage() {
         setVerifying(false);
       }
     },
-    [loadOverview, pushToast],
+    [loadOverview, pushToast, refreshMe],
   );
 
   useEffect(() => {
@@ -274,24 +302,49 @@ export function CheckoutPage() {
   };
 
   const handleInitialize = async () => {
+    if (submitting) return;
     setSubmitting(true);
     setCheckoutError(null);
+    setPaymentNotice(null);
     try {
-      if (legalName.trim() && billingEmail.includes('@')) {
+      const name = legalName.trim();
+      const email = billingEmail.trim();
+      const address = addressLine.trim();
+      const cityValue = city.trim();
+      const tax = taxId.trim();
+      const countryValue = country.trim();
+      const hasProfileInput = Boolean(name || email || address || cityValue || tax);
+      if (hasProfileInput) {
+        if (name.length < 2) {
+          setCheckoutError('Enter the legal entity name (at least 2 characters) or clear the billing details.');
+          return;
+        }
+        if (!/^\S+@\S+\.\S+$/.test(email)) {
+          setCheckoutError('Enter a valid billing email or clear the billing details.');
+          return;
+        }
+      }
+      if (hasProfileInput) {
+        // The billing profile drives tax jurisdiction and invoice identity. If it
+        // cannot be saved we must stop rather than charge against stale details.
         await apiJson('/api/v1/billing/profile', {
           method: 'PUT',
           body: JSON.stringify({
-            legalName: legalName.trim(),
-            billingEmail: billingEmail.trim(),
-            addressLine,
-            city,
-            country,
-            taxId,
+            legalName: name,
+            billingEmail: email,
+            addressLine: address,
+            city: cityValue,
+            country: countryValue || 'Nigeria',
+            taxId: tax,
             preferredCurrency: currency,
           }),
-        }).catch((e) => console.error('[Tessera] org profile save failed:', e));
+        });
       }
 
+      if (!idempotencyKeyRef.current) {
+        idempotencyKeyRef.current = `ui-checkout-${crypto.randomUUID()}`;
+      }
+      const idempotencyKey = idempotencyKeyRef.current;
       const res = await apiJson<{
         mode: 'sandbox' | 'live';
         reference: string;
@@ -300,6 +353,7 @@ export function CheckoutPage() {
         settlementAmountMinor: number;
       }>('/api/v1/billing/checkout/initialize', {
         method: 'POST',
+        headers: { 'Idempotency-Key': idempotencyKey },
         body: JSON.stringify({
           planKey,
           billingCycle,
@@ -308,8 +362,9 @@ export function CheckoutPage() {
           addonKeys,
           promoCode: appliedPromo,
           channel,
-          billingEmail: billingEmail.includes('@') ? billingEmail.trim() : undefined,
-          legalName: legalName.trim() || undefined,
+          billingEmail: email || undefined,
+          legalName: name || undefined,
+          idempotencyKey,
         }),
       });
 
@@ -322,6 +377,8 @@ export function CheckoutPage() {
       } else if (res.authorizationUrl) {
         setLiveSession({ reference: res.reference, authorizationUrl: res.authorizationUrl });
         pushToast('Paystack checkout session initialized. Continue via the secure link below.', 'info');
+      } else {
+        setCheckoutError('Paystack did not return a payment link, so no payment was started.');
       }
     } catch (err) {
       setCheckoutError(err instanceof Error ? err.message : 'Unable to start checkout.');
@@ -357,6 +414,8 @@ export function CheckoutPage() {
         }),
       });
       setSandboxModal(null);
+      idempotencyKeyRef.current = null;
+      setPaymentNotice(null);
       setReceipt({
         ...res.invoice,
         reference: res.transaction.reference,
@@ -385,10 +444,8 @@ export function CheckoutPage() {
           title="Custom Subscription Checkout"
           description="Configure your commercial tier, seats, add-ons, and billing currency. Totals are computed and verified strictly on the server before calling Paystack."
           actions={
-            <Link to="/org/billing">
-              <Button variant="secondary" size="sm">
-                <ArrowLeft className="h-3.5 w-3.5" /> Back to Billing
-              </Button>
+            <Link to="/org/billing" className={LINK_BUTTON_SECONDARY}>
+              <ArrowLeft className="h-3.5 w-3.5" /> Back to Billing
             </Link>
           }
         />
@@ -410,6 +467,23 @@ export function CheckoutPage() {
 
       {checkoutError && <Alert tone="danger">{checkoutError}</Alert>}
 
+      {verifying && (
+        <Alert tone="info" title="Verifying payment">
+          Confirming reference <span className="break-all font-mono">{returnRef || liveSession?.reference || '…'}</span> with the billing service. This can take a few seconds.
+        </Alert>
+      )}
+
+      {paymentNotice && (
+        <Alert tone="warn" title="Payment not confirmed yet">
+          <p>{paymentNotice}</p>
+          {returnRef && (
+            <Button size="sm" variant="secondary" className="mt-2" loading={verifying} onClick={() => void verifyReference(returnRef)}>
+              <RefreshCw className="h-3.5 w-3.5" /> Verify again
+            </Button>
+          )}
+        </Alert>
+      )}
+
       {receipt && (
         <Surface className="print-receipt space-y-5 border-tone-ok/40">
           <div className="flex flex-wrap items-start justify-between gap-4 border-b border-line pb-4">
@@ -422,8 +496,8 @@ export function CheckoutPage() {
               <Button size="sm" variant="secondary" onClick={() => window.print()}>
                 <Printer className="h-3.5 w-3.5" /> Print receipt
               </Button>
-              <Link to="/org/billing">
-                <Button size="sm" variant="primary">View billing history</Button>
+              <Link to="/org/billing" className={LINK_BUTTON_PRIMARY}>
+                View billing history
               </Link>
             </div>
           </div>
@@ -466,7 +540,7 @@ export function CheckoutPage() {
                 />
               </div>
 
-              <div className="grid gap-3 sm:grid-cols-2">
+              <div role="group" aria-label="Select commercial tier" className="grid gap-3 sm:grid-cols-2">
                 {(overview?.plans ?? []).filter((p) => p.monthlyUsd != null && p.monthlyUsd > 0).map((p) => {
                   const selected = p.key === planKey;
                   const cur = curDef;
@@ -477,6 +551,7 @@ export function CheckoutPage() {
                     <button
                       key={p.key}
                       type="button"
+                      aria-pressed={selected}
                       onClick={() => {
                         setPlanKey(p.key);
                         setExtraSeats((s) => Math.min(s, p.maxExtraSeats));
@@ -539,8 +614,9 @@ export function CheckoutPage() {
                     <button
                       type="button"
                       aria-label="Decrease extra seats"
+                      disabled={extraSeats <= 0}
                       onClick={() => setExtraSeats((s) => Math.max(0, s - 1))}
-                      className="rounded p-1.5 text-ink-secondary hover:bg-surface-muted cursor-pointer"
+                      className="cursor-pointer rounded p-1.5 text-ink-secondary hover:bg-surface-muted disabled:cursor-not-allowed disabled:opacity-40"
                     >
                       <Minus className="h-3.5 w-3.5" />
                     </button>
@@ -548,8 +624,9 @@ export function CheckoutPage() {
                     <button
                       type="button"
                       aria-label="Increase extra seats"
+                      disabled={extraSeats >= (plan?.maxExtraSeats ?? 0)}
                       onClick={() => setExtraSeats((s) => Math.min(plan?.maxExtraSeats ?? 0, s + 1))}
-                      className="rounded p-1.5 text-ink-secondary hover:bg-surface-muted cursor-pointer"
+                      className="cursor-pointer rounded p-1.5 text-ink-secondary hover:bg-surface-muted disabled:cursor-not-allowed disabled:opacity-40"
                     >
                       <Plus className="h-3.5 w-3.5" />
                     </button>
@@ -558,6 +635,9 @@ export function CheckoutPage() {
               </div>
 
               <div className="divide-y divide-line border-t border-line pt-2">
+                {(overview?.addons ?? []).length === 0 && (
+                  <p className="py-2 text-xs text-ink-muted">No add-ons are available for this workspace right now.</p>
+                )}
                 {(overview?.addons ?? []).map((addon) => {
                   const checked = addonKeys.includes(addon.key);
                   return (
@@ -585,7 +665,7 @@ export function CheckoutPage() {
 
             <Surface className="space-y-4">
               <h2 className="text-sm font-semibold text-ink">3. Paystack payment channel</h2>
-              <div className="grid gap-2.5 sm:grid-cols-3">
+              <div role="group" aria-label="Paystack payment channel" className="grid gap-2.5 sm:grid-cols-3">
                 {CHANNELS.map((ch) => {
                   const Icon = ch.icon;
                   const active = channel === ch.key;
@@ -593,6 +673,7 @@ export function CheckoutPage() {
                     <button
                       key={ch.key}
                       type="button"
+                      aria-pressed={active}
                       onClick={() => setChannel(ch.key)}
                       className={`flex items-start gap-2.5 rounded-[5px] border p-3 text-left transition-colors cursor-pointer ${
                         active ? 'border-accent bg-warm-soft/50' : 'border-line hover:bg-surface-hover'
@@ -644,6 +725,15 @@ export function CheckoutPage() {
                 </span>
               </div>
 
+              {quoteError && (
+                <Alert tone="danger" title="Order total could not be recalculated">
+                  <p>{quoteError}</p>
+                  <Button size="sm" variant="secondary" className="mt-2" loading={quoting} onClick={() => void fetchQuote()}>
+                    <RefreshCw className="h-3.5 w-3.5" /> Retry total
+                  </Button>
+                </Alert>
+              )}
+
               {quote ? (
                 <div className="space-y-2.5 text-xs">
                   <div className="flex justify-between">
@@ -682,6 +772,12 @@ export function CheckoutPage() {
                       <span className="font-mono tabular-nums">−${quote.promoDiscountUsd.toLocaleString()}</span>
                     </div>
                   )}
+                  {quote.taxMinor > 0 && (
+                    <div className="flex justify-between">
+                      <span className="text-ink-secondary">Tax ({quote.taxName} {quote.taxRatePercent}%)</span>
+                      <span className="font-mono tabular-nums text-ink">+${quote.taxUsd.toLocaleString()}</span>
+                    </div>
+                  )}
                   {quote.prorationCreditUsd > 0 && (
                     <div className="flex justify-between text-tone-ok">
                       <span>Upgrade proration credit</span>
@@ -708,9 +804,9 @@ export function CheckoutPage() {
                     )}
                   </div>
                 </div>
-              ) : (
+              ) : !quoteError ? (
                 <Skeleton className="h-32 w-full" />
-              )}
+              ) : null}
 
               {/* Promo code */}
               <div className="space-y-2 border-t border-line pt-4">
@@ -719,6 +815,7 @@ export function CheckoutPage() {
                     value={promoInput}
                     onChange={(e) => setPromoInput(e.target.value.toUpperCase())}
                     placeholder="Promo code (e.g. TESSERA20)"
+                    aria-label="Promo code"
                     aria-invalid={!!promoError}
                     aria-describedby={promoError ? 'promo-error' : undefined}
                   />
@@ -760,11 +857,12 @@ export function CheckoutPage() {
                 <div className="space-y-2.5 rounded-[5px] border border-accent bg-warm-soft/50 p-4 text-xs">
                   <p className="font-semibold text-ink">Paystack session ready</p>
                   <p className="font-mono text-[11px] text-ink-muted">Ref: {liveSession.reference}</p>
-                  <a href={liveSession.authorizationUrl} className="block">
-                    <Button variant="primary" size="lg" className="w-full">
-                      <span>Continue to Paystack</span>
-                      <ExternalLink className="h-4 w-4" />
-                    </Button>
+                  <a
+                    href={liveSession.authorizationUrl}
+                    className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-[4px] bg-accent px-5 text-sm font-medium text-accent-ink transition-colors hover:bg-accent-hover"
+                  >
+                    <span>Continue to Paystack</span>
+                    <ExternalLink className="h-4 w-4" />
                   </a>
                   <Button variant="secondary" size="sm" className="w-full" loading={verifying} onClick={() => verifyReference(liveSession.reference)}>
                     I completed payment — Verify now
@@ -776,7 +874,7 @@ export function CheckoutPage() {
                   size="lg"
                   className="w-full"
                   loading={submitting}
-                  disabled={!quote || (!overview?.isSandbox && !overview?.paystackConfigured)}
+                  disabled={!quote || quoting || Boolean(quoteError) || Boolean(promoError) || (!overview?.isSandbox && !overview?.paystackConfigured)}
                   onClick={handleInitialize}
                 >
                   <Lock className="h-4 w-4" />

@@ -3,7 +3,7 @@ import pg from 'pg';
 const { Client } = pg;
 const ssl = process.env['SQL_SSL'] === 'require' ? { rejectUnauthorized: false } : process.env['SQL_SSL'] === 'verify-ca' || process.env['SQL_SSL'] === 'verify-full' ? { rejectUnauthorized: true } : false;
 const client = new Client({ host: process.env['SQL_HOST'], port: Number(process.env['SQL_PORT'] || 5432), user: process.env['SQL_ADMIN_USER'] || process.env['SQL_USER'], password: process.env['SQL_ADMIN_PASSWORD'] || process.env['SQL_PASSWORD'], database: process.env['SQL_DB_NAME'], ssl });
-const PUBLIC_TABLES = ['roles','permissions','promo_codes','feature_flags','plans','plan_versions','plan_features','usage_meters','credit_packages','tax_configurations','currency_rates','pricing_rules','marketplace_listings','lifecycle_campaigns'];
+const PUBLIC_TABLES = ['roles','permissions','promo_codes','feature_flags','plans','plan_versions','plan_features','add_ons','usage_meters','credit_packages','tax_configurations','currency_rates','pricing_rules','marketplace_listings','lifecycle_campaigns'];
 const APP_ROLE = (process.env['APP_DB_USER'] || '').trim();
 let clientConnected = false;
 

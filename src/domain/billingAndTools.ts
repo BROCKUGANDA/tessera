@@ -1,3 +1,5 @@
+import { calculateTax, type TaxConfiguration } from './commercial/tax.ts';
+
 export type PlanKey = 'free' | 'professional' | 'team' | 'network' | 'enterprise';
 /** Plans sold publicly. All active commercial tiers are self-serve except Enterprise (custom quote). */
 export const PUBLIC_PLAN_KEYS = ['free', 'professional', 'team', 'network', 'enterprise'] as const;
@@ -153,6 +155,8 @@ export interface QuoteInput {
   addonsCatalog?: BillingAddonDef[];
   currencyCatalog?: Partial<Record<CurrencyCode, CurrencyDef>>;
   annualDiscountPercent?: number;
+  taxConfig?: TaxConfiguration | null;
+  minimumChargeUsd?: number;
 }
 
 export interface BillingQuote {
@@ -177,6 +181,10 @@ export interface BillingQuote {
   subtotalMinor: number;
   discountMinor: number;
   totalMinor: number;
+  taxMinor: number;
+  taxUsd: number;
+  taxName: string;
+  taxRatePercent: number;
   fxRate: number;
   effectiveMonthlyUsd: number;
 }
@@ -242,13 +250,22 @@ export function calculateBillingQuote(input: QuoteInput): BillingQuote {
     prorationCreditUsd = Math.min(Math.max(0, creditUsd), Math.max(0, afterAnnualUsd - promoDiscountUsd));
   }
 
-  const minimumChargeUsd = plan.monthlyUsd === 0 && combinedMonthlyUsd === 0 ? 0 : 1;
-  const totalUsd = Math.max(minimumChargeUsd, afterAnnualUsd - promoDiscountUsd - prorationCreditUsd);
+  const configuredMinimum = input.minimumChargeUsd != null ? Math.max(0, Math.floor(input.minimumChargeUsd)) : undefined;
+  const minimumChargeUsd = configuredMinimum ?? (plan.monthlyUsd === 0 && combinedMonthlyUsd === 0 ? 0 : 1);
+  const preTaxUsd = Math.max(minimumChargeUsd, afterAnnualUsd - promoDiscountUsd - prorationCreditUsd);
   const totalDiscountUsd = annualDiscountUsd + promoDiscountUsd + prorationCreditUsd;
 
   const subtotalMinor = Math.round(subtotalUsd * cur.rateFromUsd * cur.minorFactor);
   const discountMinor = Math.round(totalDiscountUsd * cur.rateFromUsd * cur.minorFactor);
-  const totalMinor = Math.max(minimumChargeUsd * cur.minorFactor, Math.round(totalUsd * cur.rateFromUsd * cur.minorFactor));
+  const preTaxMinor = Math.max(
+    minimumChargeUsd * cur.minorFactor,
+    Math.round(preTaxUsd * cur.rateFromUsd * cur.minorFactor),
+  );
+  const tax = calculateTax(preTaxMinor, input.taxConfig ?? null);
+  const taxMinor = tax.taxMinor;
+  const totalMinor = tax.totalMinor;
+  const totalUsd = Math.round(totalMinor / (cur.rateFromUsd * cur.minorFactor));
+  const taxUsd = Math.round(taxMinor / (cur.rateFromUsd * cur.minorFactor));
 
   return {
     planKey: plan.key,
@@ -272,6 +289,10 @@ export function calculateBillingQuote(input: QuoteInput): BillingQuote {
     subtotalMinor,
     discountMinor,
     totalMinor,
+    taxMinor,
+    taxUsd,
+    taxName: tax.taxName,
+    taxRatePercent: tax.ratePercent,
     fxRate: cur.rateFromUsd,
     effectiveMonthlyUsd: Math.round(totalUsd / monthsBilled),
   };

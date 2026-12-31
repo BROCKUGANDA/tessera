@@ -1,4 +1,4 @@
-import { and, eq, gte } from 'drizzle-orm';
+import { and, desc, eq, gte } from 'drizzle-orm';
 import { db } from '../../../db/index.ts';
 import * as s from '../../../db/schema.ts';
 
@@ -32,10 +32,17 @@ export interface CommercialAnalytics {
   featureProfitability: FeatureProfitabilityRow[];
   healthBands: Array<{ band: string; count: number }>;
   ledgerBalances: Array<{ account: string; debitMinor: number; creditMinor: number }>;
+  addonCount: number;
+  enterpriseContractValueMinor: number;
+  partnerCommissionAccruedMinor: number;
+  creditLiability: number;
+  cancellationByReason: Array<{ reasonCode: string; count: number }>;
+  dunningScheduled: number;
+  marketplacePurchaseCount: number;
 }
 
 export async function getCommercialAnalytics(now: Date = new Date()): Promise<CommercialAnalytics> {
-  const [subs, invoices, adjustments, aiCosts, usage, acquisition, health, ledger] = await Promise.all([
+  const [subs, invoices, adjustments, aiCosts, usage, acquisition, health, ledger, addOnPurchases, contracts, commissions, wallets, cancellations, dunning, marketplacePurchases] = await Promise.all([
     db.select().from(s.subscriptions).where(eq(s.subscriptions.isDemo, false)),
     db.select().from(s.invoices).where(eq(s.invoices.isDemo, false)),
     db.select().from(s.billingAdjustments).where(eq(s.billingAdjustments.isDemo, false)),
@@ -44,6 +51,13 @@ export async function getCommercialAnalytics(now: Date = new Date()): Promise<Co
     db.select().from(s.acquisitionCosts),
     db.select().from(s.customerHealthScores),
     db.select().from(s.financialLedgerEntries),
+    db.select().from(s.addOnPurchases),
+    db.select().from(s.enterpriseContracts),
+    db.select().from(s.partnerCommissions),
+    db.select().from(s.creditWallets),
+    db.select().from(s.cancellationEvents),
+    db.select().from(s.dunningAttempts),
+    db.select().from(s.marketplacePurchases),
   ]);
 
   const active = subs.filter((sub) => sub.status === 'active');
@@ -90,6 +104,8 @@ export async function getCommercialAnalytics(now: Date = new Date()): Promise<Co
     current.creditMinor += Number(entry.creditMinor || 0);
     ledgerMap.set(entry.account, current);
   }
+  const cancellationMap = new Map<string, number>();
+  for (const event of cancellations) cancellationMap.set(event.reasonCode, (cancellationMap.get(event.reasonCode) ?? 0) + 1);
 
   return {
     generatedAt: now.toISOString(),
@@ -113,5 +129,32 @@ export async function getCommercialAnalytics(now: Date = new Date()): Promise<Co
     featureProfitability,
     healthBands: [...healthBandsMap.entries()].map(([band, count]) => ({ band, count })),
     ledgerBalances: [...ledgerMap.entries()].map(([account, value]) => ({ account, ...value })),
+    addonCount: addOnPurchases.filter((row) => row.status === 'active').length,
+    enterpriseContractValueMinor: contracts.filter((row) => row.status === 'active').reduce((sum, row) => sum + Number(row.customPriceMinor || 0), 0),
+    partnerCommissionAccruedMinor: commissions.filter((row) => row.status === 'accrued').reduce((sum, row) => sum + Number(row.amountMinor || 0), 0),
+    creditLiability: wallets.reduce((sum, row) => sum + Number(row.purchasedBalance || 0) + Number(row.promotionalBalance || 0) + Number(row.grantedBalance || 0), 0),
+    cancellationByReason: [...cancellationMap.entries()].map(([reasonCode, count]) => ({ reasonCode, count })),
+    dunningScheduled: dunning.filter((row) => row.status === 'scheduled').length,
+    marketplacePurchaseCount: marketplacePurchases.length,
+  };
+}
+
+export async function getCancellationAnalytics(now: Date = new Date()) {
+  const rows = await db
+    .select()
+    .from(s.cancellationEvents)
+    .orderBy(desc(s.cancellationEvents.createdAt))
+    .limit(500);
+  const byReasonCodeMap = new Map<string, number>();
+  const byAlternativeMap = new Map<string, number>();
+  for (const row of rows) {
+    byReasonCodeMap.set(row.reasonCode, (byReasonCodeMap.get(row.reasonCode) ?? 0) + 1);
+    byAlternativeMap.set(row.offeredAlternative, (byAlternativeMap.get(row.offeredAlternative) ?? 0) + 1);
+  }
+  return {
+    generatedAt: now.toISOString(),
+    byReasonCode: [...byReasonCodeMap.entries()].map(([reasonCode, count]) => ({ reasonCode, count })),
+    byAlternative: [...byAlternativeMap.entries()].map(([offeredAlternative, count]) => ({ offeredAlternative, count })),
+    recent: rows.slice(0, 50),
   };
 }
