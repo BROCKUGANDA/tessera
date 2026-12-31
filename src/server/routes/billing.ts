@@ -2507,7 +2507,11 @@ export function createBillingRouter(): Router {
         res.status(400).json({ error: firstFieldMessage(parsed.error, 'Invalid refund request.') });
         return;
       }
-      const idempotencyKey = String(req.headers['idempotency-key'] || parsed.data.idempotencyKey || `refund:${req.params.id}:${crypto.randomUUID()}`);
+      const idempotencyKey = String(req.headers['idempotency-key'] || parsed.data.idempotencyKey || '');
+      if (idempotencyKey.length < 8 || idempotencyKey.length > 120) {
+        res.status(400).json({ error: 'An Idempotency-Key header or idempotencyKey field (8–120 characters) is required for refunds.' });
+        return;
+      }
       const result = await requestRefund({
         organizationId: actor.organizationId,
         invoiceId: String(req.params.id || ''),

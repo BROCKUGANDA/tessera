@@ -573,6 +573,12 @@ export function createCommercialAdminRouter(): Router {
           res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid refund request.' });
           return;
         }
+        const suppliedKey = parsed.data.idempotencyKey || (typeof req.headers['idempotency-key'] === 'string' ? req.headers['idempotency-key'].trim() : '');
+        const keyCheck = z.string().min(8).max(120).safeParse(suppliedKey);
+        if (!keyCheck.success) {
+          res.status(400).json({ error: 'An Idempotency-Key header or idempotencyKey field (8–120 characters) is required for refunds.' });
+          return;
+        }
         const [invoice] = await db.select().from(s.invoices).where(eq(s.invoices.id, invoiceId)).limit(1);
         if (!invoice) {
           res.status(404).json({ error: 'Invoice not found.' });
@@ -583,7 +589,7 @@ export function createCommercialAdminRouter(): Router {
           invoiceId,
           amountMinor: parsed.data.amountMinor,
           reason: parsed.data.reason,
-          idempotencyKey: parsed.data.idempotencyKey || `admin-refund:${invoiceId}:${crypto.randomUUID()}`,
+          idempotencyKey: keyCheck.data,
           actor: actor.userId,
           isDemo: invoice.isDemo,
         });

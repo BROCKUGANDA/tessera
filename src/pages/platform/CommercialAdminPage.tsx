@@ -29,7 +29,21 @@ interface Overview {
   creditPackages: Array<{ id: string; name: string; credits: number; priceMinor: number; currency: string; active: boolean }>;
   taxConfigurations: Array<{ id: string; countryCode: string; region: string; taxName: string; ratePercent: string; active: boolean; inclusive?: boolean }>;
   coupons: Array<{ id: string; code: string; discountPercent: number; active: boolean; redemptionCount: number }>;
-  adjustments: Array<{ id: string; organizationId: string; kind: string; status: string; amountMinor: number; currency: string; createdAt: string }>;
+  adjustments: Array<{
+    id: string;
+    organizationId: string;
+    reference: string;
+    kind: string;
+    status: string;
+    amountMinor: number;
+    currency: string;
+    reason: string;
+    gatewayResponse: string;
+    providerEventId?: string | null;
+    providerObjectId?: string | null;
+    createdAt: string;
+    updatedAt?: string;
+  }>;
   enterpriseContracts: Array<{ id: string; organizationId: string; contractNumber: string; status: string; startAt: string; endAt: string; billingCycle: string; currency: string; customPriceMinor: number }>;
   partners: Array<{ id: string; name: string; type: string; status: string; commissionPercent: number; payoutTerms: string; referralCode?: string }>;
   marketplaceListings: Array<{ id: string; providerKey: string; name: string; pricingModel: string; priceMinor: number; currency: string; status: string }>;
@@ -276,6 +290,7 @@ export function CommercialAdminPage() {
 
   const [refundTarget, setRefundTarget] = useState<{ invoiceId: string; invoiceNumber: string; organizationId: string; currency: string; amountMinor: number } | null>(null);
   const [refundForm, setRefundForm] = useState({ amountMinor: '', reason: '', mfaCode: '' });
+  const [refundIdempotencyKey, setRefundIdempotencyKey] = useState('');
   const [refundError, setRefundError] = useState<string | null>(null);
   const [refundBusy, setRefundBusy] = useState(false);
 
@@ -1116,6 +1131,7 @@ export function CommercialAdminPage() {
   const openRefund = (invoice: Overview['invoices'][number]) => {
     setRefundTarget({ invoiceId: invoice.id, invoiceNumber: invoice.invoiceNumber, organizationId: invoice.organizationId, currency: invoice.currency, amountMinor: invoice.amountMinor });
     setRefundForm({ amountMinor: '', reason: '', mfaCode: '' });
+    setRefundIdempotencyKey(`admin-refund:${invoice.id}:${crypto.randomUUID()}`);
     setRefundError(null);
   };
 
@@ -1147,7 +1163,9 @@ export function CommercialAdminPage() {
           body: JSON.stringify({
             reason: refundForm.reason.trim(),
             ...(refundForm.amountMinor.trim() ? { amountMinor: Number(refundForm.amountMinor) } : {}),
-            idempotencyKey: `admin-refund:${refundTarget.invoiceId}:${crypto.randomUUID()}`,
+            // Keep the same key across MFA/network retries of this intent. A new
+            // key is created when the dialog opens or the amount/reason changes.
+            idempotencyKey: refundIdempotencyKey,
           }),
         },
         refundForm.mfaCode.trim(),
@@ -1527,13 +1545,24 @@ export function CommercialAdminPage() {
           </Surface>
           <Surface className="space-y-2">
             <h2 className="text-sm font-semibold text-ink">Refunds and adjustments</h2>
+            {data.adjustments.some((a) => a.kind === 'refund' && a.status === 'pending' && /outcome unknown/i.test(a.gatewayResponse)) && (
+              <Alert tone="warn" title="Refunds awaiting provider reconciliation">
+                A timed-out refund remains reserved and cannot be safely resubmitted with a new request. Verify the provider dashboard or settlement statement before taking further action.
+              </Alert>
+            )}
             {data.adjustments.length === 0 ? (
               <p className="text-xs text-ink-muted">No adjustments recorded.</p>
             ) : (
               data.adjustments.map((a) => (
-                <div key={a.id} className="flex flex-wrap justify-between gap-2 border-b border-line py-2 text-xs last:border-0">
-                  <span className="min-w-0 break-words">{a.kind} · {a.organizationId}</span>
-                  <span>{formatCurrencyMinor(a.amountMinor, a.currency)} · {a.status}</span>
+                <div key={a.id} className="space-y-1 border-b border-line py-2 text-xs last:border-0">
+                  <div className="flex flex-wrap justify-between gap-2">
+                    <span className="min-w-0 break-words">{a.kind} · {a.organizationId}</span>
+                    <span>{formatCurrencyMinor(a.amountMinor, a.currency)} · {a.status}</span>
+                  </div>
+                  <p className="break-all text-ink-muted">Reference: {a.reference}</p>
+                  {a.gatewayResponse && (
+                    <p className="break-words text-ink-muted">{a.gatewayResponse}</p>
+                  )}
                 </div>
               ))
             )}
@@ -2161,7 +2190,7 @@ export function CommercialAdminPage() {
         open={Boolean(refundTarget)}
         onClose={() => { if (!refundBusy) setRefundTarget(null); }}
         title={refundTarget ? `Refund invoice ${refundTarget.invoiceNumber}` : 'Refund invoice'}
-        description="Refunds record a billing adjustment and may revoke workspace access. This action is final once processed."
+        description="Refunds are sent to the payment provider and recorded as credit notes. A partial refund preserves service; recovering the full paid amount revokes access. The action is final once the provider processes it."
         footer={
           <>
             <Button variant="ghost" disabled={refundBusy} onClick={() => setRefundTarget(null)}>Cancel</Button>
@@ -2173,13 +2202,30 @@ export function CommercialAdminPage() {
           <div className="space-y-3">
             <Alert tone="warn" title="Review before refunding">
               Invoice total: {formatCurrencyMinor(refundTarget.amountMinor, refundTarget.currency)} for {refundTarget.organizationId}.
-              The server revokes prepaid subscription time when a refund is processed; it also records an adjustment and may reverse credits.
+              A partial refund issues a credit note and leaves the subscription active. A full refund revokes prepaid access after provider confirmation. Issued invoices are never erased or voided.
             </Alert>
-            <Field label="Refund amount (minor units)" hint="Leave blank for the full invoice total.">
-              <Input type="number" min={1} step={1} value={refundForm.amountMinor} onChange={(e) => setRefundForm({ ...refundForm, amountMinor: e.target.value })} placeholder={String(refundTarget.amountMinor)} />
+            <Field label="Refund amount (minor units)" hint="Leave blank to request the remaining refundable balance. Cumulative provider refunds cannot exceed the captured amount.">
+              <Input
+                type="number"
+                min={1}
+                step={1}
+                value={refundForm.amountMinor}
+                onChange={(e) => {
+                  setRefundForm({ ...refundForm, amountMinor: e.target.value });
+                  setRefundIdempotencyKey(`admin-refund:${refundTarget.invoiceId}:${crypto.randomUUID()}`);
+                }}
+                placeholder={String(refundTarget.amountMinor)}
+              />
             </Field>
             <Field label="Reason (required)">
-              <Input value={refundForm.reason} onChange={(e) => setRefundForm({ ...refundForm, reason: e.target.value })} placeholder="Duplicate charge; customer requested refund" />
+              <Input
+                value={refundForm.reason}
+                onChange={(e) => {
+                  setRefundForm({ ...refundForm, reason: e.target.value });
+                  setRefundIdempotencyKey(`admin-refund:${refundTarget.invoiceId}:${crypto.randomUUID()}`);
+                }}
+                placeholder="Duplicate charge; customer requested refund"
+              />
             </Field>
             <Field label="MFA step-up code (required)" hint="Current 6–8 digit authenticator code. Required for this refund regardless of the code at the top of the page.">
               <Input value={refundForm.mfaCode} onChange={(e) => setRefundForm({ ...refundForm, mfaCode: e.target.value.replace(/\D/g, '').slice(0, 8) })} inputMode="numeric" autoComplete="one-time-code" maxLength={8} placeholder="6–8 digit code" />

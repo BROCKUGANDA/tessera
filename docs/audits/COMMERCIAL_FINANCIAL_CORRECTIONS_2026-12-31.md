@@ -14,6 +14,7 @@
 5. **Provider event and provider object identities are separate.** Refund/dispute events are credited once per provider object, so repeated events for one partial dispute do not add up, while two distinct partial disputes on the same payment do. Refund request reservations retain their local idempotency key.
 6. **Authentic legacy webhook retries reach the idempotency layer.** The legacy `X-Paystack-Signature` verifier no longer rejects an authentic repeated payload before the durable `webhook_events` claim can return `duplicate: true`. Tampered signatures still fail, the timestamped signing scheme still checks freshness, and the event store remains the single-effect boundary. This was found by a repeat-delivery regression test.
 7. **Customers can see corrections.** Billing overview, invoice list, and invoice detail return `creditNotes` and `creditedMinor`; the Billing & Subscription invoice view shows the credited amount, net amount, and each credit note with its reason.
+8. **Admin refund intents are safe to retry.** The server-side refund endpoints require an explicit idempotency key. The commercial admin dialog creates one key per refund intent and reuses it across MFA/network retries, rotating it only when the amount or reason changes. The dialog no longer claims every refund revokes access, and unresolved provider outcomes are prominently flagged for reconciliation rather than resubmission.
 
 ## Migrations
 
@@ -36,6 +37,8 @@ Forward-only, applied to the local PostgreSQL 17 test database (recorded migrati
 | Existing commercial admin tests | 9/9 PASS |
 | Domain tests | 22/22 PASS (including repeat legacy signature verification) |
 | Full serialized DB suite (`SQL_PORT=55432 TESSERA_DB_TESTS=1 npm test`) | **239 tests, 239 pass, 0 fail, 0 skipped** (241.0s) |
+
+The 239-test full run was recorded at `94b5cff`. The later admin retry-safety changes were verified with TypeScript lint, the client/SSR build, the commercial-admin test suite (9/9) and the focused financial-correction database suite (4/4).
 
 Fixture cleanup temporarily disables the financial immutability triggers inside a transaction and re-enables them before commit, so the guards remain active for application code and tests. No external provider calls, production mutations, or real charges were performed.
 
