@@ -76,8 +76,18 @@ runs-on: [self-hosted, linux, upcloud, tessera]
 ```
 
 `lint-and-test` runs secret scan, typecheck, tests and build; `security-scan`
-runs `npm audit` and the SBOM step. Deployment stays with Render; do not add a
-runner-based deploy unless the deployment model changes.
+runs `npm audit` and the SBOM step; `commercial-db` runs the DB-gated suite on a
+throwaway PostgreSQL cluster. `release` runs only for pushes to `main`
+after all three jobs pass: it computes the next version from conventional commits,
+builds and pushes `ghcr.io/brockuganda/tessera:vX.Y.Z` and `:latest`, commits
+the version bump (`[skip ci] [skip render]`), pushes the tag and publishes the
+GitHub Release (see `docs/RELEASING.md`). The release job requires Docker with
+the `buildx` plugin on the runner host (`docker --version && docker buildx
+version`); it uses job-scoped `contents: write` / `packages: write` permissions
+and never runs for pull requests or forks. Main-branch runs queue instead of
+cancelling so a release cannot be interrupted (PR runs still cancel in flight).
+Deployment stays with Render; do not add a runner-based deploy unless the
+deployment model changes.
 
 ## Operations
 

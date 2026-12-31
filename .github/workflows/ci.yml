@@ -12,7 +12,7 @@ permissions:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   lint-and-test:
@@ -81,3 +81,105 @@ jobs:
         continue-on-error: true
         run: |
           "$PG_BIN/pg_ctl" -D "$RUNNER_TEMP/pgdata" stop -m fast || true
+
+  # Release on green main: auto-version from conventional commits, tag,
+  # GitHub Release, and GHCR container image. Runs only for pushes to main.
+  # A re-run resumes publication for a tag that already exists for this commit.
+  release:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [lint-and-test, security-scan, commercial-db]
+    runs-on: [self-hosted, linux, upcloud, tessera]
+    timeout-minutes: 45
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          fetch-tags: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Compute next version or resume an already-tagged release
+        id: version
+        run: node scripts/release-version.mjs --apply --github-output "$GITHUB_OUTPUT"
+      - name: Nothing to release
+        if: steps.version.outputs.released != 'true'
+        run: echo "No breaking/feat/fix/perf commits since the last tag; no release published."
+      - name: Gate publication and select the release tree
+        id: gate
+        if: steps.version.outputs.released == 'true'
+        env:
+          ALREADY_TAGGED: ${{ steps.version.outputs.alreadyTagged }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          git fetch origin main
+          if [ "$ALREADY_TAGGED" = "true" ]; then
+            TAG_COMMIT=$(git rev-parse --verify "refs/tags/$TAG^{commit}")
+            if ! git merge-base --is-ancestor "$TAG_COMMIT" origin/main; then
+              echo "::warning::Release tag $TAG is not reachable from origin/main; skipping publication."
+              echo "proceed=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            git checkout --detach "$TAG_COMMIT"
+            echo "proceed=true" >> "$GITHUB_OUTPUT"
+          else
+            if [ "$(git rev-parse origin/main)" != "$GITHUB_SHA" ]; then
+              echo "::warning::main advanced past $GITHUB_SHA; skipping publication so the next green main run releases it."
+              echo "proceed=false" >> "$GITHUB_OUTPUT"
+            else
+              echo "proceed=true" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+      - name: Commit version bump and push tag
+        if: steps.version.outputs.released == 'true' && steps.gate.outputs.proceed == 'true' && steps.version.outputs.alreadyTagged != 'true'
+        env:
+          BASELINE: ${{ steps.version.outputs.baseline }}
+          VERSION: ${{ steps.version.outputs.version }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if [ "$BASELINE" = "true" ]; then
+            git tag -a "$TAG" -m "Release $TAG"
+            git push --atomic origin "refs/tags/$TAG"
+          else
+            git add package.json package-lock.json
+            git commit -m "chore(release): v${VERSION} [skip ci] [skip render]"
+            git tag -a "$TAG" -m "Release $TAG"
+            git push --atomic origin "HEAD:main" "refs/tags/$TAG"
+          fi
+      - name: Log in to GitHub Container Registry
+        if: steps.version.outputs.released == 'true' && steps.gate.outputs.proceed == 'true'
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - name: Build and push container image
+        if: steps.version.outputs.released == 'true' && steps.gate.outputs.proceed == 'true'
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          docker --version
+          docker buildx version
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}"
+          docker buildx build             --push             --platform linux/amd64             --tag "$IMAGE:$TAG"             --tag "$IMAGE:latest"             --provenance=mode=max             --sbom=true             .
+      - name: Generate release SBOM and checksums
+        if: steps.version.outputs.released == 'true' && steps.gate.outputs.proceed == 'true'
+        run: |
+          set -euo pipefail
+          npm ci --legacy-peer-deps
+          npm run sbom
+          cp docs/commercial-readiness/evidence/engineering/sbom.cdx.json release-sbom.cdx.json
+          git restore -- docs/commercial-readiness/evidence/engineering/sbom.cdx.json
+          sha256sum Dockerfile release-sbom.cdx.json > release-checksums.sha256
+      - name: Publish GitHub Release
+        if: steps.version.outputs.released == 'true' && steps.gate.outputs.proceed == 'true'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: node scripts/release-publish.mjs
