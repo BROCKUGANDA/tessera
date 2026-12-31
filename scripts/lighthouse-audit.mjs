@@ -45,11 +45,16 @@ const run = (route, form) => {
   const slug = `${tag}-${form}-${route === '/' ? 'home' : route.replace(/[^a-zA-Z0-9]+/g, '-').replace(/^-|-$/g, '')}`;
   const jsonPath = path.join(outDir, `${slug}.json`);
   const url = `${base}${route}`;
+  // Chrome 159 on Windows can drop navigationStart from the trace when
+  // Cross-Origin-Opener-Policy swaps the renderer (Lighthouse issue #15382).
+  // These audit-only flags keep the audit renderer stable; the production
+  // COOP security header remains enabled for visitors.
+  const chromeFlags = '--headless=new --no-sandbox --disable-gpu --disable-site-isolation-trials --disable-features=SpareRendererForSitePerProcess';
   const command = [
     'npx', '--yes', `lighthouse@${LIGHTHOUSE_VERSION}`, quote(url),
     '--quiet', '--output=json', `--output-path=${quote(jsonPath)}`,
     '--only-categories=performance,accessibility,best-practices,seo',
-    '--chrome-flags="--headless=new --no-sandbox --disable-gpu"',
+    `--chrome-flags=${quote(chromeFlags)}`,
     form === 'desktop' ? '--preset=desktop' : '',
   ].filter(Boolean).join(' ');
   const result = spawnSync(command, {

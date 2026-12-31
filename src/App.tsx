@@ -19,21 +19,20 @@ import { PublicShell } from './components/layout/PublicShell';
 import { SeoManager } from './components/layout/SeoManager';
 import { CookieNotice } from './components/layout/CookieNotice';
 import { HomePage } from './pages/public/HomePage';
-import {
-  AboutPage,
-  AudiencePage,
-  CookiePolicyPage,
-  HowItWorksPage,
-  LegalPage,
-  PricingPage,
-  ProductPage,
-  PublicIntegrationsPage,
-  SecurityPage,
-  SecurityWhitepaperPage,
-  TrustPage,
-} from './pages/public/SubPages';
-import { ContactPage } from './pages/public/ContactPage';
-import { ChangelogPage, StatusPage } from './pages/public/PublicExtrasPage';
+const AboutPage = lazy(() => import('./pages/public/SubPages').then((m) => ({ default: m.AboutPage })));
+const AudiencePage = lazy(() => import('./pages/public/SubPages').then((m) => ({ default: m.AudiencePage })));
+const CookiePolicyPage = lazy(() => import('./pages/public/SubPages').then((m) => ({ default: m.CookiePolicyPage })));
+const HowItWorksPage = lazy(() => import('./pages/public/SubPages').then((m) => ({ default: m.HowItWorksPage })));
+const LegalPage = lazy(() => import('./pages/public/SubPages').then((m) => ({ default: m.LegalPage })));
+const PricingPage = lazy(() => import('./pages/public/SubPages').then((m) => ({ default: m.PricingPage })));
+const ProductPage = lazy(() => import('./pages/public/SubPages').then((m) => ({ default: m.ProductPage })));
+const PublicIntegrationsPage = lazy(() => import('./pages/public/SubPages').then((m) => ({ default: m.PublicIntegrationsPage })));
+const SecurityPage = lazy(() => import('./pages/public/SubPages').then((m) => ({ default: m.SecurityPage })));
+const SecurityWhitepaperPage = lazy(() => import('./pages/public/SubPages').then((m) => ({ default: m.SecurityWhitepaperPage })));
+const TrustPage = lazy(() => import('./pages/public/SubPages').then((m) => ({ default: m.TrustPage })));
+const ContactPage = lazy(() => import('./pages/public/ContactPage').then((m) => ({ default: m.ContactPage })));
+const ChangelogPage = lazy(() => import('./pages/public/PublicExtrasPage').then((m) => ({ default: m.ChangelogPage })));
+const StatusPage = lazy(() => import('./pages/public/PublicExtrasPage').then((m) => ({ default: m.StatusPage })));
 const AuthPage = lazy(() => import('./pages/auth/AuthPages').then((m) => ({ default: m.AuthPage })));
 const SsoCompletePage = lazy(() => import('./pages/auth/AuthPages').then((m) => ({ default: m.SsoCompletePage })));
 const MfaChallengePage = lazy(() => import('./pages/auth/AuthPages').then((m) => ({ default: m.MfaChallengePage })));
