@@ -146,7 +146,10 @@ export function tenantScope(options: TenantScopeOptions = {}): (req: Request, re
         tenantRequestSlots.release();
       };
       // The client may have gone away while waiting for a slot.
-      if (req.destroyed || res.writableEnded) {
+      // NOTE: never test `req.destroyed` here — Node auto-destroys the
+      // request stream once express.json() has consumed the body, which
+      // would false-positive on every POST with a body and hang the request.
+      if (res.writableEnded || res.destroyed) {
         releaseSlot();
         return;
       }
@@ -158,7 +161,7 @@ export function tenantScope(options: TenantScopeOptions = {}): (req: Request, re
         next(err instanceof Error ? err : new Error(String(err)));
         return;
       }
-      if (req.destroyed || res.writableEnded) {
+      if (res.writableEnded || res.destroyed) {
         try { rawClient.release(); } catch { /* pool already gone */ }
         releaseSlot();
         return;
