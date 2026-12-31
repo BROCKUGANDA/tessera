@@ -344,6 +344,11 @@ export function CommercialAdminPage() {
   const [refundIdempotencyKey, setRefundIdempotencyKey] = useState('');
   const [refundError, setRefundError] = useState<string | null>(null);
   const [refundBusy, setRefundBusy] = useState(false);
+  const [creditNoteTarget, setCreditNoteTarget] = useState<{ invoiceId: string; invoiceNumber: string; organizationId: string; currency: string; amountMinor: number } | null>(null);
+  const [creditNoteForm, setCreditNoteForm] = useState({ amountMinor: '', reason: '', allocationPolicy: 'standard' as 'standard' | 'goodwill', mfaCode: '' });
+  const [creditNoteIdempotencyKey, setCreditNoteIdempotencyKey] = useState('');
+  const [creditNoteError, setCreditNoteError] = useState<string | null>(null);
+  const [creditNoteBusy, setCreditNoteBusy] = useState(false);
   const [financeTarget, setFinanceTarget] = useState<{ adjustmentId: string; organizationId: string; amountMinor: number; currency: string } | null>(null);
   const [financeForm, setFinanceForm] = useState<{
     action: 'release_reservation' | 'confirm_refund';
@@ -1263,6 +1268,62 @@ export function CommercialAdminPage() {
     }
   };
 
+  // ---------------------------------------------------------------------------
+  // Credit notes (operator-issued; standard or goodwill allocation policy)
+  // ---------------------------------------------------------------------------
+  const openCreditNote = (invoice: Overview['invoices'][number]) => {
+    setCreditNoteTarget({ invoiceId: invoice.id, invoiceNumber: invoice.invoiceNumber, organizationId: invoice.organizationId, currency: invoice.currency, amountMinor: invoice.amountMinor });
+    setCreditNoteForm({ amountMinor: '', reason: '', allocationPolicy: 'standard', mfaCode: '' });
+    setCreditNoteIdempotencyKey(`admin-credit-note:${invoice.id}:${crypto.randomUUID()}`);
+    setCreditNoteError(null);
+  };
+
+  const submitCreditNote = async () => {
+    if (!creditNoteTarget || creditNoteBusy) return;
+    setCreditNoteError(null);
+    if (!isPositiveInteger(creditNoteForm.amountMinor)) {
+      setCreditNoteError('Enter the credit-note amount as a whole number of minor units greater than 0.');
+      return;
+    }
+    if (Number(creditNoteForm.amountMinor) > creditNoteTarget.amountMinor) {
+      setCreditNoteError(`Credit-note amount cannot exceed the invoice total (${formatCurrencyMinor(creditNoteTarget.amountMinor, creditNoteTarget.currency)}).`);
+      return;
+    }
+    if (creditNoteForm.reason.trim().length < 3) {
+      setCreditNoteError('Enter a credit-note reason of at least 3 characters.');
+      return;
+    }
+    if (!/^\d{6,8}$/.test(creditNoteForm.mfaCode.trim())) {
+      setCreditNoteError('Enter the current 6–8 digit authenticator code to authorize this credit note.');
+      return;
+    }
+    setCreditNoteBusy(true);
+    try {
+      const res = await mutate<{ creditNote?: { id: string; number: string } }>(
+        `/api/v1/platform/commercial/invoices/${encodeURIComponent(creditNoteTarget.invoiceId)}/credit-notes`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            amountMinor: Number(creditNoteForm.amountMinor),
+            reason: creditNoteForm.reason.trim(),
+            allocationPolicy: creditNoteForm.allocationPolicy,
+            // Keep the same key across MFA/network retries of this intent. A new
+            // key is created when the dialog opens or amount/reason/policy changes.
+            sourceRef: creditNoteIdempotencyKey,
+          }),
+        },
+        creditNoteForm.mfaCode.trim(),
+      );
+      pushToast(res.creditNote ? `Credit note ${res.creditNote.number} issued.` : 'Credit note issued.', 'ok');
+      setCreditNoteTarget(null);
+      await load();
+    } catch (err) {
+      setCreditNoteError(describeCommercialError(err, 'Unable to issue credit note.'));
+    } finally {
+      setCreditNoteBusy(false);
+    }
+  };
+
   const openFinanceRequest = (adjustment: Overview['adjustments'][number]) => {
     setFinanceTarget({
       adjustmentId: adjustment.id,
@@ -1775,9 +1836,12 @@ export function CommercialAdminPage() {
                 <span className="flex flex-wrap items-center gap-2">
                   <StatusLine tone={statusTone(inv.status)} label={inv.status} />
                   {inv.status === 'paid' ? (
-                    <Button size="sm" variant="secondary" onClick={() => openRefund(inv)}>Refund…</Button>
+                    <>
+                      <Button size="sm" variant="secondary" onClick={() => openCreditNote(inv)}>Credit note…</Button>
+                      <Button size="sm" variant="secondary" onClick={() => openRefund(inv)}>Refund…</Button>
+                    </>
                   ) : (
-                    <span className="text-ink-muted">Only paid invoices can be refunded</span>
+                    <span className="text-ink-muted">Only paid invoices can be refunded or credited</span>
                   )}
                 </span>
               </div>
@@ -2798,6 +2862,65 @@ export function CommercialAdminPage() {
               <Input value={refundForm.mfaCode} onChange={(e) => setRefundForm({ ...refundForm, mfaCode: e.target.value.replace(/\D/g, '').slice(0, 8) })} inputMode="numeric" autoComplete="one-time-code" maxLength={8} placeholder="6–8 digit code" />
             </Field>
             {refundError && <p role="alert" className="text-xs leading-relaxed text-tone-danger">{refundError}</p>}
+          </div>
+        )}
+      </Dialog>
+
+      {/* Credit-note dialog — operator issued, MFA-authorized, idempotent */}
+      <Dialog
+        open={Boolean(creditNoteTarget)}
+        onClose={() => { if (!creditNoteBusy) setCreditNoteTarget(null); }}
+        title={creditNoteTarget ? `Issue credit note for ${creditNoteTarget.invoiceNumber}` : 'Issue credit note'}
+        description="Issues a credit note against a paid invoice without moving money through the payment provider. Standard policy settles unearned deferred revenue first (cash-refund corrections); goodwill keeps service unchanged and posts the service portion to the refunds contra account. The recognition schedule is only reduced under the standard policy."
+        footer={
+          <>
+            <Button variant="ghost" disabled={creditNoteBusy} onClick={() => setCreditNoteTarget(null)}>Cancel</Button>
+            <Button loading={creditNoteBusy} onClick={() => void submitCreditNote()}>Issue credit note</Button>
+          </>
+        }
+      >
+        {creditNoteTarget && (
+          <div className="space-y-3">
+            <Alert tone="warn" title="Review before issuing">
+              Invoice total: {formatCurrencyMinor(creditNoteTarget.amountMinor, creditNoteTarget.currency)} for {creditNoteTarget.organizationId}.
+              Cumulative credit notes cannot exceed the captured amount. Issued invoices are never erased or voided.
+            </Alert>
+            <Field label="Credit-note amount (minor units, required)" hint="Whole minor units for the invoice currency; capped server-side by the remaining creditable balance.">
+              <Input
+                type="number"
+                min={1}
+                step={1}
+                value={creditNoteForm.amountMinor}
+                onChange={(e) => {
+                  setCreditNoteForm({ ...creditNoteForm, amountMinor: e.target.value });
+                  setCreditNoteIdempotencyKey(`admin-credit-note:${creditNoteTarget.invoiceId}:${crypto.randomUUID()}`);
+                }}
+                placeholder={String(creditNoteTarget.amountMinor)}
+              />
+            </Field>
+            <Field label="Allocation policy" hint="Standard settles unearned deferred revenue first and reduces the recognition schedule. Goodwill leaves service and the schedule unchanged.">
+              <Select value={creditNoteForm.allocationPolicy} onChange={(e) => {
+                setCreditNoteForm({ ...creditNoteForm, allocationPolicy: e.target.value as 'standard' | 'goodwill' });
+                setCreditNoteIdempotencyKey(`admin-credit-note:${creditNoteTarget.invoiceId}:${crypto.randomUUID()}`);
+              }}>
+                <option value="standard">Standard — settle unearned deferred first</option>
+                <option value="goodwill">Goodwill — service continues, refunds contra</option>
+              </Select>
+            </Field>
+            <Field label="Reason (required)">
+              <Input
+                value={creditNoteForm.reason}
+                onChange={(e) => {
+                  setCreditNoteForm({ ...creditNoteForm, reason: e.target.value });
+                  setCreditNoteIdempotencyKey(`admin-credit-note:${creditNoteTarget.invoiceId}:${crypto.randomUUID()}`);
+                }}
+                placeholder="Service outage goodwill credit; subscription unchanged"
+              />
+            </Field>
+            <Field label="MFA step-up code (required)" hint="Current 6–8 digit authenticator code. Required for this credit note regardless of the code at the top of the page.">
+              <Input value={creditNoteForm.mfaCode} onChange={(e) => setCreditNoteForm({ ...creditNoteForm, mfaCode: e.target.value.replace(/\D/g, '').slice(0, 8) })} inputMode="numeric" autoComplete="one-time-code" maxLength={8} placeholder="6–8 digit code" />
+            </Field>
+            {creditNoteError && <p role="alert" className="text-xs leading-relaxed text-tone-danger">{creditNoteError}</p>}
           </div>
         )}
       </Dialog>
