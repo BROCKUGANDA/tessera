@@ -557,6 +557,7 @@ export function createWorkspaceRouter(): Router {
   router.get('/events', async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
+      if (!(await featureGate(res, actor.organizationId, 'curatedSalonsReferrals'))) return;
       const events = await db
         .select()
         .from(s.salonEvents)
@@ -587,6 +588,7 @@ export function createWorkspaceRouter(): Router {
   router.post('/events', async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
+      if (!(await featureGate(res, actor.organizationId, 'curatedSalonsReferrals'))) return;
       const schema = z.object({
         title: z.string().min(3).max(160),
         description: z.string().min(10).max(2000),
@@ -620,6 +622,7 @@ export function createWorkspaceRouter(): Router {
   router.post('/events/:id/rsvp', async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
+      if (!(await featureGate(res, actor.organizationId, 'curatedSalonsReferrals'))) return;
       const paramsSchema = z.object({ id: idParam });
       const parsedParams = paramsSchema.safeParse(req.params);
       if (!parsedParams.success) {
@@ -667,6 +670,7 @@ export function createWorkspaceRouter(): Router {
   router.post('/events/:id/create-intent', async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
+      if (!(await featureGate(res, actor.organizationId, 'curatedSalonsReferrals'))) return;
       const paramsSchema = z.object({ id: idParam });
       const parsedParams = paramsSchema.safeParse(req.params);
       if (!parsedParams.success) {
@@ -722,6 +726,7 @@ export function createWorkspaceRouter(): Router {
   router.get('/referrals', async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
+      if (!(await featureGate(res, actor.organizationId, 'curatedSalonsReferrals'))) return;
       const [endorsementRows, links, intros] = await Promise.all([
         db.select().from(s.endorsements).where(eq(s.endorsements.organizationId, actor.organizationId)).orderBy(desc(s.endorsements.createdAt)),
         db.select().from(s.referralLinks).where(and(eq(s.referralLinks.organizationId, actor.organizationId), eq(s.referralLinks.ownerUserId, actor.userId))).orderBy(desc(s.referralLinks.createdAt)),
@@ -742,6 +747,7 @@ export function createWorkspaceRouter(): Router {
   router.post('/endorsements', async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
+      if (!(await featureGate(res, actor.organizationId, 'curatedSalonsReferrals'))) return;
       const schema = z.object({
         targetName: z.string().min(2).max(120),
         domain: z.string().min(2).max(100),
@@ -771,6 +777,8 @@ export function createWorkspaceRouter(): Router {
 
   router.delete('/endorsements/:id', async (req: AuthedRequest, res) => {
     try {
+      const actor = req.actor!;
+      if (!(await featureGate(res, actor.organizationId, 'curatedSalonsReferrals'))) return;
       const paramsSchema = z.object({ id: idParam });
       const parsedParams = paramsSchema.safeParse(req.params);
       if (!parsedParams.success) {

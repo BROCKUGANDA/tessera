@@ -411,10 +411,17 @@ export async function activateSubscriptionFromTransaction(txId: string, meta: { 
     }
     if (tx.promoCode && !tx.isDemo) {
       const [promoRow] = await txDb.select().from(s.promoCodes).where(eq(s.promoCodes.code, tx.promoCode.toUpperCase())).limit(1).for('update');
-      if (!promoRow) throw new Error('Promo code not found; settlement refused.');
-      const maxRedeems = typeof promoRow.maxRedemptions === 'number' ? promoRow.maxRedemptions : 0;
-      if (maxRedeems > 0 && (promoRow.redemptionCount ?? 0) >= maxRedeems) throw new Error('Promo redemption limit reached; settlement refused.');
-      await txDb.update(s.promoCodes).set({ redemptionCount: (promoRow.redemptionCount ?? 0) + 1 }).where(eq(s.promoCodes.id, promoRow.id));
+      if (promoRow) {
+        const maxRedeems = typeof promoRow.maxRedemptions === 'number' ? promoRow.maxRedemptions : 0;
+        if (maxRedeems > 0 && (promoRow.redemptionCount ?? 0) >= maxRedeems) {
+          // The customer already paid the discounted amount; never roll back
+          // settlement after capture. Record the over-redemption for finance.
+          console.warn(`[billing] Promo ${tx.promoCode} exceeded max redemptions during settlement of ${tx.reference}; granting paid entitlement and recording redemption.`);
+        }
+        await txDb.update(s.promoCodes).set({ redemptionCount: (promoRow.redemptionCount ?? 0) + 1 }).where(eq(s.promoCodes.id, promoRow.id));
+      } else {
+        console.warn(`[billing] Promo ${tx.promoCode} was not found during settlement of ${tx.reference}; granting paid entitlement.`);
+      }
     }
     if (meta.cardLast4) {
       const [p] = await txDb.select({ id: s.billingProfiles.id, preferredCurrency: s.billingProfiles.preferredCurrency }).from(s.billingProfiles).where(eq(s.billingProfiles.organizationId, tx.organizationId));

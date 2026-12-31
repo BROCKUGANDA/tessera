@@ -70,15 +70,22 @@ async function main() {
   const canNarrow = await client.query("select pg_has_role(current_user, 'app_bypass', 'MEMBER') as member");
   if (!Boolean(canNarrow.rows[0]?.member)) failures.push('app_role_missing_app_bypass_membership');
 
-  // Baseline counts run on the dedicated admin connection (superuser, separate
-  // credentials) so the app role never needs SET ROLE platform_admin for them.
+  // Baseline counts run on the dedicated admin connection (superuser, BYPASSRLS,
+  // or the table owner) so the app role never needs SET ROLE platform_admin for them.
   const baseline = new Map();
   let adminClient = null;
   try {
     adminClient = new pg.Client({ host: process.env['SQL_HOST'], port: Number(process.env['SQL_PORT'] || process.env['PGPORT'] || 5432), user: process.env['SQL_ADMIN_USER'] || process.env['SQL_USER'], password: process.env['SQL_ADMIN_PASSWORD'] || process.env['SQL_PASSWORD'], database: process.env['SQL_DB_NAME'], ssl, connectionTimeoutMillis: 15_000 });
     await adminClient.connect();
-    const superCheck = await adminClient.query('select rolsuper from pg_roles where rolname=current_user');
-    if (!Number(superCheck.rows[0]?.rolsuper)) { await adminClient.end().catch(() => undefined); adminClient = null; }
+    const adminCheck = await adminClient.query(
+      `select r.rolsuper, r.rolbypassrls,
+        (select count(*)::int from pg_class c join pg_namespace n on n.oid = c.relnamespace
+          where n.nspname = 'public' and c.relkind = 'r' and c.relowner = r.oid) as owned
+       from pg_roles r where r.rolname = current_user`,
+    );
+    const adminRow = adminCheck.rows[0];
+    const canBaseline = Boolean(adminRow) && (Boolean(adminRow.rolsuper) || Boolean(adminRow.rolbypassrls) || Number(adminRow.owned) > 0);
+    if (!canBaseline) { await adminClient.end().catch(() => undefined); adminClient = null; }
   } catch { adminClient = null; }
   if (!adminClient) failures.push('baseline_admin_unavailable');
   let crossProbeTable = null;
