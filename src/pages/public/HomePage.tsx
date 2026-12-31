@@ -33,7 +33,7 @@ const HOME_FAQS = [
   },
   {
     q: 'How much does Tessera cost?',
-    a: `Free is $0. Pro is $${BILLING_PLANS.professional.monthlyUsd}/month (${BILLING_PLANS.professional.includedSeats} seat), Business $${BILLING_PLANS.team.monthlyUsd}/month (${BILLING_PLANS.team.includedSeats} seats). Enterprise is custom-quote only - request an enterprise briefing for a custom quote. Annual billing saves 20%. Every plan includes clear monthly usage allowances and Tessera never sells introduction priority.`,
+    a: `Free is $0. Pro is $${BILLING_PLANS.professional.monthlyUsd}/month (${BILLING_PLANS.professional.includedSeats} seat), Business $${BILLING_PLANS.team.monthlyUsd}/month (${BILLING_PLANS.team.includedSeats} seats), Network $${BILLING_PLANS.network.monthlyUsd}/month (${BILLING_PLANS.network.includedSeats} seats). Enterprise is custom-quote only - request an enterprise briefing for a custom quote. Annual billing saves 20%. Every plan includes clear monthly usage allowances and Tessera never sells introduction priority.`,
   },
   {
     q: 'How do I contact the founder?',
@@ -689,7 +689,7 @@ export function HomePage() {
             </Link>
           </div>
 
-          <div className="mt-10 grid gap-6 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="mt-10 grid gap-6 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
             {publicPlans.map((plan) => {
               const custom = plan.monthlyUsd == null;
               const free = plan.monthlyUsd === 0;

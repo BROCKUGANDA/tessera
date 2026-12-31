@@ -27,6 +27,19 @@ test('a database plan version controls price and annual discount', () => {
   assert.equal(quote.totalUsd, 1296);
 });
 
+test('Network is a self-serve paid tier with the same quote rules as Pro and Business', () => {
+  const quote = calculateBillingQuote({
+    planKey: 'network',
+    billingCycle: 'monthly',
+    currency: 'USD',
+    plan: BILLING_PLANS.network,
+  });
+  assert.equal(quote.planName, 'Network');
+  assert.equal(quote.baseMonthlyUsd, 1400);
+  assert.equal(quote.totalUsd, 1400);
+  assert.equal(quote.totalSeats, 50);
+});
+
 test('mid-cycle upgrade credits unused value and previews the amount due', () => {
   const renewsAt = new Date(Date.now() + 15 * 86_400_000);
   const quote = calculateBillingQuote({

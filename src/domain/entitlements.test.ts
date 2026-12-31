@@ -16,7 +16,7 @@ import {
 import { BILLING_PLANS, PUBLIC_PLAN_KEYS } from './billingAndTools.ts';
 
 test('usage allowances are defined for every metric on every plan and rise with plan tier', () => {
-  const tiers = ['professional', 'team', 'network', 'enterprise'] as const;
+  const tiers = ['free', 'professional', 'team', 'network', 'enterprise'] as const;
   for (const metric of USAGE_METRIC_KEYS) {
     for (const tier of tiers) {
       assert.equal(typeof PLAN_USAGE_LIMITS[tier][metric], 'number');
@@ -64,13 +64,42 @@ test('plan features, seat counts and retention match the public billing catalog'
   assert.equal(PLAN_ACTIVE_STANDING_INTENTS.team, 40);
 });
 
-test('public plan catalog excludes the grandfathered Network plan and exposes expected tier names', () => {
-  assert.deepEqual([...PUBLIC_PLAN_KEYS], ['free', 'professional', 'team', 'enterprise']);
+test('public plan catalog exposes every commercial tier including Network', () => {
+  assert.deepEqual([...PUBLIC_PLAN_KEYS], ['free', 'professional', 'team', 'network', 'enterprise']);
   assert.equal(BILLING_PLANS.free.monthlyUsd, 0);
   assert.equal(BILLING_PLANS.professional.name, 'Pro');
   assert.equal(BILLING_PLANS.team.name, 'Business');
+  assert.equal(BILLING_PLANS.network.name, 'Network');
+  assert.equal(BILLING_PLANS.network.monthlyUsd, 1400);
+  assert.equal(BILLING_PLANS.network.includedSeats, 50);
   assert.equal(BILLING_PLANS.enterprise.monthlyUsd, null);
-  assert.ok(!PUBLIC_PLAN_KEYS.includes('network' as never));
+  assert.equal(planFeatureAvailable('network', 'complianceWorkbench'), true);
+  assert.equal(planFeatureAvailable('network', 'curatedSalonsReferrals'), true);
+  assert.equal(planFeatureAvailable('network', 'samlScim'), false);
+});
+
+test('every plan resolves its entitlement matrix without leaking higher-tier features', () => {
+  const matrix = {
+    free: { csv: false, api: false, a2a: false, compliance: false, oidc: false, saml: false, salons: false },
+    professional: { csv: false, api: false, a2a: false, compliance: false, oidc: false, saml: false, salons: false },
+    team: { csv: true, api: true, a2a: true, compliance: false, oidc: false, saml: false, salons: false },
+    network: { csv: true, api: true, a2a: true, compliance: true, oidc: true, saml: false, salons: true },
+    enterprise: { csv: true, api: true, a2a: true, compliance: true, oidc: true, saml: true, salons: true },
+  } as const;
+  for (const [plan, expected] of Object.entries(matrix)) {
+    assert.equal(planFeatureAvailable(plan, 'csvVcardImport'), expected.csv, `${plan} csv`);
+    assert.equal(planFeatureAvailable(plan, 'apiKeysWebhooks'), expected.api, `${plan} api`);
+    assert.equal(planFeatureAvailable(plan, 'a2aGatewayAllowlist'), expected.a2a, `${plan} a2a`);
+    assert.equal(planFeatureAvailable(plan, 'complianceWorkbench'), expected.compliance, `${plan} compliance`);
+    assert.equal(planFeatureAvailable(plan, 'oidcSso'), expected.oidc, `${plan} oidc`);
+    assert.equal(planFeatureAvailable(plan, 'samlScim'), expected.saml, `${plan} saml`);
+    assert.equal(planFeatureAvailable(plan, 'curatedSalonsReferrals'), expected.salons, `${plan} salons`);
+  }
+  assert.equal(usageLimitForPlan('free', 'active_agents'), 0);
+  assert.equal(usageLimitForPlan('free', 'ai_tasks'), 10);
+  assert.equal(usageLimitForPlan('network', 'ai_tasks'), 2000);
+  assert.equal(PLAN_ACTIVE_STANDING_INTENTS.free, 1);
+  assert.equal(PLAN_ACTIVE_STANDING_INTENTS.network, 150);
 });
 
 test('enterprise retention cap handles leap-day starts and non-finite input (R3-D-17)', () => {

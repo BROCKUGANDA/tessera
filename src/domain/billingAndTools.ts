@@ -1,6 +1,6 @@
 export type PlanKey = 'free' | 'professional' | 'team' | 'network' | 'enterprise';
-/** Plans sold publicly. Network remains first-class for grandfathered contracts only. */
-export const PUBLIC_PLAN_KEYS = ['free', 'professional', 'team', 'enterprise'] as const;
+/** Plans sold publicly. All active commercial tiers are self-serve except Enterprise (custom quote). */
+export const PUBLIC_PLAN_KEYS = ['free', 'professional', 'team', 'network', 'enterprise'] as const;
 export type BillingCycle = 'monthly' | 'annual';
 export type CurrencyCode = 'USD' | 'NGN' | 'GBP' | 'EUR' | 'GHS' | 'KES' | 'ZAR';
 export type PaystackChannel = 'card' | 'bank_transfer' | 'ussd' | 'mobile_money' | 'bank';
@@ -59,7 +59,7 @@ export const BILLING_PLANS: Record<PlanKey, BillingPlanDef> = {
   network: {
     key: 'network',
     name: 'Network',
-    tagline: 'Grandfathered network plan for funds, accelerators, and curated member guilds.',
+    tagline: 'For funds, accelerators, and curated member guilds.',
     monthlyUsd: 1400,
     includedSeats: 50,
     extraSeatMonthlyUsd: 28,

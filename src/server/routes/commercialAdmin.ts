@@ -100,6 +100,57 @@ export function createCommercialAdminRouter(): Router {
     });
   });
 
+  router.patch('/platform/commercial/plans/:key', requireRole('platform_admin'), async (req: AuthedRequest, res) => {
+    await platformQuery(async () => {
+      try {
+        const actor = req.actor!;
+        const key = String(req.params.key || '');
+        if (!['free', 'professional', 'team', 'network', 'enterprise'].includes(key)) {
+          res.status(400).json({ error: 'Unknown plan key.' });
+          return;
+        }
+        const parsed = z.object({
+          name: z.string().min(2).max(80).optional(),
+          description: z.string().max(400).optional(),
+          isPublic: z.boolean().optional(),
+          active: z.boolean().optional(),
+        }).refine((d) => Object.keys(d).length > 0, { message: 'Provide at least one plan field to update.' }).safeParse(req.body);
+        if (!parsed.success) {
+          res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid plan update.' });
+          return;
+        }
+        const [plan] = await db
+          .update(s.plans)
+          .set({
+            ...(parsed.data.name !== undefined ? { name: parsed.data.name } : {}),
+            ...(parsed.data.description !== undefined ? { description: parsed.data.description } : {}),
+            ...(parsed.data.isPublic !== undefined ? { isPublic: parsed.data.isPublic } : {}),
+            ...(parsed.data.active !== undefined ? { active: parsed.data.active } : {}),
+          })
+          .where(eq(s.plans.key, key))
+          .returning();
+        if (!plan) {
+          res.status(404).json({ error: 'Plan not found.' });
+          return;
+        }
+        await appendAuditEvent({
+          organizationId: actor.organizationId,
+          actorUserId: actor.userId,
+          actorLabel: actor.displayName,
+          action: 'commercial.plan_updated',
+          resourceType: 'plan',
+          resourceId: key,
+          summary: `Updated plan ${key}: ${JSON.stringify(parsed.data)}`,
+          correlationId: req.correlationId,
+        });
+        res.json({ plan });
+      } catch (err) {
+        console.error('PATCH /platform/commercial/plans/:key failed:', err instanceof Error ? err.message : err);
+        res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to update plan.' });
+      }
+    });
+  });
+
   router.post('/platform/commercial/plans/:key/versions', requireRole('platform_admin'), async (req: AuthedRequest, res) => {
     await platformQuery(async () => {
       try {
@@ -126,6 +177,10 @@ export function createCommercialAdminRouter(): Router {
           return;
         }
         const planKey = parsed.data.planKey ?? key;
+        if (parsed.data.planKey && parsed.data.planKey !== key) {
+          res.status(400).json({ error: 'Plan key in body must match the route plan key.' });
+          return;
+        }
         if (!['free', 'professional', 'team', 'network', 'enterprise'].includes(planKey)) {
           res.status(400).json({ error: 'Unknown plan key.' });
           return;

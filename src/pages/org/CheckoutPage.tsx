@@ -575,7 +575,7 @@ export function CheckoutPage() {
                         </div>
                       </div>
                       <span className="font-mono text-xs tabular-nums text-ink shrink-0">
-                        {`+${billingCycle === 'annual' ? Math.round(addon.monthlyUsd * 0.8) : addon.monthlyUsd}/mo`}
+                        {`+${billingCycle === 'annual' ? Math.round(addon.monthlyUsd * (1 - (plan?.annualDiscountPercent ?? 20) / 100)) : addon.monthlyUsd}/mo`}
                       </span>
                     </label>
                   );
@@ -672,7 +672,7 @@ export function CheckoutPage() {
                   )}
                   {quote.annualDiscountUsd > 0 && (
                     <div className="flex justify-between text-tone-ok">
-                      <span>Annual discount (20%)</span>
+                      <span>Annual discount ({plan?.annualDiscountPercent ?? 20}%)</span>
                       <span className="font-mono tabular-nums">−${quote.annualDiscountUsd.toLocaleString()}</span>
                     </div>
                   )}

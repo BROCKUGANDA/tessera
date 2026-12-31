@@ -5,6 +5,7 @@ import { assertTransition, type SubscriptionStatus } from '../../../domain/comme
 import { appendAuditEvent } from '../audit.ts';
 import { activateSubscriptionFromTransaction, type SubscriptionActivationResult } from '../paystack.ts';
 import { getActivePlanVersion } from './catalog.ts';
+import { syncUsageLimits } from '../entitlements.ts';
 
 type DbLike = typeof db;
 
@@ -169,11 +170,27 @@ export async function applyScheduledChanges(now: Date, d: DbLike = db): Promise<
         billingCycle: sub.billingCycle,
         seatLimit: Math.min(sub.seatLimit, version.includedSeats + sub.extraSeats),
         monthlyPriceUsd: version.monthlyPriceUsd ?? 0,
+        ...(version.planKey === 'free' ? { renewsAt: null, cancelAtPeriodEnd: false, cancelledReason: null } : {}),
         metadata,
         updatedAt: now,
       })
       .where(eq(s.subscriptions.id, sub.id));
-    await d.update(s.organizations).set({ planTier: version.planKey, updatedAt: now }).where(eq(s.organizations.id, sub.organizationId));
+    const retentionDays = version.features['retention_days']?.limitValue;
+    await d
+      .update(s.organizations)
+      .set({
+        planTier: version.planKey,
+        ...(typeof retentionDays === 'number' && retentionDays > 0 ? { retentionDays } : {}),
+        updatedAt: now,
+      })
+      .where(eq(s.organizations.id, sub.organizationId));
+    if (version.planKey === 'free') {
+      await d
+        .update(s.agents)
+        .set({ status: 'paused', updatedAt: now })
+        .where(and(eq(s.agents.organizationId, sub.organizationId), eq(s.agents.status, 'active')));
+    }
+    await syncUsageLimits(sub.organizationId).catch(() => undefined);
     await appendAuditEvent(
       {
         organizationId: sub.organizationId,

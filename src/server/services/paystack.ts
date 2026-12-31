@@ -9,6 +9,7 @@ import { fireAndForget, sendBillingReceiptEmail, sendFounderBillingEventEmail } 
 import { currentPeriodLabel, syncSeatsUsed, syncUsageLimits } from './entitlements.ts';
 import { PLAN_RETENTION_DAY_CAPS, clampRetentionDays, planRetentionCapDays } from '../../domain/entitlements.ts';
 import { isRetryableHttpStatus, withRetry } from './retry.ts';
+import { billingPlanFromVersion, getActivePlanVersion, getPlanVersionById } from './commercial/catalog.ts';
 
 const PAYSTACK_API_BASE = 'https://api.paystack.co';
 
@@ -151,8 +152,12 @@ export function chargedUsdFromMinor(amountMinor: number, currency: string): numb
   return Math.round((amountMinor / cur.minorFactor) / cur.rateFromUsd);
 }
 
-export function expectedRenewalCharge(subscription: { planKey: string; billingCycle: string; currency: string; extraSeats: number; addons: string[] | null; monthlyPriceUsd?: number | null }) {
-  const plan = BILLING_PLANS[(subscription.planKey as PlanKey)] ?? BILLING_PLANS.professional;
+export async function expectedRenewalCharge(subscription: { planKey: string; billingCycle: string; currency: string; extraSeats: number; addons: string[] | null; monthlyPriceUsd?: number | null; planVersionId?: string | null }) {
+  const version = subscription.planVersionId
+    ? await getPlanVersionById(subscription.planVersionId).catch(() => null)
+    : await getActivePlanVersion(subscription.planKey).catch(() => null);
+  const plan = version ? billingPlanFromVersion(version) : (BILLING_PLANS[(subscription.planKey as PlanKey)] ?? BILLING_PLANS.professional);
+  const annualDiscountPercent = version?.annualDiscountPercent ?? 20;
   const cycle = subscription.billingCycle === 'monthly' ? 'monthly' : 'annual';
   const currency = ((subscription.currency || 'USD').toUpperCase() in CURRENCIES ? (subscription.currency || 'USD').toUpperCase() : 'USD') as CurrencyCode;
   // Custom-quote plans (Enterprise) have no catalog self-serve price: the
@@ -167,13 +172,21 @@ export function expectedRenewalCharge(subscription: { planKey: string; billingCy
     }, 0);
     const months = cycle === 'annual' ? 12 : 1;
     const subtotal = (base + extras + addons) * months;
-    const discount = cycle === 'annual' ? Math.round(subtotal * 0.2) : 0;
+    const discount = cycle === 'annual' ? Math.round((subtotal * annualDiscountPercent) / 100) : 0;
     const total = Math.max(1, subtotal - discount);
     const settle = cur.paystackSupported ? currency : 'USD';
     const minor = cur.paystackSupported ? Math.round(total * cur.rateFromUsd * cur.minorFactor) : total * 100;
     return { currency: settle, amountMinor: Math.round(minor), amountUsd: Math.round(total) };
   }
-  const quote = calculateBillingQuote({ planKey: plan.key, billingCycle: cycle, currency, extraSeats: Math.max(0, subscription.extraSeats || 0), addonKeys: Array.isArray(subscription.addons) ? subscription.addons : [] });
+  const quote = calculateBillingQuote({
+    planKey: plan.key,
+    billingCycle: cycle,
+    currency,
+    extraSeats: Math.max(0, subscription.extraSeats || 0),
+    addonKeys: Array.isArray(subscription.addons) ? subscription.addons : [],
+    plan,
+    annualDiscountPercent,
+  });
   const cur = CURRENCIES[quote.currency];
   return { currency: cur.paystackSupported ? quote.currency : 'USD', amountMinor: cur.paystackSupported ? quote.totalMinor : quote.totalUsd * 100, amountUsd: quote.totalUsd };
 }
@@ -594,9 +607,23 @@ export async function settleSeatPurchaseTransaction(
     if (!sub || sub.status === 'cancelled') throw new Error('Subscription is not active for seat purchase grant.');
     // W-17: re-check the plan's extra-seat cap at settle time - plan/addon config
     // can change between initialize and settle - before granting the seats.
+    const [seatPlanVersion] = sub.planVersionId
+      ? await txDb
+          .select({ includedSeats: s.planVersions.includedSeats, maxExtraSeats: s.planVersions.maxExtraSeats })
+          .from(s.planVersions)
+          .where(eq(s.planVersions.id, sub.planVersionId))
+          .limit(1)
+      : await txDb
+          .select({ includedSeats: s.planVersions.includedSeats, maxExtraSeats: s.planVersions.maxExtraSeats })
+          .from(s.planVersions)
+          .where(and(eq(s.planVersions.planKey, sub.planKey), eq(s.planVersions.active, true)))
+          .orderBy(desc(s.planVersions.version))
+          .limit(1);
     const planDefSeat = BILLING_PLANS[(sub.planKey as PlanKey)] ?? BILLING_PLANS.professional;
-    const currentCapacity = typeof sub.seatLimit === 'number' ? sub.seatLimit : planDefSeat.includedSeats;
-    if (currentCapacity + seats > planDefSeat.includedSeats + planDefSeat.maxExtraSeats) throw new Error(`Extra-seat purchase exceeds the plan's seat cap at settlement (${currentCapacity} + ${seats} > ${planDefSeat.includedSeats + planDefSeat.maxExtraSeats}); settlement refused.`);
+    const includedSeats = seatPlanVersion?.includedSeats ?? planDefSeat.includedSeats;
+    const maxExtraSeats = seatPlanVersion?.maxExtraSeats ?? planDefSeat.maxExtraSeats;
+    const currentCapacity = typeof sub.seatLimit === 'number' ? sub.seatLimit : includedSeats;
+    if (currentCapacity + seats > includedSeats + maxExtraSeats) throw new Error(`Extra-seat purchase exceeds the plan's seat cap at settlement (${currentCapacity} + ${seats} > ${includedSeats + maxExtraSeats}); settlement refused.`);
     await txDb
       .update(s.subscriptions)
       .set({ seatLimit: sql`${s.subscriptions.seatLimit} + ${seats}`, updatedAt: paidAt })

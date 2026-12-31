@@ -258,7 +258,7 @@ export function createAdminRouter(): Router {
         return;
       }
       const schema = z.object({
-        planKey: z.enum(['professional', 'team', 'network', 'enterprise']),
+        planKey: z.enum(['free', 'professional', 'team', 'network', 'enterprise']),
         billingCycle: z.enum(['monthly', 'annual']).default('annual'),
       });
       const parsed = schema.safeParse(req.body);
@@ -279,6 +279,13 @@ export function createAdminRouter(): Router {
         .where(and(eq(s.planVersions.planKey, parsed.data.planKey), eq(s.planVersions.active, true)))
         .orderBy(desc(s.planVersions.version))
         .limit(1);
+      const [retentionFeature] = activeVersion
+        ? await db
+            .select({ limitValue: s.planFeatures.limitValue })
+            .from(s.planFeatures)
+            .where(and(eq(s.planFeatures.planVersionId, activeVersion.id), eq(s.planFeatures.featureKey, 'retention_days')))
+            .limit(1)
+        : [];
       const [planRow] = await db
         .select({ name: s.plans.name })
         .from(s.plans)
@@ -333,9 +340,13 @@ export function createAdminRouter(): Router {
           monthlyPriceUsd,
           status: 'active',
           // Retiering to a paid plan activates the subscription: clear any trial
-          // window so no trial columns outlive activation.
+          // window so no trial columns outlive activation. Free has no renewal
+          // period or provider subscription reference.
           trialStartAt: null,
           trialEndsAt: null,
+          ...(parsed.data.planKey === 'free'
+            ? { renewsAt: null, cancelAtPeriodEnd: false, cancelledReason: null, paystackSubscriptionCode: null, paystackCustomerCode: null, providerSubscriptionId: null, providerCustomerId: null }
+            : {}),
           updatedAt: new Date(),
         })
         .where(eq(s.subscriptions.organizationId, actor.organizationId))
@@ -355,15 +366,25 @@ export function createAdminRouter(): Router {
       if (orgBefore && orgBefore.planTier !== parsed.data.planKey) {
         const currentDays = orgBefore.retentionDays ?? 365;
         const planKey = parsed.data.planKey as PlanKey;
-        const capDays = planRetentionCapDays(planKey, new Date());
+        const tierDays =
+          typeof retentionFeature?.limitValue === 'number' && retentionFeature.limitValue > 0
+            ? retentionFeature.limitValue
+            : planRetentionCapDays(planKey, new Date());
         let nextDays = clampRetentionDays(planKey, currentDays);
-        if (capDays > currentDays) nextDays = Math.min(capDays, planRetentionCapDays(planKey, new Date()));
+        if (tierDays > currentDays) nextDays = Math.min(tierDays, planRetentionCapDays(planKey, new Date()));
+        else if (tierDays < currentDays) nextDays = Math.max(30, Math.min(nextDays, tierDays));
         if (nextDays !== currentDays) {
           await db
             .update(s.organizations)
             .set({ retentionDays: nextDays, updatedAt: new Date() })
             .where(eq(s.organizations.id, actor.organizationId));
         }
+      }
+      if (parsed.data.planKey === 'free') {
+        await db
+          .update(s.agents)
+          .set({ status: 'paused', updatedAt: new Date() })
+          .where(and(eq(s.agents.organizationId, actor.organizationId), eq(s.agents.status, 'active')));
       }
       // Align usage meters and allowances to the newly selected plan version immediately.
       const usage = await syncUsageLimits(actor.organizationId);

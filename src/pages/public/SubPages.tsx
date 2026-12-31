@@ -678,7 +678,10 @@ export function PricingPage() {
   const plans = catalog?.plans ?? [];
   const currencies = catalog?.currencies ?? [];
   const curDef = currencies.find((c) => c.code === currency) ?? currencies[0];
-  const annualDiscount = plans[0]?.annualDiscountPercent ?? 20;
+  const annualDiscount =
+    plans.find((p) => p.key === 'professional')?.annualDiscountPercent ??
+    plans.find((p) => (p.monthlyUsd ?? 0) > 0)?.annualDiscountPercent ??
+    20;
 
   if (loading) {
     return (
@@ -789,7 +792,7 @@ export function PricingPage() {
             </div>
           </div>
 
-          <div className="grid gap-5 md:grid-cols-2 lg:grid-cols-4">
+          <div className="grid gap-5 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
             {plans.map((p) => {
               const customQuote = p.monthlyUsd == null;
               const isFree = p.monthlyUsd === 0;
@@ -864,7 +867,7 @@ export function PricingPage() {
           </div>
 
           <div className="overflow-x-auto rounded-[6px] border border-[#DFD2C5] bg-white">
-            <table className="w-full min-w-[680px] text-left text-sm">
+            <table className="w-full min-w-[960px] text-left text-sm">
               <thead className="border-b border-[#DFD2C5] bg-[#F5EFE8]">
                 <tr>
                   <th className="px-5 py-4 font-semibold text-[#211B1D]">Capability</th>

@@ -5,7 +5,7 @@ import { appendAuditEvent } from './audit.ts';
 import { emitWebhookEvent } from './webhookDispatcher.ts';
 import { fireAndForget, sendOpsNotificationEmail, sendTrialWillEndEmail, supportOpsEmail } from './email.ts';
 import { disablePaystackSubscription, isPaystackConfigured } from './paystack.ts';
-import { syncSeatsUsed } from './entitlements.ts';
+import { syncSeatsUsed, syncUsageLimits } from './entitlements.ts';
 import { planRetentionCapDays } from '../../domain/entitlements.ts';
 import type { PlanKey } from '../../domain/billingAndTools.ts';
 import { computeAuditEventHash } from '../../domain/securityGuards.ts';
@@ -438,6 +438,16 @@ export async function runLifecycleJobs(now: Date = new Date(), purgesEnabled: bo
             .update(s.organizations)
             .set({ planTier: 'free', retentionDays: Math.min(org?.retentionDays ?? 30, 30), updatedAt: now })
             .where(eq(s.organizations.id, sub.organizationId));
+          // Free includes 0 active agents and lower metered allowances. Pause
+          // active agents and re-align usage rows immediately so the workspace
+          // cannot keep trial-level capacity after the trial ends.
+          await sys
+            .update(s.agents)
+            .set({ status: 'paused', updatedAt: now })
+            .where(and(eq(s.agents.organizationId, sub.organizationId), eq(s.agents.status, 'active')));
+          await syncUsageLimits(sub.organizationId).catch((e) => {
+            result.errors.push(`usage sync after free downgrade ${sub.organizationId}: ${e instanceof Error ? e.message : String(e)}`);
+          });
           await notifyAdmins(sys, sub.organizationId, 'Your trial has ended', 'Your workspace is now on the Free plan. Upgrade any time to restore Pro intelligence and higher allowances.', '/org/billing');
           result.billingTransitions += 1;
           continue;

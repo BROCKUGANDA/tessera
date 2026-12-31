@@ -2,12 +2,13 @@ import { useCallback, useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { ArrowLeft, RefreshCw } from 'lucide-react';
 import { apiJson } from '../../lib/firebase';
-import { formatCurrencyMinor } from '../../domain/billingAndTools';
+import { BILLING_PLANS, PUBLIC_PLAN_KEYS, formatCurrencyMinor, type PlanKey } from '../../domain/billingAndTools';
 import { Alert, Button, Field, Input, PageHeader, Select, Skeleton, StatusLine, Surface, useToast } from '../../components/ui';
 
 interface Overview {
   plans: Array<{ key: string; name: string; active: boolean; isPublic: boolean }>;
   versions: Array<{ id: string; planKey: string; version: number; monthlyPriceUsd: number | null; active: boolean }>;
+  publicPlans?: Array<{ key: string; name: string; monthlyUsd: number | null; includedSeats: number }>;
   subscriptions: Array<{ id: string; organizationId: string; planKey: string; planName: string; status: string; monthlyPriceUsd: number; renewsAt: string | null }>;
   invoices: Array<{ id: string; invoiceNumber: string; organizationId: string; amountMinor: number; currency: string; status: string; issuedAt: string }>;
   wallets: Array<{ organizationId: string; purchasedBalance: number; promotionalBalance: number; grantedBalance: number }>;
@@ -55,6 +56,18 @@ export function CommercialAdminPage() {
   const [contract, setContract] = useState({ organizationId: '', startAt: '', endAt: '', billingCycle: 'annual', currency: 'USD', customPriceMinor: '0', paymentTermsDays: '30', purchaseOrderRef: '', activate: false, featuresJson: '[]' });
   const [partner, setPartner] = useState({ name: '', type: 'referral', commissionPercent: '10', payoutTerms: '' });
   const [listing, setListing] = useState({ providerKey: '', name: '', description: '', pricingModel: 'one_time', priceMinor: '0', currency: 'USD', status: 'pending' });
+  const [versionForm, setVersionForm] = useState({
+    planKey: 'network' as PlanKey,
+    monthlyPriceUsd: '1400',
+    annualDiscountPercent: '20',
+    includedSeats: '50',
+    extraSeatMonthlyUsd: '28',
+    maxExtraSeats: '150',
+    trialDays: '0',
+    reason: '',
+    featuresJson: '[]',
+  });
+  const [savingVersion, setSavingVersion] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -203,6 +216,84 @@ export function CommercialAdminPage() {
     }
   };
 
+  const updatePlan = async (key: string, patch: { isPublic?: boolean; active?: boolean }) => {
+    try {
+      await apiJson(`/api/v1/platform/commercial/plans/${encodeURIComponent(key)}`, {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      });
+      pushToast('Plan updated.', 'ok');
+      await load();
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Plan update failed.', 'danger');
+    }
+  };
+
+  const selectVersionPlan = (key: PlanKey) => {
+    const plan = BILLING_PLANS[key];
+    setVersionForm({
+      planKey: key,
+      monthlyPriceUsd: plan.monthlyUsd == null ? '' : String(plan.monthlyUsd),
+      annualDiscountPercent: key === 'free' || key === 'enterprise' ? '0' : '20',
+      includedSeats: String(plan.includedSeats),
+      extraSeatMonthlyUsd: String(plan.extraSeatMonthlyUsd),
+      maxExtraSeats: String(plan.maxExtraSeats),
+      trialDays: key === 'professional' ? '2' : '0',
+      reason: '',
+      featuresJson: '[]',
+    });
+  };
+
+  const submitPlanVersion = async () => {
+    if (versionForm.reason.trim().length < 3) {
+      pushToast('Provide a reason for the new plan version.', 'danger');
+      return;
+    }
+    let features: unknown;
+    try {
+      features = JSON.parse(versionForm.featuresJson || '[]');
+    } catch {
+      pushToast('Features must be valid JSON.', 'danger');
+      return;
+    }
+    if (!Array.isArray(features)) {
+      pushToast('Features must be a JSON array.', 'danger');
+      return;
+    }
+    const monthlyRaw = versionForm.monthlyPriceUsd.trim();
+    const monthlyPriceUsd = monthlyRaw === '' ? null : Number(monthlyRaw);
+    const nums = {
+      annualDiscountPercent: Number(versionForm.annualDiscountPercent),
+      includedSeats: Number(versionForm.includedSeats),
+      extraSeatMonthlyUsd: Number(versionForm.extraSeatMonthlyUsd),
+      maxExtraSeats: Number(versionForm.maxExtraSeats),
+      trialDays: Number(versionForm.trialDays),
+    };
+    if ((monthlyPriceUsd != null && !Number.isFinite(monthlyPriceUsd)) || Object.values(nums).some((n) => !Number.isFinite(n))) {
+      pushToast('Plan version numbers must be valid.', 'danger');
+      return;
+    }
+    setSavingVersion(true);
+    try {
+      await apiJson(`/api/v1/platform/commercial/plans/${encodeURIComponent(versionForm.planKey)}/versions`, {
+        method: 'POST',
+        body: JSON.stringify({
+          planKey: versionForm.planKey,
+          monthlyPriceUsd,
+          ...nums,
+          reason: versionForm.reason.trim(),
+          features,
+        }),
+      });
+      pushToast('Plan version created.', 'ok');
+      await load();
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Plan version creation failed.', 'danger');
+    } finally {
+      setSavingVersion(false);
+    }
+  };
+
   if (loading) return <div className="space-y-4"><Skeleton className="h-24 w-full" /><Skeleton className="h-80 w-full" /></div>;
   if (error || !data) return <Alert tone="danger" title="Commercial operations unavailable">{error || 'Unable to load.'}</Alert>;
 
@@ -237,8 +328,75 @@ export function CommercialAdminPage() {
 
       {section === 'plans' && (
         <div className="grid gap-4 lg:grid-cols-2">
-          <Surface className="space-y-2"><h2 className="text-sm font-semibold">Plans</h2>{data.plans.map((p) => <div key={p.key} className="flex justify-between border-b border-line py-2 text-xs last:border-0"><span>{p.name} ({p.key})</span><span>{p.isPublic ? 'Public' : 'Grandfathered'} · {p.active ? 'Active' : 'Inactive'}</span></div>)}</Surface>
-          <Surface className="space-y-2"><h2 className="text-sm font-semibold">Plan versions</h2>{data.versions.map((v) => <div key={v.id} className="flex justify-between border-b border-line py-2 text-xs last:border-0"><span>{v.planKey} v{v.version}</span><span>{v.monthlyPriceUsd == null ? 'Custom' : `$${v.monthlyPriceUsd}`} · {v.active ? 'Active' : 'Superseded'}</span></div>)}</Surface>
+          <Surface className="space-y-2">
+            <h2 className="text-sm font-semibold">Plans</h2>
+            {data.plans.map((p) => (
+              <div key={p.key} className="flex flex-wrap items-center justify-between gap-2 border-b border-line py-2 text-xs last:border-0">
+                <span>{p.name} ({p.key})</span>
+                <span className="flex items-center gap-2">
+                  <span>{p.isPublic ? 'Public' : 'Hidden'} · {p.active ? 'Active' : 'Inactive'}</span>
+                  <Button size="sm" variant="secondary" onClick={() => void updatePlan(p.key, { isPublic: !p.isPublic })}>
+                    {p.isPublic ? 'Hide' : 'Publish'}
+                  </Button>
+                  <Button size="sm" variant="secondary" onClick={() => void updatePlan(p.key, { active: !p.active })}>
+                    {p.active ? 'Disable' : 'Enable'}
+                  </Button>
+                </span>
+              </div>
+            ))}
+            {data.publicPlans && (
+              <p className="pt-1 text-[11px] text-ink-muted">
+                Public catalog: {data.publicPlans.map((p) => `${p.name}${p.monthlyUsd == null ? ' (custom)' : p.monthlyUsd === 0 ? ' (free)' : ` $${p.monthlyUsd}/mo`}`).join(' · ')}
+              </p>
+            )}
+          </Surface>
+          <Surface className="space-y-2">
+            <h2 className="text-sm font-semibold">Plan versions</h2>
+            {data.versions.map((v) => (
+              <div key={v.id} className="flex justify-between border-b border-line py-2 text-xs last:border-0">
+                <span>{v.planKey} v{v.version}</span>
+                <span>{v.monthlyPriceUsd == null ? 'Custom' : `$${v.monthlyPriceUsd}`} · {v.active ? 'Active' : 'Superseded'}</span>
+              </div>
+            ))}
+          </Surface>
+          <Surface className="space-y-3 lg:col-span-2">
+            <div>
+              <h2 className="text-sm font-semibold">Create plan version</h2>
+              <p className="text-xs text-ink-muted">Immutable versioning for prices, seats, discounts, trials and feature entitlements. Leave features empty to inherit the active version's entitlements.</p>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              <Field label="Plan">
+                <Select value={versionForm.planKey} onChange={(e) => selectVersionPlan(e.target.value as PlanKey)}>
+                  {PUBLIC_PLAN_KEYS.map((key) => <option key={key} value={key}>{BILLING_PLANS[key].name} ({key})</option>)}
+                </Select>
+              </Field>
+              <Field label="Monthly price USD (blank = custom)">
+                <Input value={versionForm.monthlyPriceUsd} onChange={(e) => setVersionForm({ ...versionForm, monthlyPriceUsd: e.target.value })} placeholder="1400" />
+              </Field>
+              <Field label="Annual discount %">
+                <Input type="number" value={versionForm.annualDiscountPercent} onChange={(e) => setVersionForm({ ...versionForm, annualDiscountPercent: e.target.value })} />
+              </Field>
+              <Field label="Trial days">
+                <Input type="number" value={versionForm.trialDays} onChange={(e) => setVersionForm({ ...versionForm, trialDays: e.target.value })} />
+              </Field>
+              <Field label="Included seats">
+                <Input type="number" value={versionForm.includedSeats} onChange={(e) => setVersionForm({ ...versionForm, includedSeats: e.target.value })} />
+              </Field>
+              <Field label="Extra seat USD/month">
+                <Input type="number" value={versionForm.extraSeatMonthlyUsd} onChange={(e) => setVersionForm({ ...versionForm, extraSeatMonthlyUsd: e.target.value })} />
+              </Field>
+              <Field label="Max extra seats">
+                <Input type="number" value={versionForm.maxExtraSeats} onChange={(e) => setVersionForm({ ...versionForm, maxExtraSeats: e.target.value })} />
+              </Field>
+              <Field label="Reason">
+                <Input value={versionForm.reason} onChange={(e) => setVersionForm({ ...versionForm, reason: e.target.value })} placeholder="Price refresh" />
+              </Field>
+              <Field label="Features JSON (optional)" className="sm:col-span-2 lg:col-span-4">
+                <Input value={versionForm.featuresJson} onChange={(e) => setVersionForm({ ...versionForm, featuresJson: e.target.value })} placeholder='[{"featureKey":"ai_tasks","enabled":true,"limitValue":5000,"unit":"tasks/month"}]' />
+              </Field>
+            </div>
+            <Button loading={savingVersion} onClick={() => void submitPlanVersion()}>Create plan version</Button>
+          </Surface>
         </div>
       )}
 

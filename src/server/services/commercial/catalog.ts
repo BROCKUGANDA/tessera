@@ -39,11 +39,28 @@ export interface PublicPlan extends BillingPlanDef {
   usageLimits: Record<string, number | null>;
 }
 
+export function defaultPlanName(planKey: string): string {
+  switch (planKey) {
+    case 'free':
+      return 'Free';
+    case 'professional':
+      return 'Pro';
+    case 'team':
+      return 'Business';
+    case 'network':
+      return 'Network';
+    case 'enterprise':
+      return 'Enterprise';
+    default:
+      return planKey ? planKey[0].toUpperCase() + planKey.slice(1) : 'Plan';
+  }
+}
+
 function planDefFromVersion(version: PlanVersionWithFeatures, name?: string): BillingPlanDef {
   const free = version.planKey === 'free';
   return {
     key: version.planKey,
-    name: name ?? (version.planKey === 'professional' ? 'Pro' : version.planKey === 'team' ? 'Business' : version.planKey[0].toUpperCase() + version.planKey.slice(1)),
+    name: name ?? defaultPlanName(version.planKey),
     tagline: free ? 'A private discovery workspace for evaluating Tessera.' : '',
     monthlyUsd: version.monthlyPriceUsd,
     includedSeats: version.includedSeats,
@@ -62,6 +79,25 @@ async function loadFeatures(planVersionId: string): Promise<Record<string, PlanF
   );
 }
 
+export async function getPlanVersionById(id: string): Promise<PlanVersionWithFeatures | null> {
+  const [version] = await db.select().from(s.planVersions).where(eq(s.planVersions.id, id)).limit(1);
+  if (!version) return null;
+  const [plan] = await db.select({ name: s.plans.name }).from(s.plans).where(eq(s.plans.key, version.planKey)).limit(1);
+  return {
+    id: version.id,
+    planKey: version.planKey as PlanKey,
+    planName: plan?.name ?? defaultPlanName(version.planKey),
+    version: version.version,
+    monthlyPriceUsd: version.monthlyPriceUsd,
+    annualDiscountPercent: version.annualDiscountPercent,
+    includedSeats: version.includedSeats,
+    extraSeatMonthlyUsd: version.extraSeatMonthlyUsd,
+    maxExtraSeats: version.maxExtraSeats,
+    trialDays: version.trialDays,
+    features: await loadFeatures(version.id),
+  };
+}
+
 export async function getActivePlanVersion(planKey: string): Promise<PlanVersionWithFeatures | null> {
   const [version] = await db
     .select()
@@ -74,7 +110,7 @@ export async function getActivePlanVersion(planKey: string): Promise<PlanVersion
   return {
     id: version.id,
     planKey: version.planKey as PlanKey,
-    planName: plan?.name ?? (version.planKey === 'professional' ? 'Pro' : version.planKey === 'team' ? 'Business' : version.planKey),
+    planName: plan?.name ?? defaultPlanName(version.planKey),
     version: version.version,
     monthlyPriceUsd: version.monthlyPriceUsd,
     annualDiscountPercent: version.annualDiscountPercent,
@@ -180,6 +216,22 @@ export async function createPlanVersion(input: CreatePlanVersionInput): Promise<
       .where(eq(s.planVersions.planKey, input.planKey));
     const version = Number(maxVersion) + 1;
     const id = `pv_${input.planKey}_v${version}`;
+    const [previousActive] = await tx
+      .select({ id: s.planVersions.id })
+      .from(s.planVersions)
+      .where(and(eq(s.planVersions.planKey, input.planKey), eq(s.planVersions.active, true)))
+      .orderBy(desc(s.planVersions.version))
+      .limit(1);
+    const inherited = input.features.length > 0
+      ? input.features
+      : previousActive
+        ? (await tx.select().from(s.planFeatures).where(eq(s.planFeatures.planVersionId, previousActive.id))).map((f) => ({
+            featureKey: f.featureKey,
+            enabled: f.enabled,
+            limitValue: f.limitValue,
+            unit: f.unit,
+          }))
+        : [];
     await tx.update(s.planVersions).set({ active: false }).where(and(eq(s.planVersions.planKey, input.planKey), eq(s.planVersions.active, true)));
     await tx.insert(s.planVersions).values({
       id,
@@ -193,9 +245,9 @@ export async function createPlanVersion(input: CreatePlanVersionInput): Promise<
       trialDays: input.trialDays,
       active: true,
     });
-    if (input.features.length > 0) {
+    if (inherited.length > 0) {
       await tx.insert(s.planFeatures).values(
-        input.features.map((f) => ({
+        inherited.map((f) => ({
           planVersionId: id,
           featureKey: f.featureKey,
           enabled: f.enabled ?? true,
@@ -215,7 +267,7 @@ export async function createPlanVersion(input: CreatePlanVersionInput): Promise<
       extraSeatMonthlyUsd: input.extraSeatMonthlyUsd,
       maxExtraSeats: input.maxExtraSeats,
       trialDays: input.trialDays,
-      features: Object.fromEntries(input.features.map((f) => [f.featureKey, { enabled: f.enabled ?? true, limitValue: f.limitValue ?? null, unit: f.unit ?? '' }])),
+      features: Object.fromEntries(inherited.map((f) => [f.featureKey, { enabled: f.enabled ?? true, limitValue: f.limitValue ?? null, unit: f.unit ?? '' }])),
     };
   });
 }

@@ -22,7 +22,7 @@ import { fireAndForget, sendFounderBillingEventEmail, sendOpsNotificationEmail, 
 import { listUsage, loadEntitlement, syncSeatsUsed } from '../services/entitlements.ts';
 import { activateSubscriptionFromTransaction, chargedUsdFromMinor, disablePaystackSubscription, enablePaystackSubscription, ensurePaystackPlan, expectedRenewalCharge, getPaystackMode, getPaystackSecret, getPaystackWebhookSecret, isPaystackConfigured, livePaystackInitializationAllowed, parsePaystackPlanName, paystackPlanName, periodEndAligned, settleSeatPurchaseTransaction, splitPaystackSubscriptionCode, verifyPaystackTransaction } from '../services/paystack.ts';
 import { getPaymentProvider } from '../services/commercial/paystackProvider.ts';
-import { billingPlanFromVersion, getActivePlanVersion, listCurrencyRates, listPublicPlans, resolveCurrency } from '../services/commercial/catalog.ts';
+import { billingPlanFromVersion, getActivePlanVersion, getPlanVersionById, listCurrencyRates, listPublicPlans, resolveCurrency } from '../services/commercial/catalog.ts';
 import { getCreditPackage, getWallet, grantCredits, listCreditPackages, listCreditTransactions } from '../services/commercial/credits.ts';
 import { generateInvoicePdf, getTaxConfiguration, requestRefund } from '../services/commercial/invoicing.ts';
 import { scheduleDunning } from '../services/commercial/dunning.ts';
@@ -328,7 +328,7 @@ export function createPaystackWebhookHandler() {
               fireAndForget('renewal-cancelled-founder', () => sendOpsNotificationEmail(supportOpsEmail(), `Refused Paystack renewal for cancelled subscription`, reference || eventId, [['Subscription', resolved.subscription.id], ['Reference', reference || '']], `Renewal charge ${reference} refused: subscription is cancelled or scheduled to cancel.`));
               return { status: 200, body: { received: true, rejected: true } };
             }
-            const exp = expectedRenewalCharge(resolved.subscription);
+            const exp = await expectedRenewalCharge(resolved.subscription);
             if (currency !== exp.currency || paid !== exp.amountMinor) { await bypassScope(() => db.update(s.webhookEvents).set({ status: 'rejected', organizationId: resolved.organizationId, payloadSummary: `Rejected renewal ${currency}/${paid}.` }).where(eq(s.webhookEvents.id, eventId))); await recordSecurityEvent({ organizationId: resolved.organizationId, severity: 'medium', eventType: 'billing.renewal_amount_mismatch', summary: `Rejected Paystack renewal ${reference} with unexpected amount/currency; retryable.` }); return { status: 502, body: { received: true, rejected: true, error: 'Renewal amount does not match expected catalog charge; retryable webhook error recorded.' } }; }
             const renewalUsd = chargedUsdFromMinor(paid, currency);
             const [inserted] = await db.insert(s.paystackTransactions).values({ id: `ptx_${crypto.randomBytes(6).toString('hex')}`, organizationId: resolved.organizationId, userId: null, reference, planKey: resolved.subscription.planKey, billingCycle: resolved.subscription.billingCycle, currency: exp.currency, amountMinor: paid, amountUsd: renewalUsd, extraSeats: resolved.subscription.extraSeats, addons: Array.isArray(resolved.subscription.addons) ? resolved.subscription.addons : [], channel: String(data['channel'] || 'card'), status: 'initialized', mode: 'live', gatewayResponse: 'Renewal charge.success received', isDemo: false }).onConflictDoNothing().returning();
@@ -1264,7 +1264,11 @@ export function createBillingRouter(): Router {
         res.status(402).json({ error: 'Extra seats can only be purchased on an active paid subscription.', code: 'SUBSCRIPTION_NOT_ACTIVE' });
         return;
       }
-      const planDef = BILLING_PLANS[(sub.planKey as PlanKey)] ?? BILLING_PLANS.professional;
+      const seatVersion = sub.planVersionId
+        ? await getPlanVersionById(sub.planVersionId)
+        : await getActivePlanVersion(sub.planKey);
+      const planDef = seatVersion ? billingPlanFromVersion(seatVersion) : (BILLING_PLANS[(sub.planKey as PlanKey)] ?? BILLING_PLANS.professional);
+      const annualDiscountPercent = seatVersion?.annualDiscountPercent ?? 20;
       const currentCapacity = typeof sub.seatLimit === 'number' ? sub.seatLimit : planDef.includedSeats;
       const seats = parsed.data.seats;
       if (currentCapacity + seats > planDef.includedSeats + planDef.maxExtraSeats) {
@@ -1279,7 +1283,7 @@ export function createBillingRouter(): Router {
       const remainingMs = Math.max(0, renewsRaw.getTime() - Date.now());
       const fraction = Math.min(1, remainingMs / (periodDays * 86_400_000));
       const monthsRemaining = fraction * monthsOfCycle;
-      const seatMonthly = cycle === 'annual' ? Math.round(planDef.extraSeatMonthlyUsd * 0.8) : planDef.extraSeatMonthlyUsd;
+      const seatMonthly = cycle === 'annual' ? Math.round(planDef.extraSeatMonthlyUsd * (1 - annualDiscountPercent / 100)) : planDef.extraSeatMonthlyUsd;
       const proratedUsd = Math.max(1, Math.round(seats * seatMonthly * monthsRemaining));
       const cur = CURRENCIES[(sub.currency || 'USD') as CurrencyCode] ?? CURRENCIES.USD;
       const settlementCurrency = cur.paystackSupported ? cur.code : 'USD';

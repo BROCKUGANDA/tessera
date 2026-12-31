@@ -17,7 +17,7 @@ import {
   type PlanFeature,
 } from '../../../domain/entitlements.ts';
 import { subscriptionKeepsAccess, trialActive, trialEntitlementPlanKey } from '../../../domain/subscriptionAccess.ts';
-import { getActivePlanVersion, type PlanVersionWithFeatures } from './catalog.ts';
+import { defaultPlanName, getActivePlanVersion, type PlanVersionWithFeatures } from './catalog.ts';
 
 export interface ResolvedFeature {
   enabled: boolean;
@@ -79,7 +79,7 @@ export async function resolveEntitlements(organizationId: string): Promise<Resol
         version = {
           id: row.id,
           planKey: row.planKey as PlanKey,
-          planName: row.planKey === 'professional' ? 'Pro' : row.planKey === 'team' ? 'Business' : row.planKey,
+          planName: defaultPlanName(row.planKey),
           version: row.version,
           monthlyPriceUsd: row.monthlyPriceUsd,
           annualDiscountPercent: row.annualDiscountPercent,
@@ -134,7 +134,7 @@ export async function resolveEntitlements(organizationId: string): Promise<Resol
     const seatLimit = typeof sub.seatLimit === 'number' ? Math.min(sub.seatLimit, maxSeats) : maxSeats;
     return {
       planKey: effectivePlanKey,
-      planName: trialActive(sub) ? 'Trial - Pro' : (sub.planName || version?.planName || effectivePlanKey),
+      planName: trialActive(sub) ? 'Trial - Pro' : (sub.planName || version?.planName || defaultPlanName(effectivePlanKey)),
       planVersionId: version?.id ?? sub.planVersionId ?? null,
       subscriptionStatus: sub.status,
       addons,
