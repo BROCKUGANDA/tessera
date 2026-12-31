@@ -17,7 +17,7 @@
 | # | Plan condition | Implementation evidence | Automated verification | Status |
 |---|---|---|---|---|
 | 0.1 | Forward-only migrations with checksum ledger; no editing applied migrations | `scripts/migrate.mjs`, `scripts/migrations/` (41 applied locally) | `scripts/migration-baseline.test.mjs` (schema↔migration coverage + checksum rules) | Verified (in-repo) |
-| 0.2 | Tenant isolation via RLS; least-privilege runtime role; platform reads explicitly scoped | `scripts/apply-rls.mjs` (87 tenant tables locally), `src/db/tenant.ts`, platform-read table set | RLS tests in suite; production proof dated 2026-12-22 in [scorecard](./COMMERCIAL_READINESS_SCORECARD.md) | Partial — production re-proof predates tables added after 2026-12-22 (`customer_cohort_snapshots`, request-slot changes); needs a fresh production verify |
+| 0.2 | Tenant isolation via RLS; least-privilege runtime role; platform reads explicitly scoped | `scripts/apply-rls.mjs` (87 tenant tables locally), `src/db/tenant.ts`, platform-read table set | RLS tests in suite; **fresh-database re-proof 2026-12-31**: from-scratch migrations + HEAD apply-rls/verify-rls as a least-privilege role — 142 tables, 123 RLS-enabled, 124 policies, 87 tenant + 20 child checked, `passed:true` (see [RLS_REPROOF_LOCAL_2026-12-31.md](../audits/RLS_REPROOF_LOCAL_2026-12-31.md)); production proof dated 2026-12-22 in [scorecard](./COMMERCIAL_READINESS_SCORECARD.md) | Partial — local fresh-DB posture fully re-proven incl. post-2026-12-22 tables; production re-proof after migrations `20270121`–`20270125` remains an external operational step |
 | 0.3 | Local quality gates (lint/build/tests/secret scan) | `package.json` scripts | All four pass at baseline above | Verified (in-repo) |
 
 ## Financial correctness
