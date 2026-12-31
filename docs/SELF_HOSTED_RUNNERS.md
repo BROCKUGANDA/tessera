@@ -90,5 +90,8 @@ sudo -u runner /opt/actions-runner/run.sh --once   # foreground diagnostics afte
   use repository/organization secrets and environment protection for any
   sensitive jobs.
 - GitHub Actions must be enabled for the repository (`Settings → Actions →
-  General`) and the GitHub account must not be billing-locked; otherwise queued
-  workflow runs do not start even when the runner is online.
+  General`). Hosted-runner jobs can be blocked by a GitHub billing lock, while
+  jobs targeting this self-hosted runner still execute on UpCloud.
+- Before registering a runner, cancel stale queued runs from removed workflows
+  (for example old Deploy runs); they can start as soon as a runner with matching
+  labels comes online.
