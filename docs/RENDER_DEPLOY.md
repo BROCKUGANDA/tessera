@@ -14,6 +14,7 @@
    - `npm run build` emits `dist/client` (static + client assets) and `dist/server` (SSR bundle).
    - Public marketing routes are server-rendered and hydrated; auth/app/org/platform/checkout routes keep the CSR shell.
    - Pushing to `main` triggers Render auto-deploy; there is no active self-hosted deploy workflow.
+   - Automated version-bump commits on `main` carry `[skip render]` (and `[skip ci]`), so Render does not deploy them. Versioning, tags, GitHub Releases and the GHCR container image are documented in `docs/RELEASING.md`.
 
 ## Environment variables required
 See `.env.example`. Critical:
