@@ -2200,6 +2200,27 @@ export const subscriptionMovements = pgTable(
   ],
 );
 
+export const providerReconciliationRuns = pgTable(
+  'provider_reconciliation_runs',
+  {
+    id: text('id').primaryKey(),
+    provider: text('provider').notNull().default('paystack'),
+    windowFrom: timestamp('window_from').notNull(),
+    windowTo: timestamp('window_to').notNull(),
+    reconciledAt: timestamp('reconciled_at').notNull().defaultNow(),
+    reconciled: boolean('reconciled').notNull(),
+    localSettled: integer('local_settled').notNull().default(0),
+    remoteSettled: integer('remote_settled').notNull().default(0),
+    matched: integer('matched').notNull().default(0),
+    feeComparable: integer('fee_comparable').notNull().default(0),
+    feeUnknown: integer('fee_unknown').notNull().default(0),
+    summary: jsonb('summary').$type<Record<string, unknown>>().notNull().default({}),
+    createdBy: text('created_by').notNull().default(''),
+    createdAt: timestamp('created_at').notNull().defaultNow(),
+  },
+  (t) => [index('idx_provider_reconciliation_runs_reconciled').on(t.reconciledAt)],
+);
+
 export const dunningAttempts = pgTable(
   'dunning_attempts',
   {

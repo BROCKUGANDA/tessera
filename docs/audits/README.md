@@ -14,6 +14,7 @@ These reports were consolidated from the repository root to keep the top level n
 | [Revenue Intelligence measurement window (2026-12-31)](./REVENUE_INTELLIGENCE_WINDOW_2026-12-31.md) | Consistent 30-day feature analytics, demo exclusion, adoption and unit economics, ARPA, and explicit metric limits |
 | [Subscription movement ledger (2026-12-31)](./SUBSCRIPTION_MOVEMENTS_2026-12-31.md) | Transactional before/after MRR facts from central lifecycle paths, month-to-date waterfall and explicit partial-coverage limits |
 | [Provider fee-aware reconciliation (2026-12-31)](./PROVIDER_FEE_RECONCILIATION_2026-12-31.md) | Fee evidence comparison, missing-fee detection, verified-unknown reporting and reconciliation CLI coverage |
+| [Persisted reconciliation reports (2026-12-31)](./RECONCILIATION_REPORTS_2026-12-31.md) | Platform-only report table, CLI persistence, fee/coverage visibility and admin reconciliation tab |
 | [Business modules audit](./BUSINESS_MODULES_AUDIT.md) | Original commercial module gap plan (superseded by the hardening audit) |
 | [Security review (2026-12-31)](./SECURITY_REVIEW_2026-12-31.md) | Independent adversarial commercial-launch review (snapshot + final addendum) |
 | [Commercial readiness](./AUDIT_COMMERCIAL_READINESS.md) | Broad application hardening and residual prerequisites |

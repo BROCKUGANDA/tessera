@@ -34,5 +34,5 @@ No live Paystack API call was made and no provider statement was imported. The e
 
 - Subscription checkout, credit-pack, marketplace, extra-seat and automatic top-up settlement capture verified fees when the provider supplies them. Synthetic sandbox completions have no real provider fee and remain legitimately unknown. Live confirmation of Paystack's fee fields and all provider-specific branches is still required.
 - Provider settlement/payout references, actual net settled amounts, and statement import are not reconciled beyond totals.
-- Reconciliation output is CLI JSON, not a persisted finance report or admin workspace.
+- Reconciliation runs are now persisted and exposed in the admin Reconciliation tab; see [RECONCILIATION_REPORTS_2026-12-31.md](./RECONCILIATION_REPORTS_2026-12-31.md). Retention, scheduling, alerting and exports remain open.
 - Revenue recognition, live provider certification, and external launch evidence remain open.

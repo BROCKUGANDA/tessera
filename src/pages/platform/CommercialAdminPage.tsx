@@ -101,6 +101,21 @@ interface Overview {
     evidenceRef?: string;
     resolutionNote?: string;
   }>;
+  reconciliationRuns?: Array<{
+    id: string;
+    provider: string;
+    windowFrom: string;
+    windowTo: string;
+    reconciledAt: string;
+    reconciled: boolean;
+    localSettled: number;
+    remoteSettled: number;
+    matched: number;
+    feeComparable: number;
+    feeUnknown: number;
+    summary: Record<string, unknown>;
+    createdBy: string;
+  }>;
   provider: { paystackConfigured: boolean; paystackMode: string };
   actor?: { id: string; displayName: string };
 }
@@ -133,6 +148,7 @@ const TABS = [
   { key: 'procurement', label: 'Procurement' },
   { key: 'lifecycle', label: 'Lifecycle & Costs' },
   { key: 'analytics', label: 'Revenue Analytics' },
+  { key: 'reconciliation', label: 'Reconciliation' },
   { key: 'operations', label: 'Dunning & Webhooks' },
   { key: 'ledger', label: 'Ledger' },
 ];
@@ -2447,6 +2463,48 @@ export function CommercialAdminPage() {
             <Alert tone="info" title="No analytics yet">Analytics will appear after commercial activity is recorded.</Alert>
           )}
         </div>
+      )}
+
+      {section === 'reconciliation' && (
+        <Surface className="space-y-3">
+          <h2 className="text-sm font-semibold text-ink">Provider reconciliation runs</h2>
+          <p className="text-xs text-ink-muted">
+            Persisted reports from the finance reconciliation command. Each run compares settled local transactions with the provider window, including verified fee evidence. A run with mismatches stays visible so finance can investigate; an empty list means no run has been persisted yet.
+          </p>
+          {(data.reconciliationRuns ?? []).length === 0 ? (
+            <p className="text-xs text-ink-muted">No reconciliation runs recorded. Run <code>npm run finance:reconcile</code> on an operator machine with database and Paystack credentials.</p>
+          ) : (data.reconciliationRuns ?? []).map((run) => {
+            const summary = run.summary as {
+              mismatches?: Array<{ reference: string; type: string; localAmountMinor?: number; remoteAmountMinor?: number; localFeeMinor?: number; remoteFeeMinor?: number }>;
+              transfers?: { count?: number; totalMinor?: number; currencies?: Record<string, number> };
+              feeComparable?: number;
+              feeUnknown?: number;
+            };
+            return (
+              <div key={run.id} className="space-y-2 border-b border-line py-3 text-xs last:border-0">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="min-w-0 break-words font-medium text-ink">{run.provider} · window {dateLabel(run.windowFrom)} → {dateLabel(run.windowTo)} · recorded {dateLabel(run.reconciledAt)}</span>
+                  <StatusLine tone={run.reconciled ? 'ok' : 'danger'} label={run.reconciled ? 'reconciled' : 'mismatches'} />
+                </div>
+                <p>Local settled {run.localSettled} · provider settled {run.remoteSettled} · matched {run.matched} · fees compared {run.feeComparable} · fees unknown {run.feeUnknown}</p>
+                {summary.transfers && (
+                  <p className="text-ink-muted">Provider transfers in window: {summary.transfers.count ?? 0} · {Object.entries(summary.transfers.currencies ?? {}).map(([currency, amount]) => `${currency} ${(Number(amount) / 100).toFixed(2)}`).join(' · ') || 'no transfer totals'}</p>
+                )}
+                {(summary.mismatches ?? []).length > 0 && (
+                  <div className="space-y-1">
+                    {(summary.mismatches ?? []).map((mismatch, index) => (
+                      <p key={`${mismatch.reference}:${mismatch.type}:${index}`} className="break-all text-tone-danger">
+                        {mismatch.reference} · {mismatch.type}
+                        {mismatch.localAmountMinor !== undefined || mismatch.remoteAmountMinor !== undefined ? ` · local ${mismatch.localAmountMinor ?? '—'} / provider ${mismatch.remoteAmountMinor ?? '—'} minor units` : ''}
+                        {mismatch.localFeeMinor !== undefined || mismatch.remoteFeeMinor !== undefined ? ` · fee local ${mismatch.localFeeMinor ?? 'unknown'} / provider ${mismatch.remoteFeeMinor ?? 'unknown'}` : ''}
+                      </p>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </Surface>
       )}
 
       {section === 'operations' && (

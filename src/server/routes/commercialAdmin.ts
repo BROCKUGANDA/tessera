@@ -315,7 +315,7 @@ export function createCommercialAdminRouter(): Router {
           enterpriseContracts, partners, marketplaceListings, partnerCommissions, partnerPayouts, marketplacePurchases,
           addons, paymentMethods, subscriptionItems, promotionRedemptions, creditAllocations, purchaseOrders,
           costCenters, spendingApprovals, workspaceLicenses, whiteLabelLicenses, acquisitionCosts, pricingRules,
-          currencies, cancellationEvents, lifecycleCampaigns, referralEvents, addOnPurchases, financeResolutions, autoTopupAttempts,
+          currencies, cancellationEvents, lifecycleCampaigns, referralEvents, addOnPurchases, financeResolutions, autoTopupAttempts, reconciliationRuns,
         ] = await Promise.all([
           db.select().from(s.plans).orderBy(s.plans.sortOrder),
           db.select().from(s.planVersions).orderBy(desc(s.planVersions.createdAt)),
@@ -365,6 +365,7 @@ export function createCommercialAdminRouter(): Router {
           db.select().from(s.addOnPurchases).orderBy(desc(s.addOnPurchases.startsAt)).limit(page.limit).offset(page.offset),
           db.select().from(s.financeResolutionRequests).orderBy(desc(s.financeResolutionRequests.requestedAt)).limit(page.limit).offset(page.offset),
           db.select().from(s.creditAutoTopupAttempts).orderBy(desc(s.creditAutoTopupAttempts.createdAt)).limit(page.limit).offset(page.offset),
+          db.select().from(s.providerReconciliationRuns).orderBy(desc(s.providerReconciliationRuns.reconciledAt)).limit(20),
         ]);
         const publicPlans = await listPublicPlans();
         res.json({
@@ -383,6 +384,7 @@ export function createCommercialAdminRouter(): Router {
           adjustments,
           financeResolutions,
           autoTopupAttempts,
+          reconciliationRuns,
           enterpriseContracts,
           partners,
           marketplaceListings,

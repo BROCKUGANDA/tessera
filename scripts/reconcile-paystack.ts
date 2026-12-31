@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import crypto from 'node:crypto';
 import pg from 'pg';
 import { reconcilePaystackSettlements, type SettlementRecord } from '../src/domain/financeReconciliation.ts';
 
@@ -18,9 +19,9 @@ function argValue(prefix: string): string | undefined {
 }
 
 const argvFlagsReconcile = process.argv.slice(2);
-const unknownReconcile = argvFlagsReconcile.filter((a) => !a.startsWith('--from=') && !a.startsWith('--to='));
+const unknownReconcile = argvFlagsReconcile.filter((a) => !a.startsWith('--from=') && !a.startsWith('--to=') && a !== '--no-persist' && a !== '--persist');
 if (unknownReconcile.length > 0) {
-  console.error(`reconcile-paystack.ts: unknown argument(s) ${unknownReconcile.join(', ')}; usage: npm run finance:reconcile -- [--from=YYYY-MM-DD] [--to=YYYY-MM-DD]`);
+  console.error(`reconcile-paystack.ts: unknown argument(s) ${unknownReconcile.join(', ')}; usage: npm run finance:reconcile -- [--from=YYYY-MM-DD] [--to=YYYY-MM-DD] [--no-persist]`);
   process.exit(1);
 }
 
@@ -158,7 +159,7 @@ async function main(): Promise<void> {
       console.error('Paystack transfer reconciliation failed:', err instanceof Error ? err.message : err);
     }
     const summary = reconcilePaystackSettlements(local, remote);
-    const output = {
+    const output: Record<string, unknown> = {
       reconciledAt: new Date().toISOString(),
       window: { from: from.toISOString(), to: to.toISOString() },
       localRows: local.length,
@@ -172,6 +173,29 @@ async function main(): Promise<void> {
       })),
       ...summary,
     };
+    if (!argvFlagsReconcile.includes('--no-persist')) {
+      const runId = `recon_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+      try {
+        await client.query(
+          `INSERT INTO provider_reconciliation_runs
+             (id, provider, window_from, window_to, reconciled_at, reconciled, local_settled, remote_settled, matched, fee_comparable, fee_unknown, summary, created_by)
+           VALUES ($1, 'paystack', $2, $3, now(), $4, $5, $6, $7, $8, $9, $10::jsonb, 'reconcile-paystack CLI')`,
+          [
+            runId, from, to, summary.reconciled, summary.localSettled, summary.remoteSettled, summary.matched,
+            summary.feeComparable ?? 0, summary.feeUnknown ?? 0, JSON.stringify(output),
+          ],
+        );
+        output.persisted = true;
+        output.runId = runId;
+      } catch (err) {
+        output.persisted = false;
+        output.persistError = err instanceof Error ? err.message.slice(0, 240) : 'Unable to persist reconciliation run.';
+        process.exitCode = 1;
+      }
+    } else {
+      output.persisted = false;
+      output.persistSkipped = true;
+    }
     console.log(JSON.stringify(output, null, 2));
     if (!summary.reconciled) process.exitCode = 1;
   } finally {
