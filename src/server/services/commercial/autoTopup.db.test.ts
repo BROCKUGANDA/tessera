@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { pool, withSystemDb } from '../../../db/index.ts';
 import type { PaymentProvider } from './paymentProvider.ts';
-import { executeAutoTopupForOrganization, saveAutoTopupMandate } from './autoTopup.ts';
+import { executeAutoTopupForOrganization, resolveAutoTopupAttempt, saveAutoTopupMandate } from './autoTopup.ts';
 
 const dbTestsEnabled = process.env['TESSERA_DB_TESTS'] === '1';
 
@@ -93,6 +93,22 @@ test('auto top-up requires explicit consent, charges once at threshold, and post
     assert.equal(blocked.status, 'skipped');
     assert.equal(blocked.reason, 'unresolved_attempt_exists');
     assert.equal(calls, 2, 'an unresolved attempt must block a second automatic charge');
+    const unknownAttempt = await pool.query(`SELECT id FROM credit_auto_topup_attempts WHERE organization_id = $1 AND status = 'unknown'`, [orgId]);
+    const resolved = await withSystemDb(() => resolveAutoTopupAttempt({
+      attemptId: unknownAttempt.rows[0]?.id,
+      action: 'confirm_succeeded',
+      evidenceRef: `provider-ref-${suffix}`,
+      note: 'Verified successful charge in provider dashboard',
+      actorUserId: null,
+      actorLabel: 'Finance test',
+    }));
+    assert.equal(resolved.status, 'succeeded');
+    assert.equal(resolved.evidenceRef, `provider-ref-${suffix}`);
+    const walletAfterResolution = await pool.query(`SELECT purchased_balance FROM credit_wallets WHERE organization_id = $1`, [orgId]);
+    assert.equal(walletAfterResolution.rows[0]?.purchased_balance, 100, 'confirmed unknown charge grants exactly its snapshotted credits');
+    const grants = await pool.query(`SELECT count(*)::text AS count FROM credit_transactions WHERE organization_id = $1 AND kind = 'purchase'`, [orgId]);
+    assert.equal(grants.rows[0]?.count, '2');
+    assert.equal(calls, 2, 'resolution must not call the provider again');
 
     // Disabling revokes consent for future attempts without deleting history.
     const disabled = await withSystemDb(() => saveAutoTopupMandate({ organizationId: orgId, actorUserId: userId, enabled: false, consent: false }));

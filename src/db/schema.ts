@@ -2162,6 +2162,11 @@ export const creditAutoTopupAttempts = pgTable(
     periodLabel: text('period_label').notNull(),
     createdAt: timestamp('created_at').notNull().defaultNow(),
     completedAt: timestamp('completed_at'),
+    resolvedByUserId: text('resolved_by_user_id').references(() => users.id, { onDelete: 'set null' }),
+    resolvedByLabel: text('resolved_by_label'),
+    resolvedAt: timestamp('resolved_at'),
+    evidenceRef: text('evidence_ref').notNull().default(''),
+    resolutionNote: text('resolution_note').notNull().default(''),
   },
   (t) => [
     uniqueIndex('uq_credit_auto_topup_open_attempt').on(t.organizationId).where(sql`status IN ('pending', 'unknown')`),

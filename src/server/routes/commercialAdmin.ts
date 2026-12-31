@@ -18,6 +18,7 @@ import { getCancellationAnalytics, getCommercialAnalytics } from '../services/co
 import { computeCustomerHealthScores } from '../services/commercial/health.ts';
 import { isMarketplaceGrantableFeatureKey } from '../../domain/entitlements.ts';
 import { fulfilMarketplacePurchaseInTransaction, revokeMarketplaceEntitlementInTransaction } from '../services/commercial/marketplaceFulfilment.ts';
+import { AutoTopupResolutionError, resolveAutoTopupAttempt } from '../services/commercial/autoTopup.ts';
 
 async function requireStepUp(req: AuthedRequest, res: { status: (code: number) => { json: (body: unknown) => void } }): Promise<boolean> {
   const actor = req.actor!;
@@ -304,7 +305,7 @@ export function createCommercialAdminRouter(): Router {
           enterpriseContracts, partners, marketplaceListings, partnerCommissions, partnerPayouts, marketplacePurchases,
           addons, paymentMethods, subscriptionItems, promotionRedemptions, creditAllocations, purchaseOrders,
           costCenters, spendingApprovals, workspaceLicenses, whiteLabelLicenses, acquisitionCosts, pricingRules,
-          currencies, cancellationEvents, lifecycleCampaigns, referralEvents, addOnPurchases, financeResolutions,
+          currencies, cancellationEvents, lifecycleCampaigns, referralEvents, addOnPurchases, financeResolutions, autoTopupAttempts,
         ] = await Promise.all([
           db.select().from(s.plans).orderBy(s.plans.sortOrder),
           db.select().from(s.planVersions).orderBy(desc(s.planVersions.createdAt)),
@@ -353,6 +354,7 @@ export function createCommercialAdminRouter(): Router {
           db.select().from(s.referralEvents).orderBy(desc(s.referralEvents.occurredAt)).limit(page.limit).offset(page.offset),
           db.select().from(s.addOnPurchases).orderBy(desc(s.addOnPurchases.startsAt)).limit(page.limit).offset(page.offset),
           db.select().from(s.financeResolutionRequests).orderBy(desc(s.financeResolutionRequests.requestedAt)).limit(page.limit).offset(page.offset),
+          db.select().from(s.creditAutoTopupAttempts).orderBy(desc(s.creditAutoTopupAttempts.createdAt)).limit(page.limit).offset(page.offset),
         ]);
         const publicPlans = await listPublicPlans();
         res.json({
@@ -370,6 +372,7 @@ export function createCommercialAdminRouter(): Router {
           coupons,
           adjustments,
           financeResolutions,
+          autoTopupAttempts,
           enterpriseContracts,
           partners,
           marketplaceListings,
@@ -718,6 +721,51 @@ export function createCommercialAdminRouter(): Router {
         }
         console.error('POST /platform/commercial/finance-resolutions/:id/decision failed:', err instanceof Error ? err.message : err);
         res.status(500).json({ error: 'Unable to decide finance resolution request.' });
+      }
+    });
+  });
+
+  router.post('/platform/commercial/auto-topup/attempts/:id/resolve', requireRole('platform_admin'), async (req: AuthedRequest, res) => {
+    await platformQuery(async () => {
+      try {
+        if (!(await requireStepUp(req, res))) return;
+        if (!rejectSandboxPlatformWrite(req, res)) return;
+        const actor = req.actor!;
+        const parsed = z.object({
+          action: z.enum(['confirm_succeeded', 'confirm_failed']),
+          evidenceRef: z.string().trim().min(3).max(400),
+          note: z.string().trim().min(3).max(400),
+        }).safeParse(req.body);
+        if (!parsed.success) {
+          res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid auto top-up resolution.' });
+          return;
+        }
+        const result = await resolveAutoTopupAttempt({
+          attemptId: String(req.params.id || ''),
+          action: parsed.data.action,
+          evidenceRef: parsed.data.evidenceRef,
+          note: parsed.data.note,
+          actorUserId: actor.userId,
+          actorLabel: actor.displayName,
+        });
+        await appendAuditEvent({
+          organizationId: result.organizationId,
+          actorUserId: actor.userId,
+          actorLabel: actor.displayName,
+          action: `commercial.auto_topup_${parsed.data.action}`,
+          resourceType: 'credit_auto_topup_attempt',
+          resourceId: result.id,
+          summary: `Finance resolved auto top-up attempt ${result.reference} as ${result.status}; evidence ${parsed.data.evidenceRef}. ${parsed.data.note}`,
+          correlationId: req.correlationId,
+        });
+        res.json({ attempt: result });
+      } catch (err) {
+        if (err instanceof AutoTopupResolutionError) {
+          res.status(err.status).json({ error: err.message, code: err.code });
+          return;
+        }
+        console.error('POST /platform/commercial/auto-topup/attempts/:id/resolve failed:', err instanceof Error ? err.message : err);
+        res.status(500).json({ error: 'Unable to resolve auto top-up attempt.' });
       }
     });
   });

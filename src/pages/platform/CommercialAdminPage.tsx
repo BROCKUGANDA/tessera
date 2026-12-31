@@ -86,6 +86,21 @@ interface Overview {
     decidedByLabel: string | null;
     decidedAt: string | null;
   }>;
+  autoTopupAttempts?: Array<{
+    id: string;
+    organizationId: string;
+    reference: string;
+    credits: number;
+    amountMinor: number;
+    currency: string;
+    status: string;
+    providerResponse: string;
+    createdAt: string;
+    resolvedByLabel?: string | null;
+    resolvedAt?: string | null;
+    evidenceRef?: string;
+    resolutionNote?: string;
+  }>;
   provider: { paystackConfigured: boolean; paystackMode: string };
   actor?: { id: string; displayName: string };
 }
@@ -333,6 +348,11 @@ export function CommercialAdminPage() {
   const [resolutionNote, setResolutionNote] = useState('');
   const [resolutionError, setResolutionError] = useState<string | null>(null);
   const [resolutionBusy, setResolutionBusy] = useState(false);
+  const [topupTarget, setTopupTarget] = useState<{ id: string; action: 'confirm_succeeded' | 'confirm_failed'; organizationId: string; reference: string; credits: number; amountMinor: number; currency: string } | null>(null);
+  const [topupEvidence, setTopupEvidence] = useState('');
+  const [topupNote, setTopupNote] = useState('');
+  const [topupError, setTopupError] = useState<string | null>(null);
+  const [topupBusy, setTopupBusy] = useState(false);
 
   /**
    * Single entry point for every commercial-admin mutation. It always attaches
@@ -1324,6 +1344,33 @@ export function CommercialAdminPage() {
     }
   };
 
+  const submitTopupResolution = async () => {
+    if (!topupTarget || topupBusy) return;
+    setTopupError(null);
+    if (topupEvidence.trim().length < 3 || topupNote.trim().length < 3) {
+      setTopupError('Enter the provider evidence reference and a resolution note.');
+      return;
+    }
+    if (!mfaReady) {
+      setTopupError('Enter the current 6–8 digit authenticator code at the top of the page first.');
+      return;
+    }
+    setTopupBusy(true);
+    try {
+      await mutate(`/api/v1/platform/commercial/auto-topup/attempts/${encodeURIComponent(topupTarget.id)}/resolve`, {
+        method: 'POST',
+        body: JSON.stringify({ action: topupTarget.action, evidenceRef: topupEvidence.trim(), note: topupNote.trim() }),
+      }, mfaCode.trim());
+      pushToast(topupTarget.action === 'confirm_succeeded' ? 'Confirmed auto top-up charge settled and credits granted.' : 'Attempt recorded as failed; no credits granted.', 'ok');
+      setTopupTarget(null);
+      await load();
+    } catch (err) {
+      setTopupError(describeCommercialError(err, 'Unable to resolve auto top-up attempt.'));
+    } finally {
+      setTopupBusy(false);
+    }
+  };
+
   if (loading && !data) {
     return (
       <div className="space-y-4">
@@ -1583,6 +1630,26 @@ export function CommercialAdminPage() {
             <h3 className="pt-2 text-xs font-semibold text-ink">Recent add-on purchases</h3>
             {(data.addOnPurchases ?? []).length === 0 ? <p className="text-xs text-ink-muted">No add-on purchases yet.</p> : (data.addOnPurchases ?? []).map((p) => (
               <div key={p.id} className="flex flex-wrap justify-between gap-2 border-b border-line py-2 text-xs last:border-0"><span className="min-w-0 break-words">{p.organizationId} · {p.addonKey}</span><StatusLine tone={statusTone(p.status)} label={p.status} /></div>
+            ))}
+          </Surface>
+          <Surface className="space-y-2 lg:col-span-2">
+            <h2 className="text-sm font-semibold text-ink">Automatic top-up attempts</h2>
+            <p className="text-xs text-ink-muted">An unknown attempt has blocked further automatic charges for that organisation and granted no credits. Verify the charge in the provider dashboard or settlement statement, then resolve it here. Confirming success grants the snapshotted credits and posts the balanced cash/deferred-revenue entry atomically; confirming failure closes the attempt without granting credits.</p>
+            {(data.autoTopupAttempts ?? []).length === 0 ? <p className="text-xs text-ink-muted">No automatic top-up attempts.</p> : (data.autoTopupAttempts ?? []).map((a) => (
+              <div key={a.id} className="space-y-1 border-b border-line py-2 text-xs last:border-0">
+                <div className="flex flex-wrap justify-between gap-2">
+                  <span className="min-w-0 break-all">{a.status} · {a.organizationId} · {a.reference}</span>
+                  <span>{a.credits.toLocaleString()} credits · {formatCurrencyMinor(a.amountMinor, a.currency)}</span>
+                </div>
+                {a.providerResponse && <p className="break-words text-ink-muted">{a.providerResponse}</p>}
+                {a.status === 'unknown' && (
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    <Button size="sm" variant="secondary" onClick={() => { setTopupTarget({ id: a.id, action: 'confirm_succeeded', organizationId: a.organizationId, reference: a.reference, credits: a.credits, amountMinor: a.amountMinor, currency: a.currency }); setTopupEvidence(''); setTopupNote(''); setTopupError(null); }}>Confirm charge succeeded…</Button>
+                    <Button size="sm" variant="ghost" onClick={() => { setTopupTarget({ id: a.id, action: 'confirm_failed', organizationId: a.organizationId, reference: a.reference, credits: a.credits, amountMinor: a.amountMinor, currency: a.currency }); setTopupEvidence(''); setTopupNote(''); setTopupError(null); }}>Confirm charge failed…</Button>
+                  </div>
+                )}
+                {a.resolutionNote && <p className="break-words text-ink-muted">Resolved{a.resolvedByLabel ? ` by ${a.resolvedByLabel}` : ''}: {a.resolutionNote} (evidence {a.evidenceRef})</p>}
+              </div>
             ))}
           </Surface>
         </div>
@@ -2389,6 +2456,40 @@ export function CommercialAdminPage() {
           ))}
         </Surface>
       )}
+
+      {/* Auto top-up unknown outcome resolution — MFA-authorized, audited. */}
+      <Dialog
+        open={Boolean(topupTarget)}
+        onClose={() => { if (!topupBusy) setTopupTarget(null); }}
+        title={topupTarget?.action === 'confirm_succeeded' ? 'Confirm automatic top-up charge succeeded' : 'Confirm automatic top-up charge failed'}
+        description={topupTarget?.action === 'confirm_succeeded'
+          ? 'Only confirm after verifying the successful charge in Paystack. This grants the snapshotted credits and posts the cash/deferred-revenue entry in one transaction.'
+          : 'Only confirm when provider evidence shows the charge did not succeed. No credits are granted; the attempt remains in history.'}
+        footer={
+          <>
+            <Button variant="ghost" disabled={topupBusy} onClick={() => setTopupTarget(null)}>Cancel</Button>
+            <Button variant={topupTarget?.action === 'confirm_succeeded' ? 'danger' : 'secondary'} loading={topupBusy} onClick={() => void submitTopupResolution()}>
+              {topupTarget?.action === 'confirm_succeeded' ? 'Confirm and grant credits' : 'Confirm failed'}
+            </Button>
+          </>
+        }
+      >
+        {topupTarget && (
+          <div className="space-y-3">
+            <Alert tone="warn" title="Provider evidence required">
+              {topupTarget.organizationId} · {topupTarget.reference} · {topupTarget.credits} credits · {formatCurrencyMinor(topupTarget.amountMinor, topupTarget.currency)}.
+            </Alert>
+            <Field label="Evidence reference (required)" hint="Provider dashboard case, transaction reference, or settlement statement.">
+              <Input value={topupEvidence} onChange={(e) => setTopupEvidence(e.target.value)} maxLength={400} />
+            </Field>
+            <Field label="Resolution note (required)">
+              <Textarea rows={3} value={topupNote} onChange={(e) => setTopupNote(e.target.value)} maxLength={400} />
+            </Field>
+            <p className="text-xs text-ink-muted">Uses the current MFA step-up code entered at the top of the page.</p>
+            {topupError && <p role="alert" className="text-xs leading-relaxed text-tone-danger">{topupError}</p>}
+          </div>
+        )}
+      </Dialog>
 
       {/* Finance resolution request — proposal only; another admin must decide. */}
       <Dialog
