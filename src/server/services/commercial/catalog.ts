@@ -89,13 +89,13 @@ function highlightsForVersion(version: PlanVersionWithFeatures): string[] {
   } else if (version.planKey === 'professional') {
     out.push('Blind mutual-consent rooms', '7-signal explainable matching', 'Templates, meetings & .ics export');
   }
+  if (has('samlScim')) out.push('SAML 2.0 + SCIM 2.0 provisioning');
+  if (has('oidcSso')) out.push('OIDC SSO readiness');
+  if (has('complianceWorkbench')) out.push('Compliance readiness workbench');
+  if (has('curatedSalonsReferrals')) out.push('Curated salons & referral links');
   if (has('csvVcardImport')) out.push('Shared org graph & CSV/vCard import');
   if (has('a2aGatewayAllowlist')) out.push('Allowlisted A2A gateway');
   if (has('apiKeysWebhooks')) out.push('API keys & signed webhooks');
-  if (has('complianceWorkbench')) out.push('Compliance readiness workbench');
-  if (has('oidcSso')) out.push('OIDC SSO readiness');
-  if (has('samlScim')) out.push('SAML 2.0 + SCIM 2.0 provisioning');
-  if (has('curatedSalonsReferrals')) out.push('Curated salons & referral links');
   if (out.length === 0) {
     return [...(BILLING_PLANS[version.planKey]?.highlights ?? [])];
   }
