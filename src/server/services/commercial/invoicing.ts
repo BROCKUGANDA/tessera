@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import PDFDocument from 'pdfkit';
-import { and, desc, eq, sql } from 'drizzle-orm';
+import { and, desc, eq, like, sql } from 'drizzle-orm';
 import { db } from '../../../db/index.ts';
 import * as s from '../../../db/schema.ts';
 import { calculateTax, type TaxConfiguration } from '../../../domain/commercial/tax.ts';
@@ -242,42 +242,135 @@ export async function requestRefund(input: {
   actor?: string | null;
   isDemo?: boolean;
 }): Promise<{ ok: boolean; status: number; message?: string; adjustmentId?: string }> {
-  const [invoice] = await db
-    .select()
-    .from(s.invoices)
-    .where(and(eq(s.invoices.id, input.invoiceId), eq(s.invoices.organizationId, input.organizationId)))
-    .limit(1);
-  if (!invoice) return { ok: false, status: 404, message: 'Invoice not found.' };
-  if (!invoice.paystackReference) return { ok: false, status: 400, message: 'This invoice has no provider payment reference to refund.' };
-  const amount = Math.max(0, Math.round(input.amountMinor ?? Number(invoice.amountPaidMinor || invoice.amountMinor)));
-  if (amount <= 0) return { ok: false, status: 400, message: 'Refund amount must be positive.' };
-  const existing = await db
-    .select()
-    .from(s.billingAdjustments)
-    .where(and(eq(s.billingAdjustments.organizationId, input.organizationId), eq(s.billingAdjustments.reference, invoice.paystackReference), eq(s.billingAdjustments.kind, 'refund')))
-    .limit(1);
-  if (existing[0] && existing[0].amountMinor === amount) {
-    return { ok: true, status: 200, adjustmentId: existing[0].id, message: 'Refund already requested.' };
-  }
-  const provider = getPaymentProvider('paystack');
-  const result = await provider.initiateRefund({ reference: invoice.paystackReference, amountMinor: amount, reason: input.reason });
-  if (!result.ok) return { ok: false, status: 502, message: result.message || 'Provider refund failed.' };
-  const [adjustment] = await db
-    .insert(s.billingAdjustments)
-    .values({
-      id: `bad_${crypto.randomBytes(8).toString('hex')}`,
-      organizationId: input.organizationId,
-      reference: invoice.paystackReference,
-      kind: 'refund',
+  // Request rows persist their idempotency key in paystack_event_id: the
+  // provider's refund webhook only writes provider event ids ("wev_..."), so
+  // this prefix cannot collide. A reservation (status=pending + refundreq: key)
+  // is written BEFORE calling Paystack, so concurrent refund requests see each
+  // other's outstanding amounts and cannot over-refund the paid total.
+  const idempotencyRef = `refundreq:${input.idempotencyKey}`;
+  type Outcome =
+    | { kind: 'not_found' }
+    | { kind: 'no_reference' }
+    | { kind: 'already_requested'; adjustmentId: string; gatewayResponse: string }
+    | { kind: 'fully_refunded' }
+    | { kind: 'invalid_amount' }
+    | { kind: 'exceeds'; remaining: number; paid: number }
+    | { kind: 'reserved'; adjustmentId: string; amount: number; reference: string };
+
+  const outcome: Outcome = await db.transaction(async (tx) => {
+    const [invoice] = await tx
+      .select()
+      .from(s.invoices)
+      .where(and(eq(s.invoices.id, input.invoiceId), eq(s.invoices.organizationId, input.organizationId)))
+      .limit(1);
+    if (!invoice) return { kind: 'not_found' };
+    if (!invoice.paystackReference) return { kind: 'no_reference' };
+    // Serialize all refund requests for this provider payment.
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`refund:${input.organizationId}:${invoice.paystackReference}`}))`);
+    const refundRows = await tx
+      .select()
+      .from(s.billingAdjustments)
+      .where(and(eq(s.billingAdjustments.organizationId, input.organizationId), eq(s.billingAdjustments.reference, invoice.paystackReference), eq(s.billingAdjustments.kind, 'refund')));
+    const sameKey = refundRows.find((row) => row.paystackEventId === idempotencyRef);
+    if (sameKey && sameKey.status !== 'failed') {
+      return { kind: 'already_requested', adjustmentId: sameKey.id, gatewayResponse: sameKey.gatewayResponse || '' };
+    }
+    const paid = Math.max(0, Number(invoice.amountPaidMinor || invoice.amountMinor));
+    // Count provider-confirmed refunds plus our own pending reservations.
+    // Provider "refund.pending" audit rows (pending + a wev_ event id) are not
+    // counted because the processed event either reconciles a reservation or
+    // arrives as its own processed row; counting both would double-count.
+    const committed = refundRows
+      .filter((row) => row.status === 'processed' || (row.status === 'pending' && (row.paystackEventId || '').startsWith('refundreq:')))
+      .reduce((sum, row) => sum + Number(row.amountMinor || 0), 0);
+    const remaining = Math.max(0, paid - committed);
+    if (remaining <= 0) return { kind: 'fully_refunded' };
+    const requested = input.amountMinor != null ? Math.round(input.amountMinor) : remaining;
+    if (!Number.isFinite(requested) || requested <= 0) return { kind: 'invalid_amount' };
+    if (requested > remaining) return { kind: 'exceeds', remaining, paid };
+    const values = {
       status: 'pending',
-      amountMinor: amount,
-      currency: invoice.currency,
+      amountMinor: requested,
       reason: input.reason,
-      gatewayResponse: result.reference || 'Provider refund initiated',
-      isDemo: Boolean(input.isDemo),
-    })
-    .returning();
-  return { ok: true, status: 202, adjustmentId: adjustment.id, message: 'Refund requested; provider confirmation pending.' };
+      gatewayResponse: 'Refund request in progress',
+      updatedAt: new Date(),
+    };
+    if (sameKey) {
+      const [revived] = await tx.update(s.billingAdjustments).set(values).where(eq(s.billingAdjustments.id, sameKey.id)).returning();
+      return { kind: 'reserved', adjustmentId: revived.id, amount: requested, reference: invoice.paystackReference };
+    }
+    const [reservation] = await tx
+      .insert(s.billingAdjustments)
+      .values({
+        id: `bad_${crypto.randomBytes(8).toString('hex')}`,
+        organizationId: input.organizationId,
+        reference: invoice.paystackReference,
+        kind: 'refund',
+        status: 'pending',
+        amountMinor: requested,
+        currency: invoice.currency,
+        reason: input.reason,
+        gatewayResponse: 'Refund request in progress',
+        paystackEventId: idempotencyRef,
+        isDemo: Boolean(input.isDemo),
+      })
+      .returning();
+    return { kind: 'reserved', adjustmentId: reservation.id, amount: requested, reference: invoice.paystackReference };
+  });
+
+  if (outcome.kind === 'not_found') return { ok: false, status: 404, message: 'Invoice not found.' };
+  if (outcome.kind === 'no_reference') return { ok: false, status: 400, message: 'This invoice has no provider payment reference to refund.' };
+  if (outcome.kind === 'already_requested') {
+    // A timeout is not a failed refund: the provider may have accepted it.
+    // Replays must never send another refund, and the response must not imply
+    // that the original request completed successfully.
+    if (outcome.gatewayResponse.startsWith('Provider refund outcome unknown')) {
+      return {
+        ok: false,
+        status: 409,
+        adjustmentId: outcome.adjustmentId,
+        message: 'Refund outcome is awaiting provider reconciliation; do not resubmit the refund.',
+      };
+    }
+    return { ok: true, status: 200, adjustmentId: outcome.adjustmentId, message: 'Refund already requested.' };
+  }
+  if (outcome.kind === 'fully_refunded') return { ok: false, status: 400, message: 'This invoice has already been fully refunded.' };
+  if (outcome.kind === 'invalid_amount') return { ok: false, status: 400, message: 'Refund amount must be positive.' };
+  if (outcome.kind === 'exceeds') {
+    return {
+      ok: false,
+      status: 400,
+      message: `Refund amount exceeds the remaining refundable balance (${outcome.remaining} of ${outcome.paid} minor units remaining).`,
+    };
+  }
+
+  const provider = getPaymentProvider('paystack');
+  let result: Awaited<ReturnType<typeof provider.initiateRefund>>;
+  try {
+    result = await provider.initiateRefund({ reference: outcome.reference, amountMinor: outcome.amount, reason: input.reason });
+  } catch (err) {
+    // The provider call may have reached Paystack. Keep the reservation pending
+    // (and counted against the refundable balance) so a retry cannot double-refund;
+    // finance must reconcile before it is released.
+    await db
+      .update(s.billingAdjustments)
+      .set({ gatewayResponse: `Provider refund outcome unknown; reconcile before retrying${err instanceof Error ? `: ${err.message.slice(0, 160)}` : ''}`, updatedAt: new Date() })
+      .where(eq(s.billingAdjustments.id, outcome.adjustmentId))
+      .catch(() => undefined);
+    return { ok: false, status: 502, message: 'Provider refund outcome unknown; the request is recorded for reconciliation and will not be re-sent automatically.' };
+  }
+  if (!result.ok) {
+    await db
+      .update(s.billingAdjustments)
+      .set({ status: 'failed', gatewayResponse: result.message || 'Provider refund rejected', updatedAt: new Date() })
+      .where(eq(s.billingAdjustments.id, outcome.adjustmentId));
+    return { ok: false, status: 502, message: result.message || 'Provider refund failed.' };
+  }
+  await db
+    .update(s.billingAdjustments)
+    .set({ gatewayResponse: result.reference || 'Provider refund initiated', updatedAt: new Date() })
+    .where(eq(s.billingAdjustments.id, outcome.adjustmentId));
+  return { ok: true, status: 202, adjustmentId: outcome.adjustmentId, message: 'Refund requested; provider confirmation pending.' };
 }
 
 export async function generateInvoicePdf(invoiceId: string, organizationId: string): Promise<Buffer> {

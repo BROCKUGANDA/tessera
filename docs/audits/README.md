@@ -5,6 +5,9 @@ These reports were consolidated from the repository root to keep the top level n
 | Report | Scope |
 |---|---|
 | [A2A OAuth](./AUDIT_A2AOAUTH.md) | Remote-agent OAuth and token handling |
+| [Commercial hardening (2026-12-31)](./COMMERCIAL_HARDENING_AUDIT_2026-12-31.md) | Commercial billing/credits/admin hardening, migration/RLS, UX and final gates |
+| [Business modules audit](./BUSINESS_MODULES_AUDIT.md) | Original commercial module gap plan (superseded by the hardening audit) |
+| [Security review (2026-12-31)](./SECURITY_REVIEW_2026-12-31.md) | Independent adversarial commercial-launch review (snapshot + final addendum) |
 | [Commercial readiness](./AUDIT_COMMERCIAL_READINESS.md) | Broad application hardening and residual prerequisites |
 | [Database layer](./AUDIT_DBLAYER.md) | Database access and query behavior |
 | [End-to-end](./AUDIT_E2E.md) | User-flow and API validation |

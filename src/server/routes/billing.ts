@@ -737,19 +737,51 @@ export function createPaystackWebhookHandler() {
               const currency = (webhookString(data['currency']) || tx.currency).toUpperCase();
               const [existingAdjustment] = await db.select({ id: s.billingAdjustments.id }).from(s.billingAdjustments).where(eq(s.billingAdjustments.paystackEventId, eventId)).limit(1);
               if (!existingAdjustment) {
-                await db.insert(s.billingAdjustments).values({
-                  id: `badj_${crypto.randomBytes(6).toString('hex')}`,
-                  organizationId: tx.organizationId,
-                  reference,
-                  kind: 'refund',
-                  status,
-                  amountMinor,
-                  currency,
-                  paystackEventId: eventId,
-                  reason: webhookString(data['merchant_note']) || webhookString(data['customer_note']) || eventType,
-                  gatewayResponse: webhookString(data['gateway_response']) || eventType,
-                  isDemo: tx.isDemo,
-                });
+                // Reconcile provider refund events with the request reservation
+                // written by requestRefund (paystackEventId = "refundreq:<key>").
+                // Updating that reservation instead of inserting a second row keeps
+                // the cumulative refunded total from double-counting one refund.
+                const [reservation] = eventType === 'refund.pending'
+                  ? []
+                  : await db
+                      .select()
+                      .from(s.billingAdjustments)
+                      .where(
+                        and(
+                          eq(s.billingAdjustments.organizationId, tx.organizationId),
+                          eq(s.billingAdjustments.reference, reference),
+                          eq(s.billingAdjustments.kind, 'refund'),
+                          eq(s.billingAdjustments.status, 'pending'),
+                          like(s.billingAdjustments.paystackEventId, 'refundreq:%'),
+                          eq(s.billingAdjustments.amountMinor, amountMinor),
+                        ),
+                      )
+                      .limit(1);
+                if (reservation) {
+                  const providerMessage = webhookString(data['gateway_response']);
+                  await db
+                    .update(s.billingAdjustments)
+                    .set({
+                      status,
+                      gatewayResponse: [reservation.gatewayResponse, providerMessage].filter(Boolean).join(' · ') || eventType,
+                      updatedAt: new Date(),
+                    })
+                    .where(eq(s.billingAdjustments.id, reservation.id));
+                } else {
+                  await db.insert(s.billingAdjustments).values({
+                    id: `badj_${crypto.randomBytes(6).toString('hex')}`,
+                    organizationId: tx.organizationId,
+                    reference,
+                    kind: 'refund',
+                    status,
+                    amountMinor,
+                    currency,
+                    paystackEventId: eventId,
+                    reason: webhookString(data['merchant_note']) || webhookString(data['customer_note']) || eventType,
+                    gatewayResponse: webhookString(data['gateway_response']) || eventType,
+                    isDemo: tx.isDemo,
+                  });
+                }
               }
               if (eventType === 'refund.processed') {
                 await db.update(s.paystackTransactions).set({ status: 'refunded', gatewayResponse: 'Paystack refund processed' }).where(eq(s.paystackTransactions.id, tx.id));

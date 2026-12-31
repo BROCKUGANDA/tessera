@@ -3,8 +3,18 @@ import { Link, useParams } from 'react-router-dom';
 import { ArrowLeft, KeyRound, RefreshCw } from 'lucide-react';
 import clsx from 'clsx';
 import { apiJson } from '../../lib/firebase';
-import { BILLING_PLANS, PUBLIC_PLAN_KEYS, formatCurrencyMinor, type PlanKey } from '../../domain/billingAndTools';
+import { BILLING_PLANS, CURRENCIES, PUBLIC_PLAN_KEYS, formatCurrencyMinor, type CurrencyCode, type PlanKey } from '../../domain/billingAndTools';
 import { Alert, Button, Dialog, Field, Input, PageHeader, Select, Skeleton, StatusLine, Surface, Textarea, useToast } from '../../components/ui';
+
+/** Analytics intentionally reports every monetary total in USD cents. */
+function toUsdMinor(amountMinor: number, currency: string | null | undefined): number {
+  const value = Number(amountMinor) || 0;
+  if (value === 0) return 0;
+  const code = String(currency || 'USD').toUpperCase() as CurrencyCode;
+  const cur = CURRENCIES[code] ?? CURRENCIES.USD;
+  if (cur.code === 'USD') return Math.round(value);
+  return Math.round((value / cur.minorFactor / cur.rateFromUsd) * 100);
+}
 
 interface Overview {
   plans: Array<{ key: string; name: string; active: boolean; isPublic: boolean }>;
@@ -1173,7 +1183,9 @@ export function CommercialAdminPage() {
 
   const activeSubs = data.subscriptions.filter((s) => s.status === 'active');
   const mrr = activeSubs.reduce((sum, s) => sum + Number(s.monthlyPriceUsd || 0), 0);
-  const outstanding = data.invoices.filter((i) => i.status !== 'paid' && i.status !== 'void').reduce((sum, i) => sum + Number(i.amountMinor), 0);
+  const outstanding = data.invoices
+    .filter((i) => i.status !== 'paid' && i.status !== 'void')
+    .reduce((sum, i) => sum + toUsdMinor(Number(i.amountMinor), i.currency), 0);
   const creditLiability = data.wallets.reduce((sum, w) => sum + w.purchasedBalance + w.promotionalBalance + w.grantedBalance, 0);
   const pendingApprovals = (data.spendingApprovals ?? []).filter((a) => a.status === 'pending');
   const pendingListings = (data.marketplaceListings ?? []).filter((l) => l.status === 'pending');
@@ -1182,11 +1194,11 @@ export function CommercialAdminPage() {
   const currentActorId = data.actor?.id ?? null;
   const mfaReady = /^\d{6,8}$/.test(mfaCode.trim());
   const fixedRule = (data.pricingRules ?? []).find((r) => r.scope === 'pricing' && r.ruleKey === 'minimum_charge_usd');
-  const analyticsTiles: Array<[string, string]> = [
-    ['MRR USD', 'mrrUsd'], ['ARR USD', 'arrUsd'], ['Active subscriptions', 'activeSubscriptions'], ['Churned subscriptions', 'churnedSubscriptions'],
-    ['Collected (minor)', 'collectedMinor'], ['Outstanding (minor)', 'outstandingMinor'], ['Refunded (minor)', 'refundedMinor'], ['Total AI cost USD', 'totalAiCostUsd'],
-    ['Acquisition cost (minor)', 'acquisitionCostMinor'], ['CAC (minor)', 'cacMinor'], ['Active add-ons', 'addonCount'], ['Enterprise contract value', 'enterpriseContractValueMinor'],
-    ['Partner commission accrued', 'partnerCommissionAccruedMinor'], ['Credit liability', 'creditLiability'], ['Dunning scheduled', 'dunningScheduled'], ['Marketplace purchases', 'marketplacePurchaseCount'],
+  const analyticsTiles: Array<[string, string, 'usd' | 'number']> = [
+    ['MRR USD', 'mrrUsd', 'number'], ['ARR USD', 'arrUsd', 'number'], ['Active subscriptions', 'activeSubscriptions', 'number'], ['Churned subscriptions', 'churnedSubscriptions', 'number'],
+    ['Collected (USD)', 'collectedUsdMinor', 'usd'], ['Outstanding (USD)', 'outstandingUsdMinor', 'usd'], ['Refunded (USD)', 'refundedUsdMinor', 'usd'], ['Total AI cost USD', 'totalAiCostUsd', 'number'],
+    ['Acquisition cost (USD)', 'acquisitionCostUsdMinor', 'usd'], ['CAC (USD)', 'cacUsdMinor', 'usd'], ['Active add-ons', 'addonCount', 'number'], ['Enterprise contract value (USD)', 'enterpriseContractValueUsdMinor', 'usd'],
+    ['Partner commission accrued (USD)', 'partnerCommissionAccruedUsdMinor', 'usd'], ['Credit liability (credits)', 'creditLiability', 'number'], ['Dunning scheduled', 'dunningScheduled', 'number'], ['Marketplace purchases', 'marketplacePurchaseCount', 'number'],
   ];
 
   return (
@@ -2072,10 +2084,12 @@ export function CommercialAdminPage() {
           ) : analytics ? (
             <>
               <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-                {analyticsTiles.map(([label, key]) => (
+                {analyticsTiles.map(([label, key, format]) => (
                   <Surface key={key}>
                     <p className="text-xs text-ink-muted">{label}</p>
-                    <p className="break-words font-mono text-xl">{String(analytics[key] ?? '—')}</p>
+                    <p className="break-words font-mono text-xl">
+                      {analytics[key] == null ? '—' : format === 'usd' ? formatCurrencyMinor(Number(analytics[key]), 'USD') : String(analytics[key])}
+                    </p>
                   </Surface>
                 ))}
               </div>

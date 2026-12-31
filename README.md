@@ -93,6 +93,7 @@ src/
 - **Auth sessions:** First-party email/password sign-in (`/api/public/auth/sign-in`) issues a signed HS256 session JWT stored in `sessionStorage` and attached as a Bearer token. Passwords are salted and scrypt-hashed; reset tokens are HMAC-signed and expire after one hour. Sign-up creates a private workspace and routes by role: `member` → `/app/home`, `org_admin` → `/org/overview`, `platform_admin` → `/platform/tenants`. Server-side RBAC gates remain enforced on every request.
 - **Sandbox:** `POST /api/sandbox/session` seeds an isolated synthetic workspace pinned to the demo tenant; persona switching is limited to sandbox sessions and the in-memory token clears on refresh/sign-out.
 - **Billing:** Paystack initialization, verification, webhook settlement (HMAC-SHA512 over raw bytes, idempotent activation), invoices, receipts, and plan/seat feature gates. Sandbox checkout completion is restricted to sandbox sessions. Usage allowances (active agents, discovery runs, mutual introductions, A2A requests and AI tasks) are defined per plan, enforced server-side with atomic metering, and re-synchronised whenever a subscription activates or changes plan.
+- **Commercial operations:** DB-backed add-ons, pricing rules, tax, coupons, payment methods, credit packages/wallets/allocations, cumulative-capped refunds, partner referral attribution/commissions and marketplace orders are managed from the org and platform consoles. Purchased credits fund metered over-allowance usage for AI tasks, discovery runs, mutual introductions and A2A requests, debited atomically with the usage event; credit allocations are informational planning earmarks. Every platform commercial mutation requires a current TOTP `x-mfa-step-up` code, and sandbox platform personas are read-only. Verify one-off payments through the dedicated credit/marketplace settlement paths; never treat an unknown plan key as a subscription.
 - **Email & SEO:** Branded Tessera email templates (aubergine, champagne and ivory, responsive + dark-mode aware) cover user confirmations and founder notifications fire-and-forget. Public pages receive server-rendered per-route titles, descriptions, canonical URLs, Open Graph/Twitter tags and JSON-LD (Organization, WebSite, SoftwareApplication, FAQPage, Product offers), plus `/sitemap.xml`, `/robots.txt` and `/llms.txt` for search and answer engines.
 - **Directory & integrations:** SCIM 2.0 with hashed bearer tokens or signed JWT bearer auth; API keys are read-only and stored hashed; outbound webhooks and remote-agent OAuth secrets are encrypted at rest when `WEBHOOK_SECRET_ENCRYPTION_KEY` is set.
 
@@ -103,6 +104,8 @@ npm run lint
 npm test
 npm run build
 ```
+
+Database-backed tests are skipped by default. To run them locally against a disposable PostgreSQL database, set `TESSERA_DB_TESTS=1` and the `SQL_*` variables (the suite is serialized because test cleanup locks the immutable-ledger triggers). See [docs/audits/COMMERCIAL_HARDENING_AUDIT_2026-12-31.md](./docs/audits/COMMERCIAL_HARDENING_AUDIT_2026-12-31.md) for the latest verification evidence and residual launch conditions.
 
 For an end-to-end API smoke check against a local server:
 

@@ -1,5 +1,7 @@
 # BUSINESS_MODULES_AUDIT.md — Commercial operating-system module audit
 
+> **Later status (2026-12-31, follow-up pass):** This file is the original gap plan from before implementation. Its "missing" items were subsequently implemented and hardened in commit `296cf9a` and the follow-up working-tree changes. Do not treat the status table below as current state; see [COMMERCIAL_HARDENING_AUDIT_2026-12-31.md](./COMMERCIAL_HARDENING_AUDIT_2026-12-31.md) and [SECURITY_REVIEW_2026-12-31.md](./SECURITY_REVIEW_2026-12-31.md) for current status, verification and remaining conditions. Credit allocations remain planning earmarks (not enforced budgets) and marketplace fulfilment remains manual.
+
 **Date:** 2026-12-31  
 **Scope:** commercial/business modules in `src/db/schema.ts`, `src/server/routes/*`, `src/server/services/commercial/*`, `src/pages/org/*`, and `src/pages/platform/*`.  
 **Method:** repository inspection; no external services mutated for this audit.
