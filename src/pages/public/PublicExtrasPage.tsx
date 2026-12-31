@@ -140,7 +140,7 @@ export function ChangelogPage() {
       items: [
         'Custom Paystack checkout studio with four tiers, monthly/annual 20% toggle, seven currencies (NGN, USD, GHS, KES, ZAR settled directly; GBP/EUR indicative), extra seats, modular add-ons, promo codes, proration credit preview, and printable invoice receipts.',
         'Server-side Paystack transaction initialization, verification, raw-body HMAC-SHA512 webhook processing, and an isolated sandbox checkout flow.',
-        'Firebase Email & Password authentication with live password strength checks, password recovery cooldown, email verification resend, and session revocation.',
+        'Tessera first-party email/password authentication with live password strength checks, email verification, password recovery cooldown, MFA/TOTP and WebAuthn passkeys.',
         'Tokenized workspace invitations with safe public preview links, member role/status management, and an organization readiness checklist.',
         'Enterprise SAML 2.0 / OIDC SSO policy editor, downloadable SP Metadata XML, DNS TXT domain verification tracker, and working tenant-scoped SCIM 2.0 directory endpoint (/api/scim/v2/Users).',
         'Compliance & Trust Center self-assessment workbench tracking 18 controls across SOC 2, ISO 27001, GDPR, and NDPR (with no false third-party certification claims), subprocessor registry, DPA/DSAR intake, and CSV/JSON questionnaire exports.',

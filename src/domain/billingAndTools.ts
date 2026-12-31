@@ -536,8 +536,8 @@ export function buildSamlSpMetadataXml(params: { entityId: string; acsUrl: strin
 }
 
 export const SUBPROCESSORS = [
-  { name: 'Google Cloud (Cloud SQL for PostgreSQL)', purpose: 'Primary relational data persistence', region: 'europe-west2 (London)', status: 'Active' },
-  { name: 'Google Firebase Authentication', purpose: 'User identity & token verification (Google / Email)', region: 'Global (US/EU)', status: 'Active' },
+  { name: 'Neon PostgreSQL', purpose: 'Primary relational data persistence', region: 'Provider-managed', status: 'Active' },
+  { name: 'Tessera first-party authentication', purpose: 'Password sign-in, email verification, MFA/TOTP and WebAuthn passkeys (no third-party identity provider)', region: 'Application runtime', status: 'Active' },
   { name: 'Google Gemini API', purpose: 'Server-side intent structuring, briefs & meeting prep (store=false)', region: 'Global API', status: 'Active (when configured)' },
   { name: 'Paystack', purpose: 'Commercial subscription checkout, invoicing & webhooks', region: 'Africa / Global', status: 'Optional (env-configured)' },
   { name: 'Customer-Connected OAuth Providers', purpose: 'Optional metadata-first email, calendar & CRM sync', region: 'Per customer IdP', status: 'Optional (customer-supplied)' },

@@ -130,7 +130,9 @@ export function createLocalAuthRouter(): Router {
           displayName: fullName,
           emailVerified: false,
           platformRole: 'user',
-          onboardingCompleted: true,
+          // G-05: new password accounts must land on the 5-step onboarding flow,
+          // not start fully onboarded.
+          onboardingCompleted: false,
           isDemo: false,
         })
         .returning();

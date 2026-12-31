@@ -188,6 +188,7 @@ export const PUBLIC_ROUTES: Record<string, RouteSeoEntry> = {
 };
 
 const AUTH_TITLES: Record<string, string> = {
+  '/checkout': 'Checkout — Tessera',
   '/auth/sign-in': 'Sign In — Tessera',
   '/auth/sign-up': 'Create Account — Tessera',
   '/auth/verify': 'Verify Email — Tessera',
