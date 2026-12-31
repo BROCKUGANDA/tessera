@@ -1434,7 +1434,7 @@ export function CommercialAdminPage() {
     ['MRR USD', 'mrrUsd', 'number'], ['ARR USD', 'arrUsd', 'number'], ['Active subscriptions', 'activeSubscriptions', 'number'], ['Churned subscriptions', 'churnedSubscriptions', 'number'],
     ['Active customer organisations', 'activeCustomerOrganizations', 'number'], ['ARPA (USD)', 'arpaUsdMinor', 'usd'],
     ['Collected (USD)', 'collectedUsdMinor', 'usd'], ['Outstanding (USD)', 'outstandingUsdMinor', 'usd'], ['Refunded (USD)', 'refundedUsdMinor', 'usd'], ['Total AI cost USD', 'totalAiCostUsd', 'number'], ['AI cost last 30 days USD', 'aiCostUsdLast30Days', 'number'],
-    ['Acquisition cost (USD)', 'acquisitionCostUsdMinor', 'usd'], ['CAC (USD)', 'cacUsdMinor', 'usd'], ['Active add-ons', 'addonCount', 'number'], ['Enterprise contract value (USD)', 'enterpriseContractValueUsdMinor', 'usd'],
+    ['Acquisition cost (USD)', 'acquisitionCostUsdMinor', 'usd'], ['CAC (USD)', 'cacUsdMinor', 'usd'], ['LTV (USD)', 'ltvMinor', 'usd'], ['Active add-ons', 'addonCount', 'number'], ['Enterprise contract value (USD)', 'enterpriseContractValueUsdMinor', 'usd'],
     ['Partner commission accrued (USD)', 'partnerCommissionAccruedUsdMinor', 'usd'], ['Credit liability (credits)', 'creditLiability', 'number'], ['Dunning scheduled', 'dunningScheduled', 'number'], ['Marketplace purchases', 'marketplacePurchaseCount', 'number'],
     ['Net revenue retention %', 'nrrPercent', 'number'], ['Gross revenue retention %', 'grrPercent', 'number'],
   ];

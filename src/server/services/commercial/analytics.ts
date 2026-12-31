@@ -2,7 +2,7 @@ import { and, desc, eq, gte } from 'drizzle-orm';
 import { db } from '../../../db/index.ts';
 import * as s from '../../../db/schema.ts';
 import { CURRENCIES, type CurrencyCode } from '../../../domain/billingAndTools.ts';
-import { computeCohortRetention, type CohortRetentionSummary } from './cohortSnapshots.ts';
+import { computeCohortRetention, estimateCohortChurn, grossMarginPercentFromEnv, type CohortRetentionSummary, type LtvBasis } from './cohortSnapshots.ts';
 
 /**
  * Normalize a minor-unit amount in any supported currency to USD minor units
@@ -121,8 +121,9 @@ export interface CommercialAnalytics {
   acquisitionCostMinor: number;
   cacUsdMinor: number | null;
   cacMinor: number | null;
-  ltvMinor: null;
+  ltvMinor: number | null;
   ltvNote: string;
+  ltvBasis: LtvBasis;
   nrrPercent: number | null;
   grrPercent: number | null;
   cohortRetention: CohortRetentionSummary;
@@ -366,12 +367,39 @@ export async function getCommercialAnalytics(now: Date = new Date()): Promise<Co
     note: 'Month-to-date deferred-revenue ledger roll-forward. Headline and workspace amounts are USD-normalized minor units; by-currency amounts are raw minor units in each currency and must not be summed across currencies. Closing is the deferred_revenue ledger balance; active schedule remaining covers subscription schedules only, so the difference can include credit recognition schedules, legacy credit-pack/manual deferred balances, cancelled schedules, and FX normalization effects.',
   };
 
-  const cohortRetention = computeCohortRetention(
-    cohortSnapshots
-      .filter((row) => realOrgIds.has(row.organizationId))
-      .map((row) => ({ organizationId: row.organizationId, periodStart: row.periodStart, mrrUsdMinor: Number(row.mrrUsdMinor || 0) })),
-    now,
-  );
+  const snapshotRows = cohortSnapshots
+    .filter((row) => realOrgIds.has(row.organizationId))
+    .map((row) => ({ organizationId: row.organizationId, periodStart: row.periodStart, mrrUsdMinor: Number(row.mrrUsdMinor || 0) }));
+  const cohortRetention = computeCohortRetention(snapshotRows, now);
+  const churnEstimate = estimateCohortChurn(snapshotRows, now);
+  const grossMarginPercent = grossMarginPercentFromEnv();
+  const arpaUsdMinorForLtv = activeCustomerOrganizations > 0 ? Math.round((mrrUsd / activeCustomerOrganizations) * 100) : null;
+  const ltvBasis: LtvBasis = {
+    grossMarginPercent,
+    monthlyChurnPercent: churnEstimate.monthlyChurnPercent,
+    averageLifetimeMonths: churnEstimate.averageLifetimeMonths,
+    cohortSpanDays: churnEstimate.spanDays,
+    closedRunPeriods: churnEstimate.closedRunPeriods,
+  };
+  // LTV = ARPA x gross margin x average lifetime (1 / monthly logo churn),
+  // computed only when finance has configured a margin AND at least 90 days
+  // of consecutive closed cohort history exist AND churn was observed.
+  // Otherwise it stays null with the missing ingredient named — never
+  // estimated from a single snapshot or an invented margin.
+  let ltvMinor: number | null = null;
+  let ltvNote: string;
+  if (grossMarginPercent === null) {
+    ltvNote = 'LTV requires a configured gross margin (ANALYTICS_GROSS_MARGIN_PERCENT); it is not estimated with an invented margin.';
+  } else if (churnEstimate.spanDays < 90) {
+    ltvNote = `LTV requires at least 90 days of consecutive closed cohort history (currently ${churnEstimate.spanDays}d across ${churnEstimate.closedRunPeriods.length} closed month(s)).`;
+  } else if (churnEstimate.averageLifetimeMonths === null) {
+    ltvNote = 'LTV requires observed logo churn to estimate average customer lifetime; no churn has been observed in the closed cohort run yet.';
+  } else if (arpaUsdMinorForLtv === null || arpaUsdMinorForLtv <= 0) {
+    ltvNote = 'LTV requires positive ARPA from active paying workspaces.';
+  } else {
+    ltvMinor = Math.round(arpaUsdMinorForLtv * (grossMarginPercent / 100) * churnEstimate.averageLifetimeMonths);
+    ltvNote = `Gross-margin-adjusted LTV = ARPA x ${grossMarginPercent}% margin x ${churnEstimate.averageLifetimeMonths} month average lifetime (1 / ${churnEstimate.monthlyChurnPercent}% monthly logo churn over ${churnEstimate.spanDays} days of consecutive closed cohorts).`;
+  }
 
   return {
     generatedAt: now.toISOString(),
@@ -400,10 +428,9 @@ export async function getCommercialAnalytics(now: Date = new Date()): Promise<Co
     acquisitionCostMinor,
     cacUsdMinor: cacMinor,
     cacMinor,
-    ltvMinor: null,
-    ltvNote: cohortRetention.closedPeriods.length >= 3
-      ? 'Cohort snapshots now span closed periods, but LTV still requires an approved gross-margin and customer-lifetime policy; it is not estimated from MRR retention alone.'
-      : 'Insufficient live billing history for a defensible LTV; requires at least 90 days of paid cohorts plus an approved gross-margin/lifetime policy.',
+    ltvMinor,
+    ltvNote,
+    ltvBasis,
     nrrPercent: cohortRetention.nrrPercent,
     grrPercent: cohortRetention.grrPercent,
     cohortRetention,

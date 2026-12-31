@@ -21,5 +21,5 @@
 
 - History starts when capture is first deployed; there is deliberately no backfill. Real percentages appear only after two consecutive closed months of snapshots exist in that environment. (Verification uses dedicated far-future fixture periods, cleared at test setup, because first-capture-wins is global per period.)
 - Snapshots are as-of the first lifecycle tick of the month; a month in which the worker never ran has no baseline and breaks consecutiveness rather than being interpolated.
-- LTV remains null: snapshot history alone does not define LTV, which additionally needs an approved gross-margin and customer-lifetime policy once at least 90 days of paid cohorts exist.
+- LTV was initially null; it is now computed as ARPA × configured gross margin (`ANALYTICS_GROSS_MARGIN_PERCENT`, no default) × average lifetime (1/monthly logo churn over the consecutive closed run), and only when at least 90 days of consecutive closed cohorts with observed churn exist. `ltvBasis` in analytics exposes margin, churn, lifetime, span, and run periods; the admin tile shows `—` whenever LTV is null. Until finance configures a margin and 90 days of snapshots accumulate in an environment, production LTV correctly remains null.
 - Retention is monthly and USD-normalized with the configured indicative rates, consistent with the rest of commercial analytics.

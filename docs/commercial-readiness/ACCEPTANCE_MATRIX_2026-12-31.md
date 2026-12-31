@@ -73,7 +73,7 @@
 | B3 | Analytics honesty: demo tenants excluded; feature usage and AI cost share one 30-day window; adoption + unit costs; ARPA | `analytics.ts` (`53ebd1a`) | `analyticsWindow.db.test.ts` | Verified (in-repo) |
 | B4 | MRR movement ledger + month-to-date waterfall with partial-coverage disclosure | `subscriptionMovements.ts` (`8a55faa`, `48206c3`) | `subscriptionMovements.db.test.ts` | Verified (in-repo) |
 | B5 | Cohort baselines: monthly per-workspace MRR snapshots, first-capture-wins; NRR/GRR only from consecutive **closed** months | `cohortSnapshots.ts` (`bdfd7f2`, migration `20270121`) | `cohortSnapshots.test.ts`, `cohortSnapshots.db.test.ts` | Verified (in-repo); live percentages remain Partial until two closed months exist in production |
-| B6 | LTV | Null by design | — | Partial — requires ≥90 days of paid cohorts plus an approved gross-margin/lifetime policy; never estimated from MRR alone |
+| B6 | LTV | Gross-margin-adjusted LTV = ARPA × margin × (1/monthly logo churn), computed only with `ANALYTICS_GROSS_MARGIN_PERCENT` configured **and** ≥90 days of consecutive closed cohorts with observed churn; otherwise null with the missing ingredient named. `ltvBasis` exposes every input | `cohortSnapshots.test.ts` (churn estimator, margin parser), `cohortSnapshots.db.test.ts` (null without margin; exact ARPA×80%×10mo with margin at 90-day span) | Verified (in-repo) as a gated computation — production value remains null until margin configured + 90d history exists |
 | B7 | Feature revenue attribution | Null unless separately invoiced (stated in-row) | `analyticsWindow.db.test.ts` | Verified (in-repo) as an honest non-claim |
 
 ## Reconciliation operations

@@ -77,3 +77,65 @@ test('cohort capture is first-capture-wins per month and retention needs closed 
     }
   }
 });
+
+test('LTV stays null without a configured margin and computes from 90 days of churn history when configured', { skip: !dbTestsEnabled }, async () => {
+  const suffix = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const orgIds = ['a', 'b', 'c', 'd'].map((letter) => `org_test_ltv_${letter}_${suffix}`);
+  const previousMargin = process.env['ANALYTICS_GROSS_MARGIN_PERCENT'];
+  const now = new Date('2098-05-01T00:00:00.000Z');
+  try {
+    for (const [index, orgId] of orgIds.entries()) {
+      await pool.query(`INSERT INTO organizations (id, slug, name, plan_tier, is_demo) VALUES ($1, $1, $2, 'pro', false)`, [orgId, `LTV fixture ${index}`]);
+    }
+    // One active subscription so ARPA is positive regardless of other DB state.
+    await pool.query(
+      `INSERT INTO subscriptions (id, organization_id, plan_key, plan_name, billing_cycle, status, monthly_price_usd, currency, seat_limit, seats_used, is_demo)
+       VALUES ($1, $2, 'pro', 'Pro', 'monthly', 'active', 100, 'USD', 5, 1, false)`,
+      [`sub_test_ltv_${suffix}`, orgIds[0]],
+    );
+    // Jan: A-D paying. Feb-Apr: D has churned. => 1 churn over 4+3+3 intervals.
+    const snapshotRows: Array<[string, string]> = [];
+    for (const orgId of orgIds) snapshotRows.push([orgId, '2098-01-01']);
+    for (const orgId of orgIds.slice(0, 3)) {
+      snapshotRows.push([orgId, '2098-02-01'], [orgId, '2098-03-01'], [orgId, '2098-04-01']);
+    }
+    for (const [orgId, periodStart] of snapshotRows) {
+      await pool.query(
+        `INSERT INTO customer_cohort_snapshots (id, organization_id, period_start, mrr_usd_minor, active_subscription_count, currency)
+         VALUES ($1, $2, $3, 10000, 1, 'USD') ON CONFLICT (organization_id, period_start) DO NOTHING`,
+        [`cohort_ltv_${orgId}_${periodStart}`, orgId, periodStart],
+      );
+    }
+
+    delete process.env['ANALYTICS_GROSS_MARGIN_PERCENT'];
+    const unconfigured = await getCommercialAnalytics(now);
+    assert.equal(unconfigured.ltvMinor, null, 'no margin configured -> no LTV estimate');
+    assert.equal(unconfigured.ltvBasis.grossMarginPercent, null);
+    assert.equal(unconfigured.ltvBasis.cohortSpanDays, 90);
+    assert.match(unconfigured.ltvNote, /gross margin/i);
+
+    process.env['ANALYTICS_GROSS_MARGIN_PERCENT'] = '80';
+    const configured = await getCommercialAnalytics(now);
+    assert.equal(configured.ltvBasis.grossMarginPercent, 80);
+    assert.equal(configured.ltvBasis.monthlyChurnPercent, 10);
+    assert.equal(configured.ltvBasis.averageLifetimeMonths, 10);
+    assert.equal(configured.ltvBasis.cohortSpanDays, 90);
+    assert.deepEqual(configured.ltvBasis.closedRunPeriods, ['2098-01', '2098-02', '2098-03', '2098-04']);
+    assert.ok(configured.arpaUsdMinor !== null && configured.arpaUsdMinor > 0);
+    assert.equal(configured.ltvMinor, Math.round((configured.arpaUsdMinor as number) * 0.8 * 10), 'LTV = ARPA x margin x lifetime');
+  } finally {
+    if (previousMargin === undefined) delete process.env['ANALYTICS_GROSS_MARGIN_PERCENT'];
+    else process.env['ANALYTICS_GROSS_MARGIN_PERCENT'] = previousMargin;
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('DELETE FROM organizations WHERE id = ANY($1::text[])', [orgIds]);
+      await client.query('COMMIT');
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => undefined);
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+});

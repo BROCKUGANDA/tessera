@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { computeCohortRetention } from './cohortSnapshots.ts';
+import { computeCohortRetention, estimateCohortChurn, grossMarginPercentFromEnv } from './cohortSnapshots.ts';
 
 test('cohort retention is unavailable without snapshots and never estimated', () => {
   const result = computeCohortRetention([], new Date('2027-03-01T00:00:00.000Z'));
@@ -53,4 +53,38 @@ test('NRR includes expansion while GRR caps each workspace at baseline', () => {
   assert.equal(result.expandedOrganizationCount, 1);
   assert.equal(result.churnedOrganizationCount, 1);
   assert.equal(result.contractedOrganizationCount, 0);
+});
+
+test('churn estimate uses only the consecutive closed run and weights intervals by cohort size', () => {
+  const rows = [
+    ...['org-a', 'org-b', 'org-c', 'org-d'].map((organizationId) => ({ organizationId, periodStart: '2098-01-01T00:00:00.000Z', mrrUsdMinor: 10000 })),
+    ...['org-a', 'org-b', 'org-c'].map((organizationId) => ({ organizationId, periodStart: '2098-02-01T00:00:00.000Z', mrrUsdMinor: 10000 })),
+    ...['org-a', 'org-b', 'org-c'].map((organizationId) => ({ organizationId, periodStart: '2098-03-01T00:00:00.000Z', mrrUsdMinor: 10000 })),
+    ...['org-a', 'org-b', 'org-c'].map((organizationId) => ({ organizationId, periodStart: '2098-04-01T00:00:00.000Z', mrrUsdMinor: 10000 })),
+  ];
+  const estimate = estimateCohortChurn(rows, new Date('2098-05-01T00:00:00.000Z'));
+  assert.deepEqual(estimate.closedRunPeriods, ['2098-01', '2098-02', '2098-03', '2098-04']);
+  assert.equal(estimate.spanDays, 90);
+  assert.equal(estimate.intervalsUsed, 3);
+  assert.equal(estimate.monthlyChurnPercent, 10, 'one churned workspace over 4+3+3 cohort-interval observations');
+  assert.equal(estimate.averageLifetimeMonths, 10);
+
+  const gapped = estimateCohortChurn([
+    { organizationId: 'org-a', periodStart: '2098-01-01T00:00:00.000Z', mrrUsdMinor: 10000 },
+    { organizationId: 'org-a', periodStart: '2098-02-01T00:00:00.000Z', mrrUsdMinor: 10000 },
+    { organizationId: 'org-a', periodStart: '2098-04-01T00:00:00.000Z', mrrUsdMinor: 10000 },
+  ], new Date('2098-05-01T00:00:00.000Z'));
+  assert.deepEqual(gapped.closedRunPeriods, ['2098-04'], 'a missing month breaks the run; history across the gap is not mixed in');
+  assert.equal(gapped.spanDays, 0);
+  assert.equal(gapped.monthlyChurnPercent, null);
+  assert.equal(gapped.averageLifetimeMonths, null);
+});
+
+test('gross margin policy is unset unless configured to a sane percent', () => {
+  assert.equal(grossMarginPercentFromEnv({}), null);
+  assert.equal(grossMarginPercentFromEnv({ ANALYTICS_GROSS_MARGIN_PERCENT: '80' }), 80);
+  assert.equal(grossMarginPercentFromEnv({ ANALYTICS_GROSS_MARGIN_PERCENT: '80.5' }), 80.5);
+  assert.equal(grossMarginPercentFromEnv({ ANALYTICS_GROSS_MARGIN_PERCENT: '0' }), null);
+  assert.equal(grossMarginPercentFromEnv({ ANALYTICS_GROSS_MARGIN_PERCENT: '101' }), null);
+  assert.equal(grossMarginPercentFromEnv({ ANALYTICS_GROSS_MARGIN_PERCENT: 'not-a-number' }), null);
 });

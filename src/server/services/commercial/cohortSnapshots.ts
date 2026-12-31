@@ -156,6 +156,105 @@ export interface CaptureCohortSnapshotResult {
   alreadyCaptured: boolean;
 }
 
+export interface CohortChurnEstimate {
+  /** Consecutive closed months ending at the latest closed period, oldest first. */
+  closedRunPeriods: string[];
+  /** Days between the first and last period in the consecutive run (0 when <2 periods). */
+  spanDays: number;
+  intervalsUsed: number;
+  /** Cohort-size-weighted monthly logo churn across the run's intervals. */
+  monthlyChurnPercent: number | null;
+  /** 1 / monthly churn rate, rounded to 1dp; null when no churn observed or no intervals. */
+  averageLifetimeMonths: number | null;
+}
+
+function groupSnapshotsByPeriod(rows: CohortSnapshotRow[]): Map<string, Map<string, number>> {
+  const byPeriod = new Map<string, Map<string, number>>();
+  for (const row of rows) {
+    const key = periodKey(row.periodStart);
+    const orgs = byPeriod.get(key) ?? new Map<string, number>();
+    orgs.set(row.organizationId, (orgs.get(row.organizationId) ?? 0) + Math.max(0, Number(row.mrrUsdMinor || 0)));
+    byPeriod.set(key, orgs);
+  }
+  return byPeriod;
+}
+
+function periodStartMs(key: string): number {
+  const [yearText, monthText] = key.split('-');
+  return Date.UTC(Number(yearText), Number(monthText) - 1, 1);
+}
+
+/**
+ * Estimate monthly logo churn from the consecutive run of closed months
+ * ending at the latest closed period. Gaps break the run (history before a
+ * gap is never mixed in). Churn for an interval = baseline-paying workspaces
+ * missing/zero in the next month / baseline cohort size, weighted by cohort
+ * size across intervals.
+ */
+export function estimateCohortChurn(rows: CohortSnapshotRow[], now: Date = new Date()): CohortChurnEstimate {
+  const byPeriod = groupSnapshotsByPeriod(rows);
+  const currentMonth = monthStartKey(now);
+  const closedPeriods = [...byPeriod.keys()].sort().filter((key) => key < currentMonth);
+  const run: string[] = [];
+  let cursor = closedPeriods[closedPeriods.length - 1] ?? null;
+  while (cursor && byPeriod.has(cursor)) {
+    run.unshift(cursor);
+    const previous = previousMonthKey(cursor);
+    if (!byPeriod.has(previous)) break;
+    cursor = previous;
+  }
+  const spanDays = run.length >= 2 ? Math.round((periodStartMs(run[run.length - 1] as string) - periodStartMs(run[0] as string)) / 86_400_000) : 0;
+  let intervalsUsed = 0;
+  let churnedTotal = 0;
+  let cohortTotal = 0;
+  for (let i = 1; i < run.length; i += 1) {
+    const prevOrgs = byPeriod.get(run[i - 1] as string) ?? new Map<string, number>();
+    const currOrgs = byPeriod.get(run[i] as string) ?? new Map<string, number>();
+    let cohort = 0;
+    let churned = 0;
+    for (const [orgId, mrrMinor] of prevOrgs) {
+      if (mrrMinor <= 0) continue;
+      cohort += 1;
+      if ((currOrgs.get(orgId) ?? 0) <= 0) churned += 1;
+    }
+    if (cohort > 0) {
+      intervalsUsed += 1;
+      churnedTotal += churned;
+      cohortTotal += cohort;
+    }
+  }
+  if (intervalsUsed === 0 || cohortTotal === 0) {
+    return { closedRunPeriods: run, spanDays, intervalsUsed, monthlyChurnPercent: null, averageLifetimeMonths: null };
+  }
+  const churnRate = churnedTotal / cohortTotal;
+  return {
+    closedRunPeriods: run,
+    spanDays,
+    intervalsUsed,
+    monthlyChurnPercent: Number((churnRate * 100).toFixed(1)),
+    averageLifetimeMonths: churnRate > 0 ? Number((1 / churnRate).toFixed(1)) : null,
+  };
+}
+
+/**
+ * Gross-margin policy input for LTV. Deliberately env-driven with no default:
+ * LTV is not estimated until finance configures an approved margin
+ * (ANALYTICS_GROSS_MARGIN_PERCENT, 0–100 exclusive of 0).
+ */
+export function grossMarginPercentFromEnv(env: NodeJS.ProcessEnv = process.env): number | null {
+  const raw = Number(env['ANALYTICS_GROSS_MARGIN_PERCENT']);
+  if (!Number.isFinite(raw) || raw <= 0 || raw > 100) return null;
+  return raw;
+}
+
+export interface LtvBasis {
+  grossMarginPercent: number | null;
+  monthlyChurnPercent: number | null;
+  averageLifetimeMonths: number | null;
+  cohortSpanDays: number;
+  closedRunPeriods: string[];
+}
+
 /**
  * Capture this month's per-workspace MRR baseline. Idempotent per month: the
  * first capture wins and later ticks in the same month never rewrite history.
