@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { PUBLIC_ROUTES, getSeoDocument, getSitemapXml, injectSeoIntoHtml, renderSeoHead } from './site.ts';
+import { PUBLIC_ROUTES, getSeoDocument, getSitemapXml, injectAppHtml, injectSeoIntoHtml, isPublicSsrRoute, renderSeoHead } from './site.ts';
 
 test('home SEO includes canonical, social image, structured data and FAQ answers', () => {
   const seo = getSeoDocument('/');
@@ -41,6 +41,24 @@ test('injectSeoIntoHtml replaces the SEO marker block with the requested route h
   assert.ok(rendered.includes('founder@aiazimara.com'));
   assert.ok(!rendered.includes('<title>Default</title>'));
   assert.equal((rendered.match(/<!--seo:start-->/g) || []).length, 1);
+});
+
+test('isPublicSsrRoute allows public marketing routes and excludes auth/app/org/checkout routes', () => {
+  for (const path of ['/', '/pricing', '/about', '/product/']) {
+    assert.equal(isPublicSsrRoute(path), true, path);
+  }
+  for (const path of ['/auth/sign-in', '/app/home', '/org/overview', '/platform/tenants', '/checkout', '/unknown']) {
+    assert.equal(isPublicSsrRoute(path), false, path);
+  }
+});
+
+test('injectAppHtml fills only an empty root and keeps dollar sequences literal', () => {
+  const template = '<html><body><div id="root"></div><script type="module" src="/assets/app.js"></script></body></html>';
+  const rendered = injectAppHtml(template, '<main>$& $1 $$</main>');
+  assert.equal(rendered, '<html><body><div id="root"><main>$& $1 $$</main></div><script type="module" src="/assets/app.js"></script></body></html>');
+  assert.equal(injectAppHtml(template, ''), template);
+  const existing = '<html><body><div id="root"><p>client</p></div></body></html>';
+  assert.equal(injectAppHtml(existing, '<p>server</p>'), existing);
 });
 
 test('sitemap lists every public route and no private route', () => {

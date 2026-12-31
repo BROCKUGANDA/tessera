@@ -1,4 +1,4 @@
-import {createRoot} from 'react-dom/client';
+import {createRoot, hydrateRoot} from 'react-dom/client';
 import App from './App.tsx';
 import './index.css';
 
@@ -6,4 +6,13 @@ import './index.css';
 // first React commit so themed pages paint with their own canvas colour.
 document.body.removeAttribute('style');
 
-createRoot(document.getElementById('root')!).render(<App />);
+const root = document.getElementById('root');
+if (!root) throw new Error('Tessera root element is missing.');
+
+// Public routes arrive with server-rendered markup and hydrate. Auth/app/checkout
+// routes arrive as an empty shell and are created client-side.
+if (root.hasChildNodes()) {
+  hydrateRoot(root, <App />);
+} else {
+  createRoot(root).render(<App />);
+}

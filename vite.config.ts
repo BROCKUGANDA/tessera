@@ -19,7 +19,7 @@ export default defineConfig(() => {
           if (error) {
             return;
           }
-          const distDir = path.resolve(import.meta.dirname, 'dist');
+          const distDir = path.resolve(import.meta.dirname, 'dist/client');
           const srcAssets = path.resolve(import.meta.dirname, 'src/assets');
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
@@ -40,6 +40,7 @@ export default defineConfig(() => {
       },
     },
     build: {
+      outDir: 'dist/client',
       chunkSizeWarningLimit: 1000,
       rollupOptions: {
         output: {

@@ -2,6 +2,7 @@ import './src/server/loadEnv.ts';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
@@ -46,7 +47,7 @@ import { ensureWebhookEncryptionKey, webhookEncryptionConfigured } from './src/s
 import { founderOpsRoutingAmbiguous, parseTrustProxy, validateNumericEnv, validateProductionConfig } from './src/server/config.ts';
 import { createLocalAuthRouter } from './src/server/routes/localAuth.ts';
 import { fireAndForget, isEmailConfigured, sendComplianceRequestConfirmationEmail, sendContactConfirmationEmail, sendContactInquiryEmail, sendOpsNotificationEmail, supportOpsEmail } from './src/server/services/email.ts';
-import { getSitemapXml, injectSeoIntoHtml } from './src/seo/site.ts';
+import { getSitemapXml, injectAppHtml, injectSeoIntoHtml, isPublicSsrRoute } from './src/seo/site.ts';
 import { startRetryConsumer } from './src/server/services/agentTaskRetry.ts';
 import { ensureEmailOutboxPoller } from './src/server/services/emailOutbox.ts';
 import { startLifecycleScheduler } from './src/server/services/lifecycle.ts';
@@ -73,6 +74,36 @@ const requireAuthScoped = (req: AuthedRequest, res: Response, next: NextFunction
   });
 };
 const IS_PROD = process.env['NODE_ENV'] === 'production';
+
+type SsrRenderer = (url: string) => Promise<string>;
+let productionSsrRendererPromise: Promise<SsrRenderer | null> | null = null;
+
+/** Lazy-load the built SSR bundle from dist/server (never exposed as static files). */
+function loadProductionSsrRenderer(): Promise<SsrRenderer | null> {
+  if (productionSsrRendererPromise) return productionSsrRendererPromise;
+  productionSsrRendererPromise = (async () => {
+    const candidates = ['entry-server.js', 'entry-server.mjs'].map((name) =>
+      path.resolve(process.cwd(), 'dist', 'server', name),
+    );
+    const entry = candidates.find((candidate) => fs.existsSync(candidate));
+    if (!entry) {
+      console.warn('[ssr] dist/server/entry-server bundle not found; serving CSR shells.');
+      return null;
+    }
+    try {
+      const mod = (await import(pathToFileURL(entry).href)) as { render?: unknown };
+      if (typeof mod.render !== 'function') {
+        console.warn('[ssr] SSR bundle has no render() export; serving CSR shells.');
+        return null;
+      }
+      return mod.render as SsrRenderer;
+    } catch (err) {
+      console.error('[ssr] Unable to load SSR bundle; serving CSR shells:', err instanceof Error ? err.message : err);
+      return null;
+    }
+  })();
+  return productionSsrRendererPromise;
+}
 
 async function start() {
   const configProblems = validateProductionConfig(process.env);
@@ -704,8 +735,8 @@ async function start() {
       }
       res.status(404).end();
     });
-    // Server-render per-route SEO tags before Vite's SPA fallback so crawlers and
-    // social/AI unfurlers receive route-specific metadata without executing JS.
+    // Server-render public routes (and per-route SEO tags for all routes) before
+    // Vite's SPA fallback. Auth/app/org/platform routes keep the CSR shell.
     app.use(async (req: Request, res: Response, next: NextFunction) => {
       const isHtmlRequest =
         (req.method === 'GET' || req.method === 'HEAD') &&
@@ -717,24 +748,41 @@ async function start() {
         next();
         return;
       }
+      let transformed = '';
+      let pricingPlans: Awaited<ReturnType<typeof listPublicPlans>> | undefined;
       try {
         const raw = fs.readFileSync(path.resolve(process.cwd(), 'index.html'), 'utf8');
-        const transformed = await vite.transformIndexHtml(req.originalUrl, raw);
-        const pricingPlans = req.path === '/' || req.path === '/pricing' ? await listPublicPlans().catch(() => undefined) : undefined;
-        res.status(200).set({ 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' }).end(injectSeoIntoHtml(transformed, req.path, pricingPlans));
+        transformed = await vite.transformIndexHtml(req.originalUrl, raw);
+        pricingPlans = req.path === '/' || req.path === '/pricing' ? await listPublicPlans().catch(() => undefined) : undefined;
       } catch (err) {
         next(err);
+        return;
       }
+      let appHtml = '';
+      if (isPublicSsrRoute(req.path)) {
+        try {
+          const mod = (await vite.ssrLoadModule('/src/entry-server.tsx')) as { render?: (url: string) => Promise<string> };
+          if (typeof mod.render === 'function') appHtml = await mod.render(req.originalUrl);
+        } catch (err) {
+          const corr = (req as { correlationId?: string }).correlationId || 'no-corr';
+          console.error(`[${corr}] SSR render failed for ${req.path}; serving CSR shell:`, err instanceof Error ? err.message : err);
+        }
+      }
+      res
+        .status(200)
+        .set({ 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' })
+        .end(injectAppHtml(injectSeoIntoHtml(transformed, req.path, pricingPlans), appHtml));
     });
     app.use(vite.middlewares);
   } else {
-    const distDir = path.resolve(process.cwd(), 'dist');
+    const distDir = path.resolve(process.cwd(), 'dist', 'client');
     const indexTemplate = fs.readFileSync(path.join(distDir, 'index.html'), 'utf8');
     // Hashed build assets (content-addressed names) cache forever at the edge and in the
     // browser; versioned images (epoch-suffixed filenames) cache for a year; the HTML shell
     // always revalidates so deploys propagate immediately.
     app.use(
       express.static(distDir, {
+        index: false,
         setHeaders(res, filePath) {
           const seg = filePath.split(path.sep);
           if (filePath.endsWith('.html')) {
@@ -753,10 +801,20 @@ async function start() {
     );
     app.get('*', async (req, res) => {
       const pricingPlans = req.path === '/' || req.path === '/pricing' ? await listPublicPlans().catch(() => undefined) : undefined;
+      let appHtml = '';
+      if (isPublicSsrRoute(req.path)) {
+        try {
+          const render = await loadProductionSsrRenderer();
+          if (render) appHtml = await render(req.originalUrl);
+        } catch (err) {
+          const corr = (req as { correlationId?: string }).correlationId || 'no-corr';
+          console.error(`[${corr}] SSR render failed for ${req.path}; serving CSR shell:`, err instanceof Error ? err.message : err);
+        }
+      }
       res
         .status(200)
         .set({ 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache, must-revalidate' })
-        .send(injectSeoIntoHtml(indexTemplate, req.path, pricingPlans));
+        .send(injectAppHtml(injectSeoIntoHtml(indexTemplate, req.path, pricingPlans), appHtml));
     });
   }
 

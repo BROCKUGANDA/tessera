@@ -18,18 +18,19 @@ import { canManageBilling } from './domain/policyEngine';
 import { PublicShell } from './components/layout/PublicShell';
 import { SeoManager } from './components/layout/SeoManager';
 import { HomePage } from './pages/public/HomePage';
-const AboutPage = lazy(() => import('./pages/public/SubPages').then((m) => ({ default: m.AboutPage })));
-const AudiencePage = lazy(() => import('./pages/public/SubPages').then((m) => ({ default: m.AudiencePage })));
-const HowItWorksPage = lazy(() => import('./pages/public/SubPages').then((m) => ({ default: m.HowItWorksPage })));
-const LegalPage = lazy(() => import('./pages/public/SubPages').then((m) => ({ default: m.LegalPage })));
-const PricingPage = lazy(() => import('./pages/public/SubPages').then((m) => ({ default: m.PricingPage })));
-const ProductPage = lazy(() => import('./pages/public/SubPages').then((m) => ({ default: m.ProductPage })));
-const PublicIntegrationsPage = lazy(() => import('./pages/public/SubPages').then((m) => ({ default: m.PublicIntegrationsPage })));
-const SecurityPage = lazy(() => import('./pages/public/SubPages').then((m) => ({ default: m.SecurityPage })));
-const TrustPage = lazy(() => import('./pages/public/SubPages').then((m) => ({ default: m.TrustPage })));
-const ContactPage = lazy(() => import('./pages/public/ContactPage').then((m) => ({ default: m.ContactPage })));
-const ChangelogPage = lazy(() => import('./pages/public/PublicExtrasPage').then((m) => ({ default: m.ChangelogPage })));
-const StatusPage = lazy(() => import('./pages/public/PublicExtrasPage').then((m) => ({ default: m.StatusPage })));
+import {
+  AboutPage,
+  AudiencePage,
+  HowItWorksPage,
+  LegalPage,
+  PricingPage,
+  ProductPage,
+  PublicIntegrationsPage,
+  SecurityPage,
+  TrustPage,
+} from './pages/public/SubPages';
+import { ContactPage } from './pages/public/ContactPage';
+import { ChangelogPage, StatusPage } from './pages/public/PublicExtrasPage';
 const AuthPage = lazy(() => import('./pages/auth/AuthPages').then((m) => ({ default: m.AuthPage })));
 const SsoCompletePage = lazy(() => import('./pages/auth/AuthPages').then((m) => ({ default: m.SsoCompletePage })));
 const MfaChallengePage = lazy(() => import('./pages/auth/AuthPages').then((m) => ({ default: m.MfaChallengePage })));
@@ -69,7 +70,7 @@ function DashboardRedirect() {
   return <Navigate to={dashboardPathForRole(me.actor.role, me.actor.platformRole)} replace />;
 }
 
-function LoadingScreen({ label = 'Preparing workspace…' }: { label?: string }) {
+export function LoadingScreen({ label = 'Preparing workspace…' }: { label?: string }) {
   return (
     <div className="flex min-h-screen items-center justify-center bg-canvas p-6 text-ink">
       <div className="flex flex-col items-center gap-3 text-center">
@@ -283,17 +284,21 @@ function NotFoundPage() {
   );
 }
 
-export default function App() {
+export function AppProviders({ children }: { children: ReactNode }) {
   return (
     <ErrorBoundary>
       <ThemeProvider>
         <ToastProvider>
-          <AuthProvider>
-            <BrowserRouter>
-              <SeoManager />
-              <AutostartHandler />
-              <Suspense fallback={<LoadingScreen label="Loading room…" />}>
-              <Routes>
+          <AuthProvider>{children}</AuthProvider>
+        </ToastProvider>
+      </ThemeProvider>
+    </ErrorBoundary>
+  );
+}
+
+export function AppRoutes() {
+  return (
+    <Routes>
                 {/* Public editorial website (20 routes) */}
                 <Route path="/" element={<HomePage />} />
                 <Route path="/product" element={<ProductPage />} />
@@ -427,13 +432,21 @@ export default function App() {
                   }
                 />
 
-                <Route path="*" element={<NotFoundPage />} />
-              </Routes>
-              </Suspense>
-            </BrowserRouter>
-          </AuthProvider>
-        </ToastProvider>
-      </ThemeProvider>
-    </ErrorBoundary>
+      <Route path="*" element={<NotFoundPage />} />
+    </Routes>
+  );
+}
+
+export default function App() {
+  return (
+    <AppProviders>
+      <BrowserRouter>
+        <SeoManager />
+        <AutostartHandler />
+        <Suspense fallback={<LoadingScreen label="Loading room…" />}>
+          <AppRoutes />
+        </Suspense>
+      </BrowserRouter>
+    </AppProviders>
   );
 }

@@ -218,6 +218,11 @@ function normalizePath(pathname: string): string {
   return trimmed;
 }
 
+/** Public marketing routes are server-rendered; auth/app/org/platform stay CSR. */
+export function isPublicSsrRoute(pathname: string): boolean {
+  return Object.prototype.hasOwnProperty.call(PUBLIC_ROUTES, normalizePath(pathname));
+}
+
 function faqJsonLd() {
   return {
     '@context': 'https://schema.org',
@@ -444,6 +449,12 @@ export function injectSeoIntoHtml(html: string, pathname: string, pricingPlans?:
   const marker = /<!--seo:start-->[\s\S]*?<!--seo:end-->/;
   if (marker.test(html)) return html.replace(marker, `<!--seo:start-->\n    ${head}\n    <!--seo:end-->`);
   return html.replace('</head>', `    ${head}\n  </head>`);
+}
+
+/** Inject server-rendered React markup into the empty root shell. */
+export function injectAppHtml(html: string, appHtml: string): string {
+  if (!appHtml) return html;
+  return html.replace(/<div id="root">\s*<\/div>/, () => `<div id="root">${appHtml}</div>`);
 }
 
 export function getSitemapXml(lastmod: string = new Date().toISOString().slice(0, 10)): string {
