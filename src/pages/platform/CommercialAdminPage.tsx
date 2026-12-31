@@ -4,6 +4,7 @@ import { ArrowLeft, KeyRound, RefreshCw } from 'lucide-react';
 import clsx from 'clsx';
 import { apiJson } from '../../lib/firebase';
 import { BILLING_PLANS, CURRENCIES, PUBLIC_PLAN_KEYS, formatCurrencyMinor, type CurrencyCode, type PlanKey } from '../../domain/billingAndTools';
+import { PLAN_FEATURE_MIN_PLAN } from '../../domain/entitlements';
 import { Alert, Button, Dialog, Field, Input, PageHeader, Select, Skeleton, StatusLine, Surface, Textarea, useToast } from '../../components/ui';
 
 /** Analytics intentionally reports every monetary total in USD cents. */
@@ -46,10 +47,10 @@ interface Overview {
   }>;
   enterpriseContracts: Array<{ id: string; organizationId: string; contractNumber: string; status: string; startAt: string; endAt: string; billingCycle: string; currency: string; customPriceMinor: number }>;
   partners: Array<{ id: string; name: string; type: string; status: string; commissionPercent: number; payoutTerms: string; referralCode?: string }>;
-  marketplaceListings: Array<{ id: string; providerKey: string; name: string; pricingModel: string; priceMinor: number; currency: string; status: string }>;
+  marketplaceListings: Array<{ id: string; providerKey: string; name: string; pricingModel: string; priceMinor: number; currency: string; status: string; fulfilmentMode?: string; fulfilmentFeatureKey?: string | null }>;
   partnerCommissions: Array<{ id: string; partnerId: string; organizationId: string | null; amountMinor: number; currency: string; status: string }>;
   partnerPayouts: Array<{ id: string; partnerId: string; amountMinor: number; currency: string; status: string; reference: string }>;
-  marketplacePurchases: Array<{ id: string; organizationId: string; listingId: string; status: string; createdAt: string }>;
+  marketplacePurchases: Array<{ id: string; organizationId: string; listingId: string; status: string; createdAt: string; fulfilmentStatus?: string; fulfilledAt?: string | null; entitlementId?: string | null; fulfilmentReference?: string | null }>;
   addons?: Array<{ key: string; name: string; description: string; monthlyPriceUsd: number; active: boolean; sortOrder: number }>;
   paymentMethods?: Array<{ id: string; organizationId: string; brand: string; last4: string; isDefault: boolean; status: string }>;
   subscriptionItems?: Array<{ id: string; subscriptionId: string; kind: string; refKey: string; quantity: number; unitAmountMinor: number; currency: string }>;
@@ -147,7 +148,7 @@ const CONTRACT_TRANSITIONS: Record<string, readonly string[]> = {
   cancelled: [],
 };
 const PURCHASE_TRANSITIONS: Record<string, readonly string[]> = {
-  pending: ['active', 'fulfilled', 'refunded'],
+  pending: ['active'],
   active: ['fulfilled', 'refunded'],
   fulfilled: ['refunded'],
   refunded: [],
@@ -263,7 +264,7 @@ export function CommercialAdminPage() {
   const [coupon, setCoupon] = useState({ code: '', description: '', discountPercent: '10', maxRedemptions: '100' });
   const [contract, setContract] = useState({ organizationId: '', startAt: '', endAt: '', billingCycle: 'annual', currency: 'USD', customPriceMinor: '0', paymentTermsDays: '30', purchaseOrderRef: '', activate: false, featuresJson: '[]' });
   const [partner, setPartner] = useState({ name: '', type: 'referral', commissionPercent: '10', payoutTerms: '' });
-  const [listing, setListing] = useState({ providerKey: '', name: '', description: '', pricingModel: 'one_time', priceMinor: '0', currency: 'USD' });
+  const [listing, setListing] = useState({ providerKey: '', name: '', description: '', pricingModel: 'one_time', priceMinor: '0', currency: 'USD', fulfilmentMode: 'manual', fulfilmentFeatureKey: '' });
   const [versionForm, setVersionForm] = useState({
     planKey: 'network' as PlanKey,
     monthlyPriceUsd: '1400',
@@ -878,6 +879,9 @@ export function CommercialAdminPage() {
     if (listing.description.length > 1000) return fail('Description must be 1000 characters or fewer.');
     if (!isPositiveInteger(listing.priceMinor)) return fail('Marketplace listings require a positive price in minor units.');
     if (!CURRENCY_OPTIONS.includes(listing.currency)) return fail('Choose a supported currency.');
+    if (listing.fulfilmentMode === 'entitlement' && !(listing.fulfilmentFeatureKey in PLAN_FEATURE_MIN_PLAN)) {
+      return fail('Choose a known plan feature for automatic fulfilment.');
+    }
     await runAction('listing', async () => {
       try {
         // Listings created here are always pending; approval is a separate step.
@@ -890,6 +894,8 @@ export function CommercialAdminPage() {
             pricingModel: listing.pricingModel,
             priceMinor: Number(listing.priceMinor),
             currency: listing.currency,
+            fulfilmentMode: listing.fulfilmentMode,
+            ...(listing.fulfilmentMode === 'entitlement' ? { fulfilmentFeatureKey: listing.fulfilmentFeatureKey } : {}),
           }),
         });
         pushToast('Marketplace listing created as pending. Approve it to make it purchasable.', 'ok');
@@ -1980,7 +1986,10 @@ export function CommercialAdminPage() {
             <h2 className="text-sm font-semibold text-ink">Marketplace listings</h2>
             {data.marketplaceListings.length === 0 ? <p className="text-xs text-ink-muted">No marketplace listings.</p> : data.marketplaceListings.map((l) => (
               <div key={l.id} className="flex flex-wrap items-center justify-between gap-2 border-b border-line py-2 text-xs last:border-0">
-                <span className="min-w-0 break-words">{l.name} · {l.providerKey} · {formatCurrencyMinor(l.priceMinor, l.currency)} · {l.pricingModel === 'monthly' ? 'monthly' : 'one-time'}</span>
+                <span className="min-w-0 break-words">
+                  {l.name} · {l.providerKey} · {formatCurrencyMinor(l.priceMinor, l.currency)} · one-time
+                  <span className="text-ink-muted"> · {l.fulfilmentMode === 'entitlement' ? `auto-grants ${l.fulfilmentFeatureKey}` : 'manual fulfilment'}</span>
+                </span>
                 <span className="flex flex-wrap items-center gap-2">
                   <StatusLine tone={statusTone(l.status)} label={l.status} />
                   {l.status === 'pending' && (
@@ -1997,7 +2006,10 @@ export function CommercialAdminPage() {
             <h3 className="pt-2 text-xs font-semibold text-ink">Purchases</h3>
             {data.marketplacePurchases.length === 0 ? <p className="text-xs text-ink-muted">No marketplace purchases.</p> : data.marketplacePurchases.map((p) => (
               <div key={p.id} className="flex flex-wrap items-center justify-between gap-2 border-b border-line py-2 text-xs last:border-0">
-                <span className="min-w-0 break-all">{p.organizationId} · {p.listingId}</span>
+                <span className="min-w-0 break-all">
+                  {p.organizationId} · {p.listingId}
+                  <span className="text-ink-muted"> · {p.fulfilmentStatus === 'fulfilled' ? `delivered${p.fulfilmentReference ? ` (${p.fulfilmentReference})` : ''}` : 'awaiting fulfilment'}</span>
+                </span>
                 <span className="flex flex-wrap items-center gap-2">
                   <StatusLine tone={statusTone(p.status)} label={p.status} />
                   {canTransition(p.status, 'fulfilled', PURCHASE_TRANSITIONS) && p.status !== 'fulfilled' && (
@@ -2021,11 +2033,26 @@ export function CommercialAdminPage() {
           </Surface>
           <Surface className="space-y-3">
             <h2 className="text-sm font-semibold text-ink">Create marketplace listing</h2>
-            <p className="text-xs text-ink-muted">New listings always start as pending. They become purchasable only after the separate approval action above. Price must be a positive amount in minor units.</p>
+            <p className="text-xs text-ink-muted">New listings always start as pending and are one-time purchases. They become purchasable only after the separate approval action above. Manual listings stay awaiting fulfilment until an administrator delivers them; automatic listings grant one known plan feature immediately after verified payment. Recurring marketplace billing is not yet supported.</p>
             <div className="grid gap-3 sm:grid-cols-2">
               <Field label="Provider key" required><Input value={listing.providerKey} onChange={(e) => setListing({ ...listing, providerKey: e.target.value })} placeholder="data_enrichment" /></Field>
               <Field label="Name" required><Input value={listing.name} onChange={(e) => setListing({ ...listing, name: e.target.value })} /></Field>
-              <Field label="Pricing model"><Select value={listing.pricingModel} onChange={(e) => setListing({ ...listing, pricingModel: e.target.value })}><option value="one_time">One-time</option><option value="monthly">Monthly</option></Select></Field>
+              <Field label="Fulfilment">
+                <Select value={listing.fulfilmentMode} onChange={(e) => setListing({ ...listing, fulfilmentMode: e.target.value, fulfilmentFeatureKey: e.target.value === 'entitlement' ? listing.fulfilmentFeatureKey : '' })}>
+                  <option value="manual">Manual after verified payment</option>
+                  <option value="entitlement">Automatic feature grant</option>
+                </Select>
+              </Field>
+              {listing.fulfilmentMode === 'entitlement' && (
+                <Field label="Feature to grant">
+                  <Select value={listing.fulfilmentFeatureKey} onChange={(e) => setListing({ ...listing, fulfilmentFeatureKey: e.target.value })}>
+                    <option value="">Select a known plan feature…</option>
+                    {Object.keys(PLAN_FEATURE_MIN_PLAN).map((feature) => (
+                      <option key={feature} value={feature}>{feature}</option>
+                    ))}
+                  </Select>
+                </Field>
+              )}
               <Field label="Price (minor units)" required><Input type="number" min={1} step={1} value={listing.priceMinor} onChange={(e) => setListing({ ...listing, priceMinor: e.target.value })} /></Field>
               <Field label="Currency">
                 <Select value={listing.currency} onChange={(e) => setListing({ ...listing, currency: e.target.value })}>

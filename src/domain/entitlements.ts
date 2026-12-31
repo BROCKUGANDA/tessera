@@ -27,6 +27,11 @@ export const PLAN_FEATURE_MIN_PLAN: Record<PlanFeature, PlanKey> = {
   curatedSalonsReferrals: 'network',
 };
 
+/** Only known plan-level features may be granted as a marketplace entitlement. */
+export function isMarketplaceGrantableFeatureKey(key: string): key is PlanFeature {
+  return Object.prototype.hasOwnProperty.call(PLAN_FEATURE_MIN_PLAN, key);
+}
+
 const PLAN_RANK: Record<PlanKey, number> = { free: 0, professional: 1, team: 2, network: 3, enterprise: 4 };
 
 export function planFeatureAvailable(planKey: PlanKey | string | null | undefined, feature: PlanFeature): boolean {

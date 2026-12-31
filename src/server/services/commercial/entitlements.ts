@@ -1,4 +1,4 @@
-import { and, eq, lte, or, isNull, gt, desc } from 'drizzle-orm';
+import { and, asc, eq, lte, or, isNull, gt } from 'drizzle-orm';
 import { db, bypassScope } from '../../../db/index.ts';
 import * as s from '../../../db/schema.ts';
 import {
@@ -114,7 +114,10 @@ export async function resolveEntitlements(organizationId: string): Promise<Resol
           or(isNull(s.entitlements.effectiveTo), gt(s.entitlements.effectiveTo, now)),
         ),
       )
-      .orderBy(desc(s.entitlements.createdAt));
+      // Apply oldest first so a later grant/revocation for the same feature is
+      // the effective override. Reversing this made an older grant win over a
+      // newer revocation and defeated marketplace access removal.
+      .orderBy(asc(s.entitlements.createdAt), asc(s.entitlements.id));
     for (const override of overrides) {
       features[override.featureKey] = {
         enabled: override.enabled,

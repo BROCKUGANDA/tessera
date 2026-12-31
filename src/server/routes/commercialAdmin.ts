@@ -16,6 +16,8 @@ import { decideFinanceResolution, FinanceResolutionError, requestFinanceResoluti
 import { getPaystackMode, isPaystackConfigured } from '../services/paystack.ts';
 import { getCancellationAnalytics, getCommercialAnalytics } from '../services/commercial/analytics.ts';
 import { computeCustomerHealthScores } from '../services/commercial/health.ts';
+import { isMarketplaceGrantableFeatureKey } from '../../domain/entitlements.ts';
+import { fulfilMarketplacePurchaseInTransaction, revokeMarketplaceEntitlementInTransaction } from '../services/commercial/marketplaceFulfilment.ts';
 
 async function requireStepUp(req: AuthedRequest, res: { status: (code: number) => { json: (body: unknown) => void } }): Promise<boolean> {
   const actor = req.actor!;
@@ -152,7 +154,7 @@ export const CONTRACT_TRANSITIONS: Record<string, readonly string[]> = {
 };
 
 export const MARKETPLACE_PURCHASE_TRANSITIONS: Record<string, readonly string[]> = {
-  pending: ['active', 'fulfilled', 'refunded'],
+  pending: ['active'],
   active: ['fulfilled', 'refunded'],
   fulfilled: ['refunded'],
   refunded: [],
@@ -976,14 +978,20 @@ export function createCommercialAdminRouter(): Router {
           providerKey: z.string().min(2).max(80),
           name: z.string().min(2).max(160),
           description: z.string().max(1000).default(''),
-          pricingModel: z.enum(['one_time', 'monthly']).default('one_time'),
+          pricingModel: z.literal('one_time').default('one_time'),
           priceMinor: z.number().int().min(1, 'Marketplace listings must have a positive price.'),
           currency: supportedCurrencySchema.default('USD'),
+          fulfilmentMode: z.enum(['manual', 'entitlement']).default('manual'),
+          fulfilmentFeatureKey: z.string().trim().max(80).optional(),
           // Listings always start pending; approval is a separate step-up action.
           status: z.literal('pending').optional(),
         }).safeParse(req.body);
         if (!parsed.success) {
           res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid marketplace listing.' });
+          return;
+        }
+        if (parsed.data.fulfilmentMode === 'entitlement' && !isMarketplaceGrantableFeatureKey(parsed.data.fulfilmentFeatureKey || '')) {
+          res.status(400).json({ error: 'Automatic fulfilment must grant a known plan feature.' });
           return;
         }
         const [listing] = await db.insert(s.marketplaceListings).values({
@@ -995,6 +1003,8 @@ export function createCommercialAdminRouter(): Router {
           priceMinor: parsed.data.priceMinor,
           currency: parsed.data.currency.toUpperCase(),
           status: 'pending',
+          fulfilmentMode: parsed.data.fulfilmentMode,
+          fulfilmentFeatureKey: parsed.data.fulfilmentMode === 'entitlement' ? parsed.data.fulfilmentFeatureKey : null,
           approvedBy: null,
         }).returning();
         await appendAuditEvent({
@@ -1938,16 +1948,81 @@ export function createCommercialAdminRouter(): Router {
         const parsed = z.object({ status: z.enum(['pending', 'active', 'fulfilled', 'refunded']) }).safeParse(req.body);
         if (!parsed.success) { res.status(400).json({ error: 'Invalid marketplace purchase status.' }); return; }
         const id = String(req.params.id || '');
-        const [existing] = await db.select().from(s.marketplacePurchases).where(eq(s.marketplacePurchases.id, id)).limit(1);
-        if (!existing) { res.status(404).json({ error: 'Marketplace purchase not found.' }); return; }
-        if (!isAllowedStatusTransition(existing.status, parsed.data.status, MARKETPLACE_PURCHASE_TRANSITIONS)) {
-          res.status(409).json(invalidTransitionBody(existing.status, parsed.data.status));
-          return;
-        }
-        const [purchase] = await db.update(s.marketplacePurchases).set({ status: parsed.data.status }).where(and(eq(s.marketplacePurchases.id, id), eq(s.marketplacePurchases.status, existing.status))).returning();
-        if (!purchase) { res.status(409).json({ error: 'Marketplace purchase changed concurrently; refresh and retry.', code: 'STATE_CHANGED' }); return; }
-        await appendAuditEvent({ organizationId: purchase.organizationId, actorUserId: actor.userId, actorLabel: actor.displayName, action: 'commercial.marketplace_purchase_updated', resourceType: 'marketplace_purchase', resourceId: purchase.id, summary: `Marketplace purchase ${purchase.status}.`, correlationId: req.correlationId });
-        res.json({ purchase });
+        const outcome = await db.transaction(async (tx) => {
+          const [existing] = await tx.select().from(s.marketplacePurchases).where(eq(s.marketplacePurchases.id, id)).limit(1).for('update');
+          if (!existing) return { kind: 'not_found' as const };
+          if (!isAllowedStatusTransition(existing.status, parsed.data.status, MARKETPLACE_PURCHASE_TRANSITIONS)) {
+            return { kind: 'invalid_transition' as const, existing };
+          }
+          if (parsed.data.status === 'refunded') {
+            if (!existing.providerReference) return { kind: 'refund_required' as const };
+            const [recordedRefund] = await tx
+              .select({ id: s.billingAdjustments.id })
+              .from(s.billingAdjustments)
+              .where(and(
+                eq(s.billingAdjustments.organizationId, existing.organizationId),
+                eq(s.billingAdjustments.reference, existing.providerReference),
+                eq(s.billingAdjustments.kind, 'refund'),
+                eq(s.billingAdjustments.status, 'processed'),
+              ))
+              .limit(1);
+            if (!recordedRefund) return { kind: 'refund_required' as const };
+            const revoked = await revokeMarketplaceEntitlementInTransaction(tx, existing.id);
+            const [purchase] = await tx
+              .update(s.marketplacePurchases)
+              .set({ status: 'refunded' })
+              .where(and(eq(s.marketplacePurchases.id, id), eq(s.marketplacePurchases.status, existing.status)))
+              .returning();
+            if (!purchase) return { kind: 'state_changed' as const };
+            return { kind: 'ok' as const, purchase, revoked };
+          }
+          if (parsed.data.status === 'fulfilled') {
+            const [listing] = await tx.select().from(s.marketplaceListings).where(eq(s.marketplaceListings.id, existing.listingId)).limit(1);
+            if (listing?.fulfilmentMode === 'entitlement') {
+              const grant = await fulfilMarketplacePurchaseInTransaction(tx, existing.id, actor.userId);
+              if (!grant.fulfilled) return { kind: 'fulfilment_failed' as const, reason: grant.reason };
+              const [purchase] = await tx.select().from(s.marketplacePurchases).where(eq(s.marketplacePurchases.id, id)).limit(1);
+              if (!purchase) return { kind: 'state_changed' as const };
+              return { kind: 'ok' as const, purchase, revoked: false };
+            }
+            const [purchase] = await tx
+              .update(s.marketplacePurchases)
+              .set({
+                status: 'fulfilled',
+                fulfilmentStatus: 'fulfilled',
+                fulfilledAt: new Date(),
+                fulfilmentReference: `manual:${actor.displayName}`.slice(0, 200),
+              })
+              .where(and(eq(s.marketplacePurchases.id, id), eq(s.marketplacePurchases.status, existing.status)))
+              .returning();
+            if (!purchase) return { kind: 'state_changed' as const };
+            return { kind: 'ok' as const, purchase, revoked: false };
+          }
+          const [purchase] = await tx
+            .update(s.marketplacePurchases)
+            .set({ status: parsed.data.status })
+            .where(and(eq(s.marketplacePurchases.id, id), eq(s.marketplacePurchases.status, existing.status)))
+            .returning();
+          if (!purchase) return { kind: 'state_changed' as const };
+          return { kind: 'ok' as const, purchase, revoked: false };
+        });
+        if (outcome.kind === 'not_found') { res.status(404).json({ error: 'Marketplace purchase not found.' }); return; }
+        if (outcome.kind === 'invalid_transition') { res.status(409).json(invalidTransitionBody(outcome.existing.status, parsed.data.status)); return; }
+        if (outcome.kind === 'refund_required') { res.status(409).json({ error: 'Record a processed provider refund for this payment before marking the purchase refunded.', code: 'REFUND_NOT_RECORDED' }); return; }
+        if (outcome.kind === 'fulfilment_failed') { res.status(409).json({ error: 'Automatic fulfilment could not grant the configured feature; review the listing before retrying.', code: 'FULFILMENT_FAILED', reason: outcome.reason }); return; }
+        if (outcome.kind === 'state_changed') { res.status(409).json({ error: 'Marketplace purchase changed concurrently; refresh and retry.', code: 'STATE_CHANGED' }); return; }
+        const { purchase } = outcome;
+        await appendAuditEvent({
+          organizationId: purchase.organizationId,
+          actorUserId: actor.userId,
+          actorLabel: actor.displayName,
+          action: 'commercial.marketplace_purchase_updated',
+          resourceType: 'marketplace_purchase',
+          resourceId: purchase.id,
+          summary: `Marketplace purchase ${purchase.status}; fulfilment ${purchase.fulfilmentStatus}${outcome.revoked ? '; granted entitlement revoked' : ''}.`,
+          correlationId: req.correlationId,
+        });
+        res.json({ purchase, entitlementRevoked: outcome.revoked });
       } catch (err) { console.error('PATCH /platform/commercial/marketplace/purchases/:id failed:', err instanceof Error ? err.message : err); res.status(400).json({ error: 'Unable to update marketplace purchase.' }); }
     });
   });

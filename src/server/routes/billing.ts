@@ -25,6 +25,7 @@ import { appendAuditEvent, recordSecurityEvent } from '../services/audit.ts';
 import { fireAndForget, sendFounderBillingEventEmail, sendOpsNotificationEmail, sendPaymentFailedEmail, sendSubscriptionChangedEmail, supportOpsEmail } from '../services/email.ts';
 import { listUsage, loadEntitlement } from '../services/entitlements.ts';
 import { disputeResolutionLost, recoveredAmountForReference, revokeSubscriptionAfterFullRecovery } from '../services/commercial/billingCorrections.ts';
+import { fulfilMarketplacePurchaseInTransaction } from '../services/commercial/marketplaceFulfilment.ts';
 import { activateSubscriptionFromTransaction, chargedUsdFromMinor, disablePaystackSubscription, enablePaystackSubscription, ensurePaystackPlan, expectedRenewalCharge, getPaystackMode, getPaystackSecret, getPaystackWebhookSecret, isPaystackConfigured, livePaystackInitializationAllowed, parsePaystackPlanName, paystackPlanName, periodEndAligned, settleSeatPurchaseTransaction, splitPaystackSubscriptionCode, verifyPaystackTransaction } from '../services/paystack.ts';
 import { getPaymentProvider } from '../services/commercial/paystackProvider.ts';
 import { billingPlanFromVersion, getActivePlanVersion, getAddonCatalog, getPlanVersionById, getPricingRule, listCurrencyRates, listPublicPlans, resolveCurrency } from '../services/commercial/catalog.ts';
@@ -477,9 +478,11 @@ async function settleMarketplacePurchaseTransaction(
     await txDb.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`marketplace-purchase:${tx.reference}`}))`);
     await txDb.update(s.paystackTransactions).set({ status: 'success', paidAt: new Date(), gatewayResponse: 'Marketplace purchase settled via Paystack' }).where(and(eq(s.paystackTransactions.id, tx.id), ne(s.paystackTransactions.status, 'success')));
     const [existingPurchase] = await txDb.select().from(s.marketplacePurchases).where(eq(s.marketplacePurchases.providerReference, tx.reference)).limit(1);
+    let purchase = existingPurchase;
     if (!existingPurchase) {
-      await txDb.insert(s.marketplacePurchases).values({ id: `mp_${crypto.randomBytes(6).toString('hex')}`, organizationId: tx.organizationId, listingId: listing.id, status: 'active', providerReference: tx.reference });
+      [purchase] = await txDb.insert(s.marketplacePurchases).values({ id: `mp_${crypto.randomBytes(6).toString('hex')}`, organizationId: tx.organizationId, listingId: listing.id, status: 'active', providerReference: tx.reference }).returning();
     }
+    if (purchase) await fulfilMarketplacePurchaseInTransaction(txDb, purchase.id, actor?.userId);
   });
   if (!tx.isDemo) {
     await postLedgerEvent({ organizationId: tx.organizationId, referenceType: 'payment', referenceId: tx.reference, currency: tx.currency, idempotencyKey: `marketplace-purchase:${tx.reference}`, entries: [{ account: 'cash', debitMinor: Number(tx.amountMinor), description: `Marketplace purchase ${tx.reference}` }, { account: 'marketplace_revenue', creditMinor: Number(tx.amountMinor), description: listing.name }] }).catch((e) => console.error('Marketplace ledger posting failed:', e instanceof Error ? e.message : e));
@@ -2069,7 +2072,7 @@ export function createBillingRouter(): Router {
 
   router.get('/billing/marketplace', requireBillingAccess, async (_req: AuthedRequest, res) => {
     try {
-      const listings = await db.select().from(s.marketplaceListings).where(eq(s.marketplaceListings.status, 'approved')).orderBy(desc(s.marketplaceListings.createdAt));
+      const listings = await db.select().from(s.marketplaceListings).where(and(eq(s.marketplaceListings.status, 'approved'), eq(s.marketplaceListings.pricingModel, 'one_time'))).orderBy(desc(s.marketplaceListings.createdAt));
       res.json({ listings });
     } catch {
       res.status(500).json({ error: 'Unable to load marketplace listings.' });
@@ -2092,6 +2095,10 @@ export function createBillingRouter(): Router {
       const [listing] = await db.select().from(s.marketplaceListings).where(and(eq(s.marketplaceListings.id, listingId), eq(s.marketplaceListings.status, 'approved'))).limit(1);
       if (!listing) {
         res.status(404).json({ error: 'Marketplace listing not found or not approved.' });
+        return;
+      }
+      if (listing.pricingModel !== 'one_time') {
+        res.status(409).json({ error: 'Recurring marketplace billing is not yet supported. This listing cannot be purchased through one-off checkout.', code: 'LISTING_PRICING_UNSUPPORTED' });
         return;
       }
       // The listing price/currency are server-side data, but an admin can still

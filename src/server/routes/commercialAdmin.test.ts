@@ -101,7 +101,9 @@ test('status machines reject reopening terminal financial records', () => {
   assert.equal(isAllowedStatusTransition('expired', 'active', CONTRACT_TRANSITIONS), true);
   assert.equal(isAllowedStatusTransition('cancelled', 'active', CONTRACT_TRANSITIONS), false);
 
-  assert.equal(isAllowedStatusTransition('pending', 'fulfilled', MARKETPLACE_PURCHASE_TRANSITIONS), true);
+  assert.equal(isAllowedStatusTransition('pending', 'active', MARKETPLACE_PURCHASE_TRANSITIONS), true);
+  assert.equal(isAllowedStatusTransition('pending', 'fulfilled', MARKETPLACE_PURCHASE_TRANSITIONS), false, 'fulfilment requires an active paid purchase');
+  assert.equal(isAllowedStatusTransition('active', 'fulfilled', MARKETPLACE_PURCHASE_TRANSITIONS), true);
   assert.equal(isAllowedStatusTransition('active', 'refunded', MARKETPLACE_PURCHASE_TRANSITIONS), true);
   assert.equal(isAllowedStatusTransition('refunded', 'fulfilled', MARKETPLACE_PURCHASE_TRANSITIONS), false);
   assert.equal(isAllowedStatusTransition('fulfilled', 'pending', MARKETPLACE_PURCHASE_TRANSITIONS), false);

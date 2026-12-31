@@ -85,6 +85,8 @@ interface MarketplaceListing {
   description: string;
   priceMinor: number;
   currency: string;
+  fulfilmentMode?: 'manual' | 'entitlement';
+  fulfilmentFeatureKey?: string | null;
 }
 
 interface MarketplacePurchase {
@@ -92,6 +94,9 @@ interface MarketplacePurchase {
   listingId: string;
   status: string;
   providerReference: string | null;
+  fulfilmentStatus?: string;
+  fulfilledAt?: string | null;
+  fulfilmentReference?: string | null;
 }
 
 interface OrgPeople {
@@ -1083,6 +1088,11 @@ export function BillingSettingsPage() {
                   <div className="min-w-0">
                     <p className="font-medium text-ink">{l.name}</p>
                     <p className="text-ink-muted">{l.description}</p>
+                    <p className="text-ink-muted">
+                      {l.fulfilmentMode === 'entitlement'
+                        ? `Automatic fulfilment: grants ${l.fulfilmentFeatureKey}`
+                        : 'Manual fulfilment after payment'}
+                    </p>
                   </div>
                   <div className="flex shrink-0 items-center gap-2">
                     <span className="font-mono">{formatCurrencyMinor(l.priceMinor, l.currency)}</span>
@@ -1091,7 +1101,7 @@ export function BillingSettingsPage() {
                       loading={busy === `listing:${l.id}`}
                       onClick={() => setConfirmAction({
                         title: `Buy ${l.name}?`,
-                        description: `${formatCurrencyMinor(l.priceMinor, l.currency)} will be charged to this workspace through Paystack. ${isSandbox ? 'This is a synthetic sandbox purchase.' : 'The purchase is provisioned after payment is verified.'}`,
+                        description: `${formatCurrencyMinor(l.priceMinor, l.currency)} will be charged to this workspace through Paystack. ${isSandbox ? 'This is a synthetic sandbox purchase.' : l.fulfilmentMode === 'entitlement' ? `Payment is verified first, then ${l.fulfilmentFeatureKey} is provisioned automatically.` : 'Payment is verified first; delivery is completed manually by the Tessera team.'}`,
                         confirmLabel: isSandbox ? 'Complete sandbox purchase' : 'Continue to Paystack',
                         run: () => buyMarketplaceListing(l),
                       })}
@@ -1113,8 +1123,15 @@ export function BillingSettingsPage() {
                   <div className="min-w-0">
                     <p className="text-ink">{marketplace?.listings.find((l) => l.id === p.listingId)?.name || p.listingId}</p>
                     {p.providerReference && <p className="break-all font-mono text-[11px] text-ink-muted">{p.providerReference}</p>}
+                    {p.fulfilledAt && <p className="text-ink-muted">Delivered {new Date(p.fulfilledAt).toLocaleDateString()}</p>}
                   </div>
-                  <StatusLine tone={statusTone(p.status)} label={p.status} />
+                  <span className="flex flex-wrap items-center gap-2">
+                    <StatusLine tone={statusTone(p.status)} label={p.status} />
+                    <StatusLine
+                      tone={p.fulfilmentStatus === 'fulfilled' ? 'ok' : 'warn'}
+                      label={p.fulfilmentStatus === 'fulfilled' ? 'delivered' : 'awaiting fulfilment'}
+                    />
+                  </span>
                 </div>
               ))
             )}
