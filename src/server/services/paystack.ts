@@ -937,3 +937,53 @@ export async function settleSeatPurchaseTransaction(
   await syncUsageLimits(settled.transaction.organizationId, undefined, currentPeriodLabel(), Array.isArray(subAfter?.addons) ? (subAfter.addons as string[]) : []).catch((e) => console.error('Usage sync after seat purchase failed:', e instanceof Error ? e.message : e));
   return settled;
 }
+
+/**
+ * Charge an existing Paystack card authorisation for an explicitly consented
+ * stored mandate (credit auto top-up). Only an explicit provider "success" is
+ * authoritative; timeout/server/ambiguous responses are returned as unknown so
+ * callers never issue a second charge automatically.
+ */
+export async function chargePaystackAuthorization(input: {
+  authorizationCode: string;
+  email: string;
+  amountMinor: number;
+  currency: string;
+  reference: string;
+  metadata: Record<string, unknown>;
+}): Promise<{ status: 'succeeded' | 'failed' | 'unknown'; message?: string }> {
+  const secret = getPaystackSecret();
+  if (secret.length < 10) return { status: 'failed', message: 'Payment provider is not configured.' };
+  if (!/^AUTH_[A-Za-z0-9]+$/.test(input.authorizationCode)) return { status: 'failed', message: 'Stored payment method is not a reusable Paystack card authorization.' };
+  let resp: Response;
+  try {
+    resp = await fetch(`${PAYSTACK_API_BASE}/transaction/charge_authorization`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${secret}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        authorization_code: input.authorizationCode,
+        email: input.email,
+        amount: Math.round(input.amountMinor),
+        currency: input.currency.toUpperCase(),
+        reference: input.reference,
+        metadata: input.metadata,
+      }),
+      signal: AbortSignal.timeout(20_000),
+    });
+  } catch {
+    return { status: 'unknown', message: 'Provider request timed out or failed; verify with the provider before retrying.' };
+  }
+  const json = (await resp.json().catch(() => ({}))) as { status?: boolean; message?: string; data?: { status?: string; gateway_response?: string } };
+  if (!resp.ok) {
+    return resp.status >= 500
+      ? { status: 'unknown', message: `Provider returned HTTP ${resp.status}; verify before retrying.` }
+      : { status: 'failed', message: (json.message || `Provider rejected the charge (HTTP ${resp.status}).`).slice(0, 240) };
+  }
+  if (!json.status) return { status: 'failed', message: (json.message || 'Provider rejected the charge.').slice(0, 240) };
+  const providerStatus = String(json.data?.status || '').toLowerCase();
+  if (providerStatus === 'success') return { status: 'succeeded' };
+  if (providerStatus === 'failed' || providerStatus === 'reversed') {
+    return { status: 'failed', message: (json.data?.gateway_response || json.message || 'Provider declined the charge.').slice(0, 240) };
+  }
+  return { status: 'unknown', message: `Provider returned status "${providerStatus || 'missing'}"; verify before retrying.` };
+}

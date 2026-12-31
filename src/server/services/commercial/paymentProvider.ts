@@ -48,6 +48,22 @@ export interface RetryResult {
   message?: string;
 }
 
+export interface StoredMethodChargeInput {
+  organizationId: string;
+  methodRef: string;
+  email: string;
+  amountMinor: number;
+  currency: string;
+  reference: string;
+  metadata: Record<string, unknown>;
+}
+
+export interface StoredMethodChargeResult {
+  /** Only "succeeded" is authoritative confirmation of payment. */
+  status: 'succeeded' | 'failed' | 'unknown';
+  message?: string;
+}
+
 export interface WebhookVerification {
   ok: boolean;
   reason?: string;
@@ -72,6 +88,8 @@ export interface PaymentProvider {
   enableSubscription(input: { code: string; token?: string | null }): Promise<ProviderActionResult>;
   initiateRefund(input: { reference: string; amountMinor: number; reason?: string }): Promise<RefundResult>;
   retryPayment?(input: { invoiceId: string; reference: string }): Promise<RetryResult>;
+  /** Charge a previously tokenised method with explicit stored-mandate consent. */
+  chargeStoredMethod?(input: StoredMethodChargeInput): Promise<StoredMethodChargeResult>;
   verifyWebhook(rawBody: Buffer, headers: Record<string, string | undefined>): WebhookVerification;
   parseWebhook(rawBody: Buffer): ProviderEvent;
 }

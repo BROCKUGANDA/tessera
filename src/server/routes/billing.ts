@@ -26,6 +26,7 @@ import { fireAndForget, sendFounderBillingEventEmail, sendOpsNotificationEmail, 
 import { listUsage, loadEntitlement } from '../services/entitlements.ts';
 import { disputeResolutionLost, recoveredAmountForReference, revokeSubscriptionAfterFullRecovery } from '../services/commercial/billingCorrections.ts';
 import { fulfilMarketplacePurchaseInTransaction } from '../services/commercial/marketplaceFulfilment.ts';
+import { getAutoTopupSettings, saveAutoTopupMandate } from '../services/commercial/autoTopup.ts';
 import { activateSubscriptionFromTransaction, chargedUsdFromMinor, disablePaystackSubscription, enablePaystackSubscription, ensurePaystackPlan, expectedRenewalCharge, getPaystackMode, getPaystackSecret, getPaystackWebhookSecret, isPaystackConfigured, livePaystackInitializationAllowed, parsePaystackPlanName, paystackPlanName, periodEndAligned, settleSeatPurchaseTransaction, splitPaystackSubscriptionCode, verifyPaystackTransaction } from '../services/paystack.ts';
 import { getPaymentProvider } from '../services/commercial/paystackProvider.ts';
 import { billingPlanFromVersion, getActivePlanVersion, getAddonCatalog, getPlanVersionById, getPricingRule, listCurrencyRates, listPublicPlans, resolveCurrency } from '../services/commercial/catalog.ts';
@@ -2313,6 +2314,56 @@ export function createBillingRouter(): Router {
       });
     } catch {
       res.status(500).json({ error: 'Unable to load credit allocations.' });
+    }
+  });
+
+  router.get('/billing/credits/auto-topup', requireBillingAccess, async (req: AuthedRequest, res) => {
+    try {
+      res.json(await getAutoTopupSettings(req.actor!.organizationId));
+    } catch (err) {
+      console.error('GET /billing/credits/auto-topup failed:', err instanceof Error ? err.message : err);
+      res.status(500).json({ error: 'Unable to load auto top-up settings.' });
+    }
+  });
+
+  router.put('/billing/credits/auto-topup', requireRole('org_admin', 'platform_admin'), async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      if (!actor.userId) {
+        res.status(403).json({ error: 'A signed-in workspace administrator is required.' });
+        return;
+      }
+      const parsed = z.object({
+        enabled: z.boolean(),
+        packageId: z.string().min(1).max(256).optional(),
+        paymentMethodId: z.string().min(1).max(256).optional(),
+        thresholdCredits: z.number().int().min(0).optional(),
+        monthlyMaxCharges: z.number().int().min(1).max(20).optional(),
+        monthlyMaxSpendMinor: z.number().int().positive().optional(),
+        contactEmail: z.string().email().max(320).optional(),
+        consent: z.boolean().default(false),
+      }).safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid auto top-up settings.' });
+        return;
+      }
+      const mandate = await saveAutoTopupMandate({
+        organizationId: actor.organizationId,
+        actorUserId: actor.userId,
+        enabled: parsed.data.enabled,
+        packageId: parsed.data.packageId,
+        paymentMethodId: parsed.data.paymentMethodId,
+        thresholdCredits: parsed.data.thresholdCredits,
+        monthlyMaxCharges: parsed.data.monthlyMaxCharges,
+        monthlyMaxSpendMinor: parsed.data.monthlyMaxSpendMinor,
+        contactEmail: parsed.data.contactEmail,
+        consent: parsed.data.consent,
+      });
+      res.json({ mandate });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Unable to save auto top-up settings.';
+      console.error('PUT /billing/credits/auto-topup failed:', message);
+      res.status(400).json({ error: message });
     }
   });
 

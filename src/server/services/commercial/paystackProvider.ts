@@ -1,5 +1,6 @@
 import { verifyPaystackWebhookRequest } from '../../../domain/securityGuards.ts';
 import {
+  chargePaystackAuthorization,
   disablePaystackSubscription,
   enablePaystackSubscription,
   getPaystackSecret,
@@ -91,6 +92,25 @@ export const paystackProvider: PaymentProvider = {
       status: 'awaiting_customer',
       message: 'Paystack controls recurring retries; the customer must update their payment method.',
     };
+  },
+
+  async chargeStoredMethod(input) {
+    const prefix = `paystack:${input.organizationId}:`;
+    if (!input.methodRef.startsWith(prefix)) {
+      return { status: 'failed', message: 'Stored payment method does not belong to this organisation.' };
+    }
+    const methodRef = input.methodRef.slice(prefix.length);
+    if (methodRef.startsWith('sandbox:')) {
+      return { status: 'failed', message: 'Sandbox payment methods cannot be charged.' };
+    }
+    return chargePaystackAuthorization({
+      authorizationCode: methodRef,
+      email: input.email,
+      amountMinor: input.amountMinor,
+      currency: input.currency,
+      reference: input.reference,
+      metadata: input.metadata,
+    });
   },
 
   verifyWebhook(rawBody: Buffer, headers: Record<string, string | undefined>): WebhookVerification {

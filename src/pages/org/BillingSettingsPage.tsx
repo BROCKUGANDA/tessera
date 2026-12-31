@@ -71,6 +71,22 @@ interface CreditAllocation {
   remainingCredits?: number;
 }
 
+interface AutoTopupData {
+  mandate: {
+    enabled: boolean;
+    packageId: string;
+    paymentMethodId: string;
+    thresholdCredits: number;
+    monthlyMaxCharges: number;
+    monthlyMaxSpendMinor: number;
+    currency: string;
+    contactEmail: string;
+    consentAt: string | null;
+  } | null;
+  attempts: Array<{ id: string; reference: string; credits: number; amountMinor: number; currency: string; status: string; providerResponse: string; createdAt: string }>;
+  usableCredits: number;
+}
+
 interface ProcurementData {
   purchaseOrders: Array<{ id: string; poNumber: string; amountMinor: number; currency: string; status: string }>;
   costCenters: Array<{ id: string; name: string; budgetMinor: number; currency: string; active: boolean }>;
@@ -199,6 +215,18 @@ export function BillingSettingsPage() {
 
   const [allocationForm, setAllocationForm] = useState({ targetType: 'user' as 'user' | 'team', targetId: '', amount: '100', expiresAt: '' });
   const [allocationError, setAllocationError] = useState<string | null>(null);
+  const [autoTopup, setAutoTopup] = useState<AutoTopupData | null>(null);
+  const [autoForm, setAutoForm] = useState({
+    enabled: false,
+    packageId: '',
+    paymentMethodId: '',
+    thresholdCredits: '20',
+    monthlyMaxCharges: '1',
+    monthlyMaxSpendMinor: '',
+    contactEmail: '',
+    consent: false,
+  });
+  const [autoError, setAutoError] = useState<string | null>(null);
 
   const [procurementForm, setProcurementForm] = useState({ costCenterName: '', costCenterBudget: '0', approvalCostCenterId: '', approvalAmount: '100', approvalReason: '', poNumber: '', poAmount: '0' });
   const [licenseForm, setLicenseForm] = useState({ seats: '1', price: '0', brandName: '', annualFee: '0' });
@@ -208,7 +236,7 @@ export function BillingSettingsPage() {
     setLoading(true);
     setError(null);
     try {
-      const [ovRes, crRes, allocRes, procRes, mktRes, mktPurchasesRes, peopleRes] = await Promise.allSettled([
+      const [ovRes, crRes, allocRes, procRes, mktRes, mktPurchasesRes, peopleRes, topupRes] = await Promise.allSettled([
         apiJson<BillingOverview>('/api/v1/billing/overview'),
         apiJson<CreditsData>('/api/v1/billing/credits'),
         apiJson<{ allocations: CreditAllocation[] }>('/api/v1/org/billing/credits/allocations'),
@@ -216,12 +244,32 @@ export function BillingSettingsPage() {
         apiJson<{ listings: MarketplaceListing[] }>('/api/v1/billing/marketplace'),
         apiJson<{ purchases: MarketplacePurchase[] }>('/api/v1/billing/marketplace/purchases'),
         apiJson<{ members: OrgPeople['members']; teams: OrgPeople['teams'] }>('/api/v1/org/overview'),
+        apiJson<AutoTopupData>('/api/v1/billing/credits/auto-topup'),
       ]);
       if (ovRes.status === 'rejected') throw ovRes.reason;
       if (crRes.status === 'rejected') throw crRes.reason;
       const ov = ovRes.value;
 
       const missing: string[] = [];
+      if (topupRes.status === 'fulfilled') {
+        const topup = topupRes.value;
+        setAutoTopup(topup);
+        const packageId = topup.mandate?.packageId ?? crRes.value.packages[0]?.id ?? '';
+        const paymentMethodId = topup.mandate?.paymentMethodId ?? ov.paymentMethods?.find((m) => m.status === 'active' && m.provider === 'paystack')?.id ?? '';
+        setAutoForm({
+          enabled: topup.mandate?.enabled ?? false,
+          packageId,
+          paymentMethodId,
+          thresholdCredits: String(topup.mandate?.thresholdCredits ?? 20),
+          monthlyMaxCharges: String(topup.mandate?.monthlyMaxCharges ?? 1),
+          monthlyMaxSpendMinor: String(topup.mandate?.monthlyMaxSpendMinor ?? crRes.value.packages[0]?.priceMinor ?? ''),
+          contactEmail: topup.mandate?.contactEmail ?? ov.billingProfile?.billingEmail ?? '',
+          consent: false,
+        });
+      } else {
+        missing.push('auto top-up settings');
+        setAutoTopup(null);
+      }
       setAllocations(allocRes.status === 'fulfilled' ? allocRes.value.allocations ?? [] : (missing.push('credit allocations'), []));
       setProcurement(procRes.status === 'fulfilled' ? procRes.value : (missing.push('procurement records'), null));
       setMarketplace(
@@ -397,11 +445,72 @@ export function BillingSettingsPage() {
             expiresAt: allocationForm.expiresAt ? new Date(allocationForm.expiresAt).toISOString() : null,
           }),
         });
-        pushToast('Credit budget earmark recorded (planning only — it does not reserve or restrict credits).', 'ok');
+        pushToast('Credit budget created. Applicable credit-funded overage is now capped by it.', 'ok');
         setAllocationForm({ targetType: allocationForm.targetType, targetId: '', amount: '100', expiresAt: '' });
         await load();
       } catch (err) {
         setAllocationError(readErrorMessage(err, 'Unable to record credit earmark.'));
+      }
+    });
+  };
+
+  const saveAutoTopup = async () => {
+    setAutoError(null);
+    if (!autoForm.enabled) {
+      if (!autoTopup?.mandate) {
+        setAutoError('No auto top-up mandate exists to disable.');
+        return;
+      }
+      await runAction('auto-topup', async () => {
+        try {
+          await apiJson('/api/v1/billing/credits/auto-topup', { method: 'PUT', body: JSON.stringify({ enabled: false, consent: false }) });
+          pushToast('Auto top-up disabled. No further automatic charges will be initiated.', 'ok');
+          await load();
+        } catch (err) {
+          setAutoError(readErrorMessage(err, 'Unable to disable auto top-up.'));
+        }
+      });
+      return;
+    }
+    if (!autoForm.packageId || !autoForm.paymentMethodId) {
+      setAutoError('Choose a credit package and an active saved card.');
+      return;
+    }
+    if (!isNonNegativeInteger(autoForm.thresholdCredits) || !/^\d+$/.test(autoForm.monthlyMaxCharges) || Number(autoForm.monthlyMaxCharges) < 1 || Number(autoForm.monthlyMaxCharges) > 20) {
+      setAutoError('Enter a whole-number threshold and 1–20 maximum attempts per month.');
+      return;
+    }
+    if (!isPositiveInteger(autoForm.monthlyMaxSpendMinor)) {
+      setAutoError('Enter a positive monthly maximum spend in minor units.');
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(autoForm.contactEmail.trim())) {
+      setAutoError('Enter a valid receipt email for successful automatic charges.');
+      return;
+    }
+    if (!autoForm.consent) {
+      setAutoError('Tick the explicit consent checkbox to enable automatic charges.');
+      return;
+    }
+    await runAction('auto-topup', async () => {
+      try {
+        await apiJson('/api/v1/billing/credits/auto-topup', {
+          method: 'PUT',
+          body: JSON.stringify({
+            enabled: true,
+            packageId: autoForm.packageId,
+            paymentMethodId: autoForm.paymentMethodId,
+            thresholdCredits: Number(autoForm.thresholdCredits),
+            monthlyMaxCharges: Number(autoForm.monthlyMaxCharges),
+            monthlyMaxSpendMinor: Number(autoForm.monthlyMaxSpendMinor),
+            contactEmail: autoForm.contactEmail.trim(),
+            consent: true,
+          }),
+        });
+        pushToast('Auto top-up enabled with your explicit consent and monthly limits.', 'ok');
+        await load();
+      } catch (err) {
+        setAutoError(readErrorMessage(err, 'Unable to save auto top-up settings.'));
       }
     });
   };
@@ -710,6 +819,63 @@ export function BillingSettingsPage() {
                     </div>
                   );
                 })}
+              </div>
+            )}
+          </Surface>
+          <Surface className="space-y-3 lg:col-span-2">
+            <h2 className="text-sm font-semibold text-ink">Automatic credit top-up</h2>
+            <p className="text-xs text-ink-muted">
+              Optional explicit-consent top-up using an active saved card. When enabled, the billing worker may charge the selected package once usable credits are at or below your threshold, within your monthly attempt and spend limits. Failed attempts count toward the attempt limit; an unknown charge blocks further automatic attempts and must be reconciled. You can disable future charges at any time. Current usable credits: {autoTopup?.usableCredits ?? 0}.
+            </p>
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              <Field label="Automatic top-up">
+                <label className="flex items-center gap-2 text-sm text-ink">
+                  <input type="checkbox" checked={autoForm.enabled} onChange={(e) => setAutoForm({ ...autoForm, enabled: e.target.checked })} />
+                  Enabled
+                </label>
+              </Field>
+              <Field label="Credit package">
+                <Select value={autoForm.packageId} disabled={!autoForm.enabled} onChange={(e) => setAutoForm({ ...autoForm, packageId: e.target.value, monthlyMaxSpendMinor: String(credits?.packages.find((p) => p.id === e.target.value)?.priceMinor ?? autoForm.monthlyMaxSpendMinor) })}>
+                  <option value="">Select a package…</option>
+                  {(credits?.packages ?? []).map((pkg) => <option key={pkg.id} value={pkg.id}>{pkg.name} · {pkg.credits.toLocaleString()} credits · {formatCurrencyMinor(pkg.priceMinor, pkg.currency)}</option>)}
+                </Select>
+              </Field>
+              <Field label="Saved card" hint="Only active reusable card payment methods for this organisation can be selected.">
+                <Select value={autoForm.paymentMethodId} disabled={!autoForm.enabled} onChange={(e) => setAutoForm({ ...autoForm, paymentMethodId: e.target.value })}>
+                  <option value="">Select a card…</option>
+                  {(overview.paymentMethods ?? []).filter((m) => m.status === 'active' && m.provider === 'paystack').map((m) => <option key={m.id} value={m.id}>{m.brand} ending {m.last4}</option>)}
+                </Select>
+              </Field>
+              <Field label="Trigger at or below (usable credits)">
+                <Input type="number" min={0} step={1} disabled={!autoForm.enabled} value={autoForm.thresholdCredits} onChange={(e) => setAutoForm({ ...autoForm, thresholdCredits: e.target.value })} />
+              </Field>
+              <Field label="Maximum attempts per month" hint="1–20; failed attempts count too.">
+                <Input type="number" min={1} max={20} step={1} disabled={!autoForm.enabled} value={autoForm.monthlyMaxCharges} onChange={(e) => setAutoForm({ ...autoForm, monthlyMaxCharges: e.target.value })} />
+              </Field>
+              <Field label="Maximum spend per month (minor units)">
+                <Input type="number" min={1} step={1} disabled={!autoForm.enabled} value={autoForm.monthlyMaxSpendMinor} onChange={(e) => setAutoForm({ ...autoForm, monthlyMaxSpendMinor: e.target.value })} />
+              </Field>
+              <Field label="Receipt email">
+                <Input type="email" disabled={!autoForm.enabled} value={autoForm.contactEmail} onChange={(e) => setAutoForm({ ...autoForm, contactEmail: e.target.value })} />
+              </Field>
+            </div>
+            {autoForm.enabled && (
+              <label className="flex items-start gap-2 text-xs leading-relaxed text-ink-muted">
+                <input type="checkbox" className="mt-0.5" checked={autoForm.consent} onChange={(e) => setAutoForm({ ...autoForm, consent: e.target.checked })} />
+                <span>I authorise Tessera to automatically charge the selected saved card for the selected credit package when my usable credits reach the threshold, up to the attempt and spend limits above. I understand charges are final once verified and can disable future automatic top-ups here at any time.</span>
+              </label>
+            )}
+            {autoError && <p role="alert" className="text-xs text-tone-danger">{autoError}</p>}
+            <Button size="sm" loading={busy === 'auto-topup'} onClick={() => void saveAutoTopup()}>{autoForm.enabled ? 'Enable automatic top-up' : 'Disable automatic top-up'}</Button>
+            {(autoTopup?.attempts ?? []).length > 0 && (
+              <div className="space-y-1">
+                <h3 className="text-xs font-semibold text-ink">Recent automatic attempts</h3>
+                {(autoTopup?.attempts ?? []).map((a) => (
+                  <div key={a.id} className="flex flex-wrap items-center justify-between gap-2 border-b border-line py-2 text-xs last:border-0">
+                    <span className="min-w-0 break-all">{a.reference} · {a.credits.toLocaleString()} credits · {formatCurrencyMinor(a.amountMinor, a.currency)}</span>
+                    <span className="flex items-center gap-2"><StatusLine tone={statusTone(a.status)} label={a.status} /><span className="text-ink-muted">{new Date(a.createdAt).toLocaleDateString()}</span></span>
+                  </div>
+                ))}
               </div>
             )}
           </Surface>

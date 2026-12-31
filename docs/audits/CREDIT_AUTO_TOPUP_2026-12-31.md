@@ -1,0 +1,36 @@
+# Explicit-consent credit auto top-up — 2026-12-31
+
+**Scope:** optional automatic purchase of a credit package when usable credits fall to a configured threshold, using an active stored card authorization and explicit workspace-admin consent.
+
+## Implemented
+
+1. **Explicit consent mandate.** Workspace admins configure one mandate per organisation: credit package, active reusable Paystack card, trigger threshold, receipt email, monthly attempt limit (1–20), and monthly maximum spend in minor units. Enabling requires a fresh consent confirmation in the request and records consent version, timestamp, and actor. Disabling requires no consent, stops future charges, and keeps the mandate and attempt history. Both enabling and disabling append audit events.
+2. **Consent demo and validation.** The UI shows current usable credits, active card methods and packages, explains the trigger/limits and that charges are final once verified, requires an explicit checkbox before enabling, and displays recent automatic attempts with statuses. Enabling is rejected without consent, an active package, an organisation-owned reusable card authorization, and a spend limit covering at least one package.
+3. **Provider boundary.** The payment-provider interface now has an optional `chargeStoredMethod` capability. The Paystack adapter parses an organisation-scoped stored authorization reference, rejects sandbox methods, and calls Paystack's `transaction/charge_authorization` endpoint. Only an explicit provider `success` is authoritative; HTTP/network ambiguity returns `unknown`; declines return `failed`.
+4. **Safe worker execution.** The lifecycle sweep is **disabled unless `BILLING_AUTO_TOPUP_ENABLED=true`** and additionally requires an enabled, consented mandate. A charge is attempted only when usable credits are at or below the threshold, the month's attempt count and spend limit allow it, no pending/unknown attempt exists, the package is still active, and the stored method remains active and reusable.
+5. **No blind retry loop.** Failed attempts consume one of the monthly attempts and grant no credits. A failed attempt cannot be retried endlessly. An `unknown` outcome grants no credits, records the provider response, and blocks all further automatic attempts for that organisation until reconciled. One open attempt per organisation is enforced by a partial unique index plus an advisory lock before creation.
+6. **Atomic grant after authoritative success.** After provider confirmation, the purchased credit lot, wallet update, cash/deferred-revenue journal, and attempt success state commit in one database transaction. If that local settlement fails, the attempt is marked unknown and blocked for reconciliation; no further automatic charge occurs.
+7. **Explicit operator configuration remains visible.** The attempt and mandate records are retained; unknown outcomes and audit summaries are traceable by attempt reference. No real provider charge is made when the worker flag is absent.
+
+## Migrations
+
+`20270111_credit_auto_topup.sql` creates `credit_auto_topup_mandates` and `credit_auto_topup_attempts`, their check constraints, the unique open-attempt partial index, and an attempt lookup index. Applied locally (recorded migrations now 31; 134 public tables). Both tables have RLS enabled with a `tenant_isolation` ALL policy.
+
+## Verification
+
+| Check | Result |
+|---|---|
+| TypeScript lint | PASS |
+| Client + SSR build | PASS |
+| Secret scan | PASS (440 files scanned) |
+| Auto top-up DB test | PASS: enabling without consent rejected; explicit consent enables; one stub-provider charge adds the purchased credits and balanced cash/deferred-revenue entries; monthly attempt limit prevents a second charge; provider `unknown` grants no credits and blocks the next attempt; disabling stops future attempts |
+| Full serialized DB suite (`SQL_PORT=55432 TESSERA_DB_TESTS=1 npm test`) | **244 tests, 244 pass, 0 fail, 0 skipped** (360.0s) |
+| RLS metadata check on both new tables | row security enabled, one `tenant_isolation` ALL policy each |
+
+The full local `db:verify-rls` run still fails on pre-existing fixture-polluted tables in this development database and is not counted as a pass. No live Paystack call, live charge, or production mutation was performed; the provider request was exercised only through a stub in tests.
+
+## Launch limits
+
+- Real automatic charging requires live Paystack credentials, provider approval for stored-authorization charges, final customer consent/consumer terms, and sandbox-then-live verification of the actual `charge_authorization` response and any SCA/OTP branch. Until verified, the worker remains off by default.
+- Unknown auto top-up attempts currently require manual finance reconciliation; there is no dedicated resolution UI equivalent to the refund finance queue yet. Credits are not granted automatically on ambiguity.
+- Provider settlement/fee reconciliation, revenue recognition policy, Revenue Intelligence, provider certification, and external launch evidence remain open.

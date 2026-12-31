@@ -2129,6 +2129,46 @@ export const paymentMethods = pgTable(
   (t) => [index('idx_payment_methods_org').on(t.organizationId)],
 );
 
+export const creditAutoTopupMandates = pgTable('credit_auto_topup_mandates', {
+  organizationId: text('organization_id').primaryKey().references(() => organizations.id, { onDelete: 'cascade' }),
+  enabled: boolean('enabled').notNull().default(false),
+  packageId: text('package_id').notNull().references(() => creditPackages.id, { onDelete: 'restrict' }),
+  paymentMethodId: text('payment_method_id').notNull().references(() => paymentMethods.id, { onDelete: 'restrict' }),
+  thresholdCredits: integer('threshold_credits').notNull().default(0),
+  monthlyMaxCharges: integer('monthly_max_charges').notNull().default(2),
+  monthlyMaxSpendMinor: bigint('monthly_max_spend_minor', { mode: 'number' }).notNull(),
+  currency: text('currency').notNull().default('USD'),
+  contactEmail: text('contact_email').notNull(),
+  consentVersion: text('consent_version').notNull().default('auto-topup-v1'),
+  consentAt: timestamp('consent_at'),
+  consentByUserId: text('consent_by_user_id').references(() => users.id, { onDelete: 'set null' }),
+  updatedAt: timestamp('updated_at').notNull().defaultNow(),
+});
+
+export const creditAutoTopupAttempts = pgTable(
+  'credit_auto_topup_attempts',
+  {
+    id: text('id').primaryKey(),
+    organizationId: text('organization_id').notNull().references(() => organizations.id, { onDelete: 'cascade' }),
+    reference: text('reference').notNull().unique(),
+    packageId: text('package_id').notNull(),
+    paymentMethodId: text('payment_method_id'),
+    credits: integer('credits').notNull(),
+    expiresInDays: integer('expires_in_days'),
+    amountMinor: bigint('amount_minor', { mode: 'number' }).notNull(),
+    currency: text('currency').notNull(),
+    status: text('status').notNull().default('pending'),
+    providerResponse: text('provider_response').notNull().default(''),
+    periodLabel: text('period_label').notNull(),
+    createdAt: timestamp('created_at').notNull().defaultNow(),
+    completedAt: timestamp('completed_at'),
+  },
+  (t) => [
+    uniqueIndex('uq_credit_auto_topup_open_attempt').on(t.organizationId).where(sql`status IN ('pending', 'unknown')`),
+    index('idx_credit_auto_topup_attempts_org_created').on(t.organizationId, t.createdAt),
+  ],
+);
+
 export const dunningAttempts = pgTable(
   'dunning_attempts',
   {

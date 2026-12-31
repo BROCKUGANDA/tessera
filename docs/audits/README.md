@@ -10,6 +10,7 @@ These reports were consolidated from the repository root to keep the top level n
 | [Credit budget enforcement (2026-12-31)](./CREDIT_BUDGET_ENFORCEMENT_2026-12-31.md) | Enforced member/team budgets in atomic credit-funded overage, refund release, API/UI consumption visibility and verification |
 | [Marketplace fulfilment (2026-12-31)](./MARKETPLACE_FULFILMENT_2026-12-31.md) | Explicit manual/automatic fulfilment, verified-settlement feature grants, refund revocation, transition guards and delivery UI |
 | [Commercial business-key uniqueness (2026-12-31)](./COMMERCIAL_BUSINESS_KEYS_2026-12-31.md) | Database uniqueness for PO numbers, custom domains and referral codes; duplicate-safe migration behavior |
+| [Credit auto top-up (2026-12-31)](./CREDIT_AUTO_TOPUP_2026-12-31.md) | Explicit-consent saved-card automatic top-up, spend/attempt limits, gated worker and ambiguous-outcome blocking |
 | [Business modules audit](./BUSINESS_MODULES_AUDIT.md) | Original commercial module gap plan (superseded by the hardening audit) |
 | [Security review (2026-12-31)](./SECURITY_REVIEW_2026-12-31.md) | Independent adversarial commercial-launch review (snapshot + final addendum) |
 | [Commercial readiness](./AUDIT_COMMERCIAL_READINESS.md) | Broad application hardening and residual prerequisites |
