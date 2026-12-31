@@ -6,6 +6,7 @@ import { appendAuditEvent } from '../audit.ts';
 import { activateSubscriptionFromTransaction, type SubscriptionActivationResult } from '../paystack.ts';
 import { getActivePlanVersion } from './catalog.ts';
 import { syncUsageLimits } from '../entitlements.ts';
+import { recordSubscriptionMovement } from './subscriptionMovements.ts';
 
 type DbLike = typeof db;
 
@@ -51,6 +52,12 @@ export async function transitionSubscription(input: TransitionInput): Promise<ty
       .set(patch)
       .where(eq(s.subscriptions.id, current.id))
       .returning();
+    await recordSubscriptionMovement(tx, {
+      previous: current,
+      next: updated,
+      sourceReference: `transition:${input.to}:${input.reason}`,
+      occurredAt: now,
+    });
     return { current, updated };
   });
   await appendAuditEvent(

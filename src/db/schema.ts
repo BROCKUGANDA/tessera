@@ -2174,6 +2174,30 @@ export const creditAutoTopupAttempts = pgTable(
   ],
 );
 
+export const subscriptionMovements = pgTable(
+  'subscription_movements',
+  {
+    id: text('id').primaryKey(),
+    organizationId: text('organization_id').notNull().references(() => organizations.id, { onDelete: 'cascade' }),
+    subscriptionId: text('subscription_id').notNull().references(() => subscriptions.id, { onDelete: 'cascade' }),
+    previousStatus: text('previous_status').notNull(),
+    newStatus: text('new_status').notNull(),
+    previousPlanKey: text('previous_plan_key').notNull().default(''),
+    newPlanKey: text('new_plan_key').notNull().default(''),
+    previousMrrUsdMinor: integer('previous_mrr_usd_minor').notNull().default(0),
+    newMrrUsdMinor: integer('new_mrr_usd_minor').notNull().default(0),
+    movementType: text('movement_type').notNull(), // new | expansion | contraction | churn | reactivation | paused
+    sourceReference: text('source_reference').notNull().default(''),
+    isDemo: boolean('is_demo').notNull().default(false),
+    occurredAt: timestamp('occurred_at').notNull().defaultNow(),
+    createdAt: timestamp('created_at').notNull().defaultNow(),
+  },
+  (t) => [
+    index('idx_subscription_movements_occurred').on(t.isDemo, t.occurredAt),
+    index('idx_subscription_movements_subscription').on(t.subscriptionId, t.occurredAt),
+  ],
+);
+
 export const dunningAttempts = pgTable(
   'dunning_attempts',
   {

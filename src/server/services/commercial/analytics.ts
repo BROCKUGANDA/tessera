@@ -31,6 +31,22 @@ export interface FeatureProfitabilityRow {
   note: string;
 }
 
+export interface MrrMovementSummary {
+  periodLabel: string;
+  historyStart: string | null;
+  historyCoversPeriodStart: boolean;
+  newMrrUsdMinor: number;
+  expansionMrrUsdMinor: number;
+  contractionMrrUsdMinor: number;
+  churnedMrrUsdMinor: number;
+  pausedMrrUsdMinor: number;
+  reactivationMrrUsdMinor: number;
+  netMrrMovementUsdMinor: number;
+  movementCount: number;
+  counts: Record<string, number>;
+  note: string;
+}
+
 export interface CommercialAnalytics {
   generatedAt: string;
   mrrUsd: number;
@@ -53,6 +69,7 @@ export interface CommercialAnalytics {
   arpaUsd: number | null;
   arpaUsdMinor: number | null;
   featureProfitabilityWindowDays: number;
+  mrrMovements: MrrMovementSummary;
   acquisitionCostUsdMinor: number;
   acquisitionCostMinor: number;
   cacUsdMinor: number | null;
@@ -78,7 +95,7 @@ export interface CommercialAnalytics {
 
 export async function getCommercialAnalytics(now: Date = new Date()): Promise<CommercialAnalytics> {
   const windowStart = new Date(now.getTime() - 30 * 86_400_000);
-  const [orgs, subs, invoices, adjustments, aiCosts, usage, acquisition, health, ledger, addOnPurchases, contracts, commissions, wallets, cancellations, dunning, marketplacePurchases] = await Promise.all([
+  const [orgs, subs, invoices, adjustments, aiCosts, usage, acquisition, health, ledger, addOnPurchases, contracts, commissions, wallets, cancellations, dunning, marketplacePurchases, movements] = await Promise.all([
     db.select({ id: s.organizations.id, isDemo: s.organizations.isDemo }).from(s.organizations),
     db.select().from(s.subscriptions).where(eq(s.subscriptions.isDemo, false)),
     db.select().from(s.invoices).where(eq(s.invoices.isDemo, false)),
@@ -95,6 +112,7 @@ export async function getCommercialAnalytics(now: Date = new Date()): Promise<Co
     db.select().from(s.cancellationEvents),
     db.select().from(s.dunningAttempts),
     db.select().from(s.marketplacePurchases),
+    db.select().from(s.subscriptionMovements).where(eq(s.subscriptionMovements.isDemo, false)),
   ]);
 
   const active = subs.filter((sub) => sub.status === 'active');
@@ -162,6 +180,40 @@ export async function getCommercialAnalytics(now: Date = new Date()): Promise<Co
   const cancellationMap = new Map<string, number>();
   for (const event of cancellations) cancellationMap.set(event.reasonCode, (cancellationMap.get(event.reasonCode) ?? 0) + 1);
 
+  const movementMonthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+  const movementPeriod = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}`;
+  const currentMovements = movements.filter((row) => row.occurredAt >= movementMonthStart && row.occurredAt <= now);
+  const movementCounts: Record<string, number> = {};
+  const movementTotals = { new: 0, expansion: 0, contraction: 0, churn: 0, paused: 0, reactivation: 0 };
+  for (const row of currentMovements) {
+    movementCounts[row.movementType] = (movementCounts[row.movementType] ?? 0) + 1;
+    const before = Math.max(0, Number(row.previousMrrUsdMinor || 0));
+    const after = Math.max(0, Number(row.newMrrUsdMinor || 0));
+    if (row.movementType === 'new') movementTotals.new += after;
+    else if (row.movementType === 'reactivation') movementTotals.reactivation += after;
+    else if (row.movementType === 'expansion') movementTotals.expansion += Math.max(0, after - before);
+    else if (row.movementType === 'contraction') movementTotals.contraction += Math.max(0, before - after);
+    else if (row.movementType === 'churn') movementTotals.churn += before;
+    else if (row.movementType === 'paused') movementTotals.paused += before;
+  }
+  const earliestMovement = movements.reduce<Date | null>((earliest, row) => (!earliest || row.occurredAt < earliest ? row.occurredAt : earliest), null);
+  const netMrrMovementUsdMinor = movementTotals.new + movementTotals.expansion + movementTotals.reactivation - movementTotals.contraction - movementTotals.churn - movementTotals.paused;
+  const mrrMovements: MrrMovementSummary = {
+    periodLabel: movementPeriod,
+    historyStart: earliestMovement ? earliestMovement.toISOString() : null,
+    historyCoversPeriodStart: Boolean(earliestMovement && earliestMovement <= movementMonthStart),
+    newMrrUsdMinor: movementTotals.new,
+    expansionMrrUsdMinor: movementTotals.expansion,
+    contractionMrrUsdMinor: movementTotals.contraction,
+    churnedMrrUsdMinor: movementTotals.churn,
+    pausedMrrUsdMinor: movementTotals.paused,
+    reactivationMrrUsdMinor: movementTotals.reactivation,
+    netMrrMovementUsdMinor,
+    movementCount: currentMovements.length,
+    counts: movementCounts,
+    note: 'Month-to-date MRR movements from instrumented subscription payment activation and state transitions only. Other mutation paths are not yet fully wired, so this is partial history and is not used to claim complete-period NRR/GRR.',
+  };
+
   return {
     generatedAt: now.toISOString(),
     mrrUsd,
@@ -183,6 +235,7 @@ export async function getCommercialAnalytics(now: Date = new Date()): Promise<Co
     arpaUsd: activeCustomerOrganizations > 0 ? mrrUsd / activeCustomerOrganizations : null,
     arpaUsdMinor: activeCustomerOrganizations > 0 ? Math.round((mrrUsd / activeCustomerOrganizations) * 100) : null,
     featureProfitabilityWindowDays: 30,
+    mrrMovements,
     acquisitionCostUsdMinor: acquisitionCostMinor,
     acquisitionCostMinor,
     cacUsdMinor: cacMinor,

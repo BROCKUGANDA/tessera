@@ -12,6 +12,7 @@ These reports were consolidated from the repository root to keep the top level n
 | [Commercial business-key uniqueness (2026-12-31)](./COMMERCIAL_BUSINESS_KEYS_2026-12-31.md) | Database uniqueness for PO numbers, custom domains and referral codes; duplicate-safe migration behavior |
 | [Credit auto top-up (2026-12-31)](./CREDIT_AUTO_TOPUP_2026-12-31.md) | Explicit-consent saved-card automatic top-up, spend/attempt limits, gated worker and ambiguous-outcome blocking |
 | [Revenue Intelligence measurement window (2026-12-31)](./REVENUE_INTELLIGENCE_WINDOW_2026-12-31.md) | Consistent 30-day feature analytics, demo exclusion, adoption and unit economics, ARPA, and explicit metric limits |
+| [Subscription movement ledger (2026-12-31)](./SUBSCRIPTION_MOVEMENTS_2026-12-31.md) | Transactional before/after MRR facts from central lifecycle paths, month-to-date waterfall and explicit partial-coverage limits |
 | [Business modules audit](./BUSINESS_MODULES_AUDIT.md) | Original commercial module gap plan (superseded by the hardening audit) |
 | [Security review (2026-12-31)](./SECURITY_REVIEW_2026-12-31.md) | Independent adversarial commercial-launch review (snapshot + final addendum) |
 | [Commercial readiness](./AUDIT_COMMERCIAL_READINESS.md) | Broad application hardening and residual prerequisites |

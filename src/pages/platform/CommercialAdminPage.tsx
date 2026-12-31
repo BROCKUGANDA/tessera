@@ -2405,6 +2405,23 @@ export function CommercialAdminPage() {
                 )) : <p className="text-xs text-ink-muted">No active plan revenue yet.</p>}
               </Surface>
               <Surface className="space-y-2">
+                <h2 className="text-sm font-semibold text-ink">MRR movements (month to date)</h2>
+                {analytics.mrrMovements ? (() => {
+                  const mv = analytics.mrrMovements as { periodLabel: string; historyStart: string | null; historyCoversPeriodStart: boolean; newMrrUsdMinor: number; expansionMrrUsdMinor: number; contractionMrrUsdMinor: number; churnedMrrUsdMinor: number; pausedMrrUsdMinor: number; reactivationMrrUsdMinor: number; netMrrMovementUsdMinor: number; movementCount: number; note: string };
+                  return (
+                    <>
+                      <p className="text-xs text-ink-muted">{mv.periodLabel} · {mv.movementCount} movements · {mv.historyStart ? `first recorded ${new Date(mv.historyStart).toLocaleDateString()} (partial coverage)` : 'no movement history recorded yet'}.</p>
+                      <div className="space-y-1 text-xs">
+                        <p>New {formatCurrencyMinor(mv.newMrrUsdMinor, 'USD')} · Expansion {formatCurrencyMinor(mv.expansionMrrUsdMinor, 'USD')} · Reactivation {formatCurrencyMinor(mv.reactivationMrrUsdMinor, 'USD')}</p>
+                        <p>Contraction {formatCurrencyMinor(-mv.contractionMrrUsdMinor, 'USD')} · Churned {formatCurrencyMinor(-mv.churnedMrrUsdMinor, 'USD')} · Paused {formatCurrencyMinor(-mv.pausedMrrUsdMinor, 'USD')}</p>
+                        <p className="font-medium text-ink">Net MRR movement {formatCurrencyMinor(mv.netMrrMovementUsdMinor, 'USD')}</p>
+                      </div>
+                      <p className="text-xs text-ink-muted">{mv.note}</p>
+                    </>
+                  );
+                })() : <p className="text-xs text-ink-muted">No MRR movement history yet.</p>}
+              </Surface>
+              <Surface className="space-y-2">
                 <h2 className="text-sm font-semibold text-ink">Feature profitability</h2>
                 {Array.isArray(analytics.featureProfitability) && (analytics.featureProfitability as Array<{ featureKey: string; usageCount: number; uniqueOrganizations?: number; adoptionRatePercent?: number | null; directCostUsd: number; directCostPerUseUsd?: number | null; directCostPerOrganizationUsd?: number | null; note: string }>).length > 0 ? (analytics.featureProfitability as Array<{ featureKey: string; usageCount: number; uniqueOrganizations?: number; adoptionRatePercent?: number | null; directCostUsd: number; directCostPerUseUsd?: number | null; directCostPerOrganizationUsd?: number | null; note: string }>).map((row) => (
                   <div key={row.featureKey} className="flex flex-wrap justify-between gap-2 border-b border-line py-2 text-xs last:border-0">

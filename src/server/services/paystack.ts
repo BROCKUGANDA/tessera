@@ -11,6 +11,7 @@ import { PLAN_RETENTION_DAY_CAPS, clampRetentionDays, planRetentionCapDays } fro
 import { isRetryableHttpStatus, withRetry } from './retry.ts';
 import { billingPlanFromVersion, getActivePlanVersion, getPlanVersionById, getPricingRule, listAllAddons } from './commercial/catalog.ts';
 import { postLedgerEvent } from './commercial/ledger.ts';
+import { recordSubscriptionMovement } from './commercial/subscriptionMovements.ts';
 
 const PAYSTACK_API_BASE = 'https://api.paystack.co';
 
@@ -505,6 +506,12 @@ export async function activateSubscriptionFromTransaction(txId: string, meta: { 
     }
     if (existingSub) await txDb.update(s.subscriptions).set({ planKey: plan.key, planName, planVersionId: activePlanVersion?.id ?? existingSub.planVersionId ?? null, billingCycle: tx.billingCycle, seatLimit: totalSeats, extraSeats: tx.extraSeats || 0, addons: Array.isArray(tx.addons) ? tx.addons : [], currency: tx.currency, monthlyPriceUsd, status: 'active', cancelAtPeriodEnd: false, cancelledReason: null, trialStartAt: null, trialEndsAt: null, currentPeriodStart: paidAt, ...(meta.customerCode ? { paystackCustomerCode: meta.customerCode } : {}), ...(billingSnapshot ? { metadata: { ...(existingSub.metadata && typeof existingSub.metadata === 'object' ? existingSub.metadata : {}), billingSnapshot } } : {}), renewsAt, updatedAt: paidAt }).where(eq(s.subscriptions.organizationId, tx.organizationId));
     else await txDb.insert(s.subscriptions).values({ id: subscriptionId, organizationId: tx.organizationId, planKey: plan.key, planName, planVersionId: activePlanVersion?.id ?? null, billingCycle: tx.billingCycle, seatLimit: totalSeats, seatsUsed: 1, extraSeats: tx.extraSeats || 0, addons: Array.isArray(tx.addons) ? tx.addons : [], currency: tx.currency, monthlyPriceUsd, status: 'active', paystackCustomerCode: meta.customerCode ?? null, currentPeriodStart: paidAt, renewsAt, ...(billingSnapshot ? { metadata: { billingSnapshot } } : {}), isDemo: tx.isDemo });
+    await recordSubscriptionMovement(txDb, {
+      previous: existingSub ?? null,
+      next: { id: subscriptionId, organizationId: tx.organizationId, status: 'active', planKey: plan.key, monthlyPriceUsd, isDemo: tx.isDemo },
+      sourceReference: `checkout:${tx.reference}`,
+      occurredAt: paidAt,
+    });
     await txDb.delete(s.subscriptionItems).where(eq(s.subscriptionItems.subscriptionId, subscriptionId));
     if (lineItems.length > 0) {
       await txDb.insert(s.subscriptionItems).values(
