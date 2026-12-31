@@ -1,4 +1,4 @@
-import { postLedgerEvent } from './ledger.ts';
+import { postLedgerEvent, type LedgerTransaction } from './ledger.ts';
 
 /** Accept only finite non-negative fee evidence that cannot exceed the captured amount. */
 export function normalizeProviderFeeMinor(feeMinor: unknown, amountMinor: number): number | null {
@@ -18,7 +18,7 @@ export async function postProviderFeeJournal(input: {
   reference: string;
   currency: string;
   feeMinor: number;
-}): Promise<void> {
+}, existingTx?: LedgerTransaction): Promise<void> {
   if (!(input.feeMinor > 0)) return;
   await postLedgerEvent({
     organizationId: input.organizationId,
@@ -30,5 +30,5 @@ export async function postProviderFeeJournal(input: {
       { account: 'provider_fees', debitMinor: input.feeMinor, description: `Provider fee ${input.reference}` },
       { account: 'cash', creditMinor: input.feeMinor, description: `Provider fee withheld ${input.reference}` },
     ],
-  });
+  }, existingTx);
 }

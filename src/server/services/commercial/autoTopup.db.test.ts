@@ -18,7 +18,7 @@ test('auto top-up requires explicit consent, charges once at threshold, and post
   const provider = {
     async chargeStoredMethod() {
       calls += 1;
-      return mode === 'success' ? { status: 'succeeded' as const } : { status: 'unknown' as const, message: 'Provider timed out after sending the charge' };
+      return mode === 'success' ? { status: 'succeeded' as const, feeMinor: 75 } : { status: 'unknown' as const, message: 'Provider timed out after sending the charge' };
     },
   } as unknown as PaymentProvider;
   try {
@@ -55,10 +55,11 @@ test('auto top-up requires explicit consent, charges once at threshold, and post
     assert.equal(calls, 1);
     const wallet = await pool.query(`SELECT purchased_balance FROM credit_wallets WHERE organization_id = $1`, [orgId]);
     assert.equal(wallet.rows[0]?.purchased_balance, 50);
-    const attempt = await pool.query(`SELECT status, credits, amount_minor::text AS amount, reference FROM credit_auto_topup_attempts WHERE organization_id = $1`, [orgId]);
+    const attempt = await pool.query(`SELECT status, credits, amount_minor::text AS amount, provider_fee_minor::text AS fee, reference FROM credit_auto_topup_attempts WHERE organization_id = $1`, [orgId]);
     assert.equal(attempt.rows[0]?.status, 'succeeded');
     assert.equal(attempt.rows[0]?.credits, 50);
     assert.equal(attempt.rows[0]?.amount, '5000');
+    assert.equal(attempt.rows[0]?.fee, '75');
     const credits = await pool.query(`SELECT count(*)::text AS count FROM credit_transactions WHERE organization_id = $1 AND idempotency_key = $2`, [orgId, `auto-topup:${attempt.rows[0]?.reference}`]);
     assert.equal(credits.rows[0]?.count, '1');
     const ledger = await pool.query(
@@ -68,6 +69,14 @@ test('auto top-up requires explicit consent, charges once at threshold, and post
     assert.deepEqual(ledger.rows, [
       { account: 'cash', debit: '5000', credit: '0' },
       { account: 'deferred_revenue', debit: '0', credit: '5000' },
+    ]);
+    const feeLedger = await pool.query(
+      `SELECT account, debit_minor::text AS debit, credit_minor::text AS credit FROM financial_ledger_entries WHERE organization_id = $1 AND reference_type = 'payment_fee' ORDER BY account`,
+      [orgId],
+    );
+    assert.deepEqual(feeLedger.rows, [
+      { account: 'cash', debit: '0', credit: '75' },
+      { account: 'provider_fees', debit: '75', credit: '0' },
     ]);
 
     // The single allowed monthly attempt is spent, and the new balance is above
@@ -101,6 +110,7 @@ test('auto top-up requires explicit consent, charges once at threshold, and post
       note: 'Verified successful charge in provider dashboard',
       actorUserId: null,
       actorLabel: 'Finance test',
+      providerFeeMinor: 50,
     }));
     assert.equal(resolved.status, 'succeeded');
     assert.equal(resolved.evidenceRef, `provider-ref-${suffix}`);
@@ -109,6 +119,10 @@ test('auto top-up requires explicit consent, charges once at threshold, and post
     const grants = await pool.query(`SELECT count(*)::text AS count FROM credit_transactions WHERE organization_id = $1 AND kind = 'purchase'`, [orgId]);
     assert.equal(grants.rows[0]?.count, '2');
     assert.equal(calls, 2, 'resolution must not call the provider again');
+    const resolvedFee = await pool.query(`SELECT provider_fee_minor::text AS fee FROM credit_auto_topup_attempts WHERE id = $1`, [unknownAttempt.rows[0]?.id]);
+    assert.equal(resolvedFee.rows[0]?.fee, '50');
+    const feeRows = await pool.query(`SELECT count(*)::text AS count, SUM(debit_minor)::text AS debit FROM financial_ledger_entries WHERE organization_id = $1 AND reference_type = 'payment_fee'`, [orgId]);
+    assert.deepEqual(feeRows.rows[0], { count: '4', debit: '125' });
 
     // Disabling revokes consent for future attempts without deleting history.
     const disabled = await withSystemDb(() => saveAutoTopupMandate({ organizationId: orgId, actorUserId: userId, enabled: false, consent: false }));

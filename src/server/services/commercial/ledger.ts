@@ -3,7 +3,7 @@ import { and, eq, like, sql } from 'drizzle-orm';
 import { db } from '../../../db/index.ts';
 import * as s from '../../../db/schema.ts';
 
-type LedgerTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
+export type LedgerTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 export interface LedgerEntryInput {
   account: string;

@@ -63,6 +63,8 @@ export interface StoredMethodChargeResult {
   /** Only "succeeded" is authoritative confirmation of payment. */
   status: 'succeeded' | 'failed' | 'unknown';
   message?: string;
+  /** Provider fee in minor units when confirmed with the successful charge. */
+  feeMinor?: number | null;
 }
 
 export interface WebhookVerification {

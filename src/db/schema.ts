@@ -2158,6 +2158,7 @@ export const creditAutoTopupAttempts = pgTable(
     expiresInDays: integer('expires_in_days'),
     amountMinor: bigint('amount_minor', { mode: 'number' }).notNull(),
     currency: text('currency').notNull(),
+    providerFeeMinor: bigint('provider_fee_minor', { mode: 'number' }),
     status: text('status').notNull().default('pending'),
     providerResponse: text('provider_response').notNull().default(''),
     periodLabel: text('period_label').notNull(),

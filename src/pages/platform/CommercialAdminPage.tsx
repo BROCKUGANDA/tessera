@@ -351,6 +351,7 @@ export function CommercialAdminPage() {
   const [topupTarget, setTopupTarget] = useState<{ id: string; action: 'confirm_succeeded' | 'confirm_failed'; organizationId: string; reference: string; credits: number; amountMinor: number; currency: string } | null>(null);
   const [topupEvidence, setTopupEvidence] = useState('');
   const [topupNote, setTopupNote] = useState('');
+  const [topupFee, setTopupFee] = useState('');
   const [topupError, setTopupError] = useState<string | null>(null);
   const [topupBusy, setTopupBusy] = useState(false);
 
@@ -1351,6 +1352,10 @@ export function CommercialAdminPage() {
       setTopupError('Enter the provider evidence reference and a resolution note.');
       return;
     }
+    if (topupTarget.action === 'confirm_succeeded' && topupFee.trim() && (!/^\d+$/.test(topupFee.trim()) || Number(topupFee.trim()) > topupTarget.amountMinor)) {
+      setTopupError('Provider fee must be a whole number of minor units between 0 and the charged amount, or left blank if unknown.');
+      return;
+    }
     if (!mfaReady) {
       setTopupError('Enter the current 6–8 digit authenticator code at the top of the page first.');
       return;
@@ -1359,7 +1364,12 @@ export function CommercialAdminPage() {
     try {
       await mutate(`/api/v1/platform/commercial/auto-topup/attempts/${encodeURIComponent(topupTarget.id)}/resolve`, {
         method: 'POST',
-        body: JSON.stringify({ action: topupTarget.action, evidenceRef: topupEvidence.trim(), note: topupNote.trim() }),
+        body: JSON.stringify({
+          action: topupTarget.action,
+          evidenceRef: topupEvidence.trim(),
+          note: topupNote.trim(),
+          ...(topupTarget.action === 'confirm_succeeded' && topupFee.trim() ? { providerFeeMinor: Number(topupFee.trim()) } : {}),
+        }),
       }, mfaCode.trim());
       pushToast(topupTarget.action === 'confirm_succeeded' ? 'Confirmed auto top-up charge settled and credits granted.' : 'Attempt recorded as failed; no credits granted.', 'ok');
       setTopupTarget(null);
@@ -1645,8 +1655,8 @@ export function CommercialAdminPage() {
                 {a.providerResponse && <p className="break-words text-ink-muted">{a.providerResponse}</p>}
                 {a.status === 'unknown' && (
                   <div className="flex flex-wrap gap-2 pt-1">
-                    <Button size="sm" variant="secondary" onClick={() => { setTopupTarget({ id: a.id, action: 'confirm_succeeded', organizationId: a.organizationId, reference: a.reference, credits: a.credits, amountMinor: a.amountMinor, currency: a.currency }); setTopupEvidence(''); setTopupNote(''); setTopupError(null); }}>Confirm charge succeeded…</Button>
-                    <Button size="sm" variant="ghost" onClick={() => { setTopupTarget({ id: a.id, action: 'confirm_failed', organizationId: a.organizationId, reference: a.reference, credits: a.credits, amountMinor: a.amountMinor, currency: a.currency }); setTopupEvidence(''); setTopupNote(''); setTopupError(null); }}>Confirm charge failed…</Button>
+                    <Button size="sm" variant="secondary" onClick={() => { setTopupTarget({ id: a.id, action: 'confirm_succeeded', organizationId: a.organizationId, reference: a.reference, credits: a.credits, amountMinor: a.amountMinor, currency: a.currency }); setTopupEvidence(''); setTopupNote(''); setTopupFee(''); setTopupError(null); }}>Confirm charge succeeded…</Button>
+                    <Button size="sm" variant="ghost" onClick={() => { setTopupTarget({ id: a.id, action: 'confirm_failed', organizationId: a.organizationId, reference: a.reference, credits: a.credits, amountMinor: a.amountMinor, currency: a.currency }); setTopupEvidence(''); setTopupNote(''); setTopupFee(''); setTopupError(null); }}>Confirm charge failed…</Button>
                   </div>
                 )}
                 {a.resolutionNote && <p className="break-words text-ink-muted">Resolved{a.resolvedByLabel ? ` by ${a.resolvedByLabel}` : ''}: {a.resolutionNote} (evidence {a.evidenceRef})</p>}
@@ -2502,6 +2512,11 @@ export function CommercialAdminPage() {
             <Field label="Evidence reference (required)" hint="Provider dashboard case, transaction reference, or settlement statement.">
               <Input value={topupEvidence} onChange={(e) => setTopupEvidence(e.target.value)} maxLength={400} />
             </Field>
+            {topupTarget.action === 'confirm_succeeded' && (
+              <Field label="Verified provider fee (minor units, optional)" hint="Leave blank if the provider evidence does not state the fee; do not enter zero unless the fee is confirmed as zero.">
+                <Input type="number" min={0} max={topupTarget.amountMinor} step={1} value={topupFee} onChange={(e) => setTopupFee(e.target.value)} placeholder="Unknown" />
+              </Field>
+            )}
             <Field label="Resolution note (required)">
               <Textarea rows={3} value={topupNote} onChange={(e) => setTopupNote(e.target.value)} maxLength={400} />
             </Field>

@@ -7,6 +7,7 @@ import { getPaymentProvider } from './paystackProvider.ts';
 import { getUsableCreditBalance } from './credits.ts';
 import { postLedgerEvent } from './ledger.ts';
 import { appendAuditEvent } from '../audit.ts';
+import { normalizeProviderFeeMinor, postProviderFeeJournal } from './providerFees.ts';
 
 export const AUTO_TOPUP_CONSENT_VERSION = 'auto-topup-v1';
 
@@ -150,7 +151,7 @@ export class AutoTopupResolutionError extends Error {
  * lot, wallet increment, balanced cash/deferred-revenue journal, and attempt
  * success. Shared by the worker and finance confirmation of an unknown attempt.
  */
-async function settleConfirmedTopup(attempt: typeof s.creditAutoTopupAttempts.$inferSelect, packageName: string, allowUnknownResolution = false): Promise<void> {
+async function settleConfirmedTopup(attempt: typeof s.creditAutoTopupAttempts.$inferSelect, packageName: string, allowUnknownResolution = false, providerFeeMinor: number | null = null): Promise<void> {
   await db.transaction(async (tx) => {
     const [locked] = await tx.select().from(s.creditAutoTopupAttempts).where(eq(s.creditAutoTopupAttempts.id, attempt.id)).limit(1).for('update');
     if (!locked || !(locked.status === 'pending' || (allowUnknownResolution && locked.status === 'unknown'))) throw new Error('Auto top-up attempt is no longer awaiting settlement.');
@@ -187,9 +188,22 @@ async function settleConfirmedTopup(attempt: typeof s.creditAutoTopupAttempts.$i
         { account: 'deferred_revenue', creditMinor: attempt.amountMinor, description: `Auto top-up ${packageName}` },
       ],
     }, tx);
+    if (providerFeeMinor !== null && providerFeeMinor > 0) {
+      await postProviderFeeJournal({
+        organizationId: attempt.organizationId,
+        reference: attempt.reference,
+        currency: attempt.currency,
+        feeMinor: providerFeeMinor,
+      }, tx);
+    }
     await tx
       .update(s.creditAutoTopupAttempts)
-      .set({ status: 'succeeded', providerResponse: 'Provider charge succeeded', completedAt: new Date() })
+      .set({
+        status: 'succeeded',
+        providerResponse: 'Provider charge succeeded',
+        completedAt: new Date(),
+        ...(providerFeeMinor !== null ? { providerFeeMinor } : {}),
+      })
       .where(eq(s.creditAutoTopupAttempts.id, attempt.id));
   });
 }
@@ -206,6 +220,7 @@ export async function resolveAutoTopupAttempt(input: {
   note: string;
   actorUserId: string | null;
   actorLabel: string;
+  providerFeeMinor?: number | null;
 }): Promise<typeof s.creditAutoTopupAttempts.$inferSelect> {
   const evidenceRef = input.evidenceRef.trim();
   const note = input.note.trim();
@@ -227,8 +242,9 @@ export async function resolveAutoTopupAttempt(input: {
     return row;
   }
   const [pkg] = await db.select({ name: s.creditPackages.name }).from(s.creditPackages).where(eq(s.creditPackages.id, attempt.packageId)).limit(1);
+  const providerFeeMinor = normalizeProviderFeeMinor(input.providerFeeMinor, Number(attempt.amountMinor));
   try {
-    await settleConfirmedTopup(attempt, pkg?.name || 'Credit package', true);
+    await settleConfirmedTopup(attempt, pkg?.name || 'Credit package', true, providerFeeMinor);
   } catch (err) {
     throw new AutoTopupResolutionError(409, 'SETTLEMENT_FAILED', err instanceof Error ? err.message : 'Unable to settle the confirmed auto top-up.');
   }
@@ -338,7 +354,7 @@ export async function executeAutoTopupForOrganization(
   // transaction. If this fails the attempt remains unresolved; no second charge
   // can run automatically.
   try {
-    await settleConfirmedTopup(attempt, pkg.name);
+    await settleConfirmedTopup(attempt, pkg.name, false, normalizeProviderFeeMinor(result.feeMinor, attempt.amountMinor));
   } catch (err) {
     const message = `Provider charge succeeded but credit settlement failed: ${err instanceof Error ? err.message.slice(0, 180) : 'unknown'}. No further automatic charge will be attempted until resolved.`;
     await db.update(s.creditAutoTopupAttempts).set({ status: 'unknown', providerResponse: message.slice(0, 300), completedAt: new Date() }).where(eq(s.creditAutoTopupAttempts.id, attempt.id)).catch(() => undefined);

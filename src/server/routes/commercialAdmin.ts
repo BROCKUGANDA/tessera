@@ -745,6 +745,7 @@ export function createCommercialAdminRouter(): Router {
           action: z.enum(['confirm_succeeded', 'confirm_failed']),
           evidenceRef: z.string().trim().min(3).max(400),
           note: z.string().trim().min(3).max(400),
+          providerFeeMinor: z.number().int().min(0).optional(),
         }).safeParse(req.body);
         if (!parsed.success) {
           res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid auto top-up resolution.' });
@@ -757,6 +758,7 @@ export function createCommercialAdminRouter(): Router {
           note: parsed.data.note,
           actorUserId: actor.userId,
           actorLabel: actor.displayName,
+          providerFeeMinor: parsed.data.providerFeeMinor,
         });
         await appendAuditEvent({
           organizationId: result.organizationId,

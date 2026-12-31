@@ -992,7 +992,7 @@ export async function chargePaystackAuthorization(input: {
   currency: string;
   reference: string;
   metadata: Record<string, unknown>;
-}): Promise<{ status: 'succeeded' | 'failed' | 'unknown'; message?: string }> {
+}): Promise<{ status: 'succeeded' | 'failed' | 'unknown'; message?: string; feeMinor?: number | null }> {
   const secret = getPaystackSecret();
   if (secret.length < 10) return { status: 'failed', message: 'Payment provider is not configured.' };
   if (!/^AUTH_[A-Za-z0-9]+$/.test(input.authorizationCode)) return { status: 'failed', message: 'Stored payment method is not a reusable Paystack card authorization.' };
@@ -1014,7 +1014,7 @@ export async function chargePaystackAuthorization(input: {
   } catch {
     return { status: 'unknown', message: 'Provider request timed out or failed; verify with the provider before retrying.' };
   }
-  const json = (await resp.json().catch(() => ({}))) as { status?: boolean; message?: string; data?: { status?: string; gateway_response?: string } };
+  const json = (await resp.json().catch(() => ({}))) as { status?: boolean; message?: string; data?: { status?: string; gateway_response?: string; fees?: number | string | null } };
   if (!resp.ok) {
     return resp.status >= 500
       ? { status: 'unknown', message: `Provider returned HTTP ${resp.status}; verify before retrying.` }
@@ -1022,7 +1022,9 @@ export async function chargePaystackAuthorization(input: {
   }
   if (!json.status) return { status: 'failed', message: (json.message || 'Provider rejected the charge.').slice(0, 240) };
   const providerStatus = String(json.data?.status || '').toLowerCase();
-  if (providerStatus === 'success') return { status: 'succeeded' };
+  if (providerStatus === 'success') {
+    return { status: 'succeeded', feeMinor: normalizeProviderFeeMinor(json.data?.fees, Math.round(input.amountMinor)) };
+  }
   if (providerStatus === 'failed' || providerStatus === 'reversed') {
     return { status: 'failed', message: (json.data?.gateway_response || json.message || 'Provider declined the charge.').slice(0, 240) };
   }
