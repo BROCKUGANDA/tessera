@@ -2,7 +2,7 @@ import { and, eq } from "drizzle-orm";
 import { betterAuth } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { APIError, createAuthMiddleware } from "better-auth/api";
-import { dash } from "@better-auth/infra";
+import { dash, sentinel } from "@better-auth/infra";
 import { db, scopeRequestTenant } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { provisionRealUserWorkspace } from "../db/seed.ts";
@@ -84,6 +84,19 @@ export const auth = betterAuth({
   basePath: AUTH_BASE_PATH,
   secret: process.env["BETTER_AUTH_SECRET"] || process.env["SESSION_SECRET"],
   trustedOrigins: trustedOrigins(),
+  advanced: {
+    database: {
+      // Join related auth rows (e.g. session -> user) in one query. Requires
+      // the Drizzle relations exported from src/db/schema.ts.
+      joins: true,
+    },
+    ipAddress: {
+      // Production is fronted by Cloudflare -> Render. Cloudflare overwrites
+      // CF-Connecting-IP with the real client address; keep X-Forwarded-For as
+      // a fallback for non-Cloudflare/local requests.
+      ipAddressHeaders: ["cf-connecting-ip", "x-forwarded-for"],
+    },
+  },
   database: drizzleAdapter(db, {
     provider: "pg",
     schema: authDatabaseSchema,
@@ -280,6 +293,9 @@ export const auth = betterAuth({
   },
   plugins: [
     dash({
+      apiKey: process.env["BETTER_AUTH_API_KEY"],
+    }),
+    sentinel({
       apiKey: process.env["BETTER_AUTH_API_KEY"],
     }),
   ],

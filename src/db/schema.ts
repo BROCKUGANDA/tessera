@@ -12,7 +12,7 @@ import {
   uniqueIndex,
   primaryKey,
 } from 'drizzle-orm/pg-core';
-import { sql } from 'drizzle-orm';
+import { relations, sql } from 'drizzle-orm';
 
 // ============================================================================
 // 1. IDENTITY, TENANCY & ACCESS CONTROL (8 core tables)
@@ -250,6 +250,22 @@ export const betterAuthVerifications = pgTable(
   },
   (t) => [index('idx_better_auth_verification_identifier').on(t.identifier), index('idx_better_auth_verification_expires').on(t.expiresAt)],
 );
+
+// Drizzle relations required by Better Auth's advanced.database.joins feature.
+// Better Auth joins session/account rows with their user; the relation field
+// names ("accounts", "user") mirror its adapter expectations.
+export const usersRelations = relations(users, ({ many }) => ({
+  accounts: many(betterAuthAccounts),
+  sessions: many(betterAuthSessions),
+}));
+
+export const betterAuthAccountsRelations = relations(betterAuthAccounts, ({ one }) => ({
+  user: one(users, { fields: [betterAuthAccounts.userId], references: [users.id] }),
+}));
+
+export const betterAuthSessionsRelations = relations(betterAuthSessions, ({ one }) => ({
+  user: one(users, { fields: [betterAuthSessions.userId], references: [users.id] }),
+}));
 
 export const webauthnCredentials = pgTable(
   'webauthn_credentials',
