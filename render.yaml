@@ -3,7 +3,11 @@ services:
     name: tessera
     runtime: node
     region: frankfurt
-    plan: starter
+    plan: 2c-4g
+    # Two instances = 24 tenant request slots with SQL_POOL_MAX=16 below.
+    # Render deploys one instance at a time, so peak overlap is 3 x 16 = 48
+    # app connections. See docs/CONCURRENCY_AND_CAPACITY.md for the DB budget.
+    numInstances: 2
     buildCommand: npm ci --legacy-peer-deps --include=dev && npm run build
     preDeployCommand: node scripts/db-pre-deploy.mjs
     startCommand: npm start
@@ -35,14 +39,20 @@ services:
         sync: false
       - key: APP_DB_USER
         sync: false
-      # Per-instance connection pool and API concurrency. Keep SQL_POOL_MAX x
-      # instance count within Render Postgres connection limits (Basic = 100).
-      # See docs/CONCURRENCY_AND_CAPACITY.md before scaling instances.
+      # Per-instance connection pool and API concurrency. The production DB
+      # allows 103 connections and co-located apps use ~40; keep headroom for
+      # admin/system connections. See docs/CONCURRENCY_AND_CAPACITY.md.
       - key: SQL_POOL_MAX
-        value: "25"
+        value: "16"
       - key: SQL_POOL_RESERVE
-        value: "5"
+        value: "4"
       - key: SQL_REQUEST_WAIT_TIMEOUT_MS
+        value: "10000"
+      - key: BACKGROUND_JOBS_LEADER_ELECTION
+        value: "true"
+      - key: BACKGROUND_LEADER_POLL_INTERVAL_MS
+        value: "10000"
+      - key: BACKGROUND_LEADER_HEARTBEAT_MS
         value: "10000"
       - key: HTTP_KEEP_ALIVE_TIMEOUT_MS
         value: "95000"

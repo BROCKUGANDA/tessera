@@ -29,7 +29,6 @@ import { createDiscoveryRouter } from './src/server/routes/discovery.ts';
 import { createIntroductionsRouter } from './src/server/routes/introductions.ts';
 import { createAgentsRouter } from './src/server/routes/agents.ts';
 import { createAdminRouter } from './src/server/routes/admin.ts';
-import { ensureWebhookRetryPoller } from './src/server/services/webhookDispatcher.ts';
 import { createBillingRouter, createPaystackWebhookHandler } from './src/server/routes/billing.ts';
 import { createCommercialAdminRouter } from './src/server/routes/commercialAdmin.ts';
 import { createResendWebhookHandler } from './src/server/routes/resendWebhook.ts';
@@ -52,10 +51,7 @@ import { createLocalAuthRouter } from './src/server/routes/localAuth.ts';
 import { fireAndForget, isEmailConfigured, sendComplianceRequestConfirmationEmail, sendContactConfirmationEmail, sendContactInquiryEmail, sendOpsNotificationEmail, supportOpsEmail } from './src/server/services/email.ts';
 import { getSitemapXml, injectAppHtml, injectSeoIntoHtml, isPublicSsrRoute } from './src/seo/site.ts';
 import { missingStaticAssetMiddleware } from './src/server/staticAssets.ts';
-import { startRetryConsumer } from './src/server/services/agentTaskRetry.ts';
-import { ensureEmailOutboxPoller } from './src/server/services/emailOutbox.ts';
-import { startLifecycleScheduler } from './src/server/services/lifecycle.ts';
-import { startHealthMonitor } from './src/server/services/healthMonitor.ts';
+import { backgroundLeaderStats, startBackgroundLeader, stopBackgroundLeader } from './src/server/services/backgroundLeader.ts';
 import { tenantGate } from './src/domain/edgeFallbacks.ts';
 import { subscriptionAccessGate } from './src/server/services/subscriptionGate.ts';
 import { getAddonCatalog, listCurrencyRates, listPublicPlans } from './src/server/services/commercial/catalog.ts';
@@ -254,6 +250,7 @@ async function start() {
         aiConfigured: isAiConfigured(),
         pool: dbPoolStats(),
         concurrency: tenantConcurrencyStats(),
+        backgroundJobs: backgroundLeaderStats(),
       });
     } catch (err) {
       console.error('Health probe DB check failed:', err instanceof Error ? err.message : err);
@@ -267,6 +264,7 @@ async function start() {
         database: 'unavailable',
         pool: dbPoolStats(),
         concurrency: tenantConcurrencyStats(),
+        backgroundJobs: backgroundLeaderStats(),
       });
     }
   });
@@ -686,8 +684,6 @@ async function start() {
   app.use('/api/v1', createAdminRouter());
   app.use('/api/v1', createBillingRouter());
   app.use('/api/v1', createCommercialAdminRouter());
-  ensureWebhookRetryPoller();
-  ensureEmailOutboxPoller();
   app.use('/api/v1', createEnterpriseRouter());
   app.use('/api/v1', createWorkspaceRouter());
   app.use('/api/v1', createExtensionsRouter());
@@ -921,10 +917,9 @@ async function start() {
     res.status(500).send('Unexpected server error.');
   });
 
-  // Bounded retry + dead-letter consumer over agent_task_retries (opt out via env).
-  startRetryConsumer();
-  startLifecycleScheduler();
-  startHealthMonitor();
+  // Background loops run on exactly one instance, elected through a PostgreSQL
+  // advisory lock (or locally when BACKGROUND_JOBS_LEADER_ELECTION=false).
+  startBackgroundLeader();
 
   const server = app.listen(PORT, '0.0.0.0', () => {
     console.log(`Tessera server listening on http://0.0.0.0:${PORT}`);
@@ -947,7 +942,8 @@ async function start() {
     process.exit(1);
   });
 
-  // Graceful shutdown: stop accepting connections, then close the DB pool.
+  // Graceful shutdown: stop accepting connections, release background
+  // leadership (so another instance can take over), then close the DB pool.
   let shuttingDown = false;
   const shutdown = (signal: string) => {
     if (shuttingDown) return;
@@ -955,12 +951,25 @@ async function start() {
     console.log(`${signal} received, shutting down Tessera server...`);
     const forceTimer = setTimeout(() => process.exit(1), 10_000);
     forceTimer.unref();
-    server.close(() => {
+    let serverClosed = false;
+    let leaderStopped = false;
+    const finishShutdown = () => {
+      if (!serverClosed || !leaderStopped) return;
       void pool
         .end()
         .catch(() => undefined)
         .finally(() => process.exit(0));
+    };
+    server.close(() => {
+      serverClosed = true;
+      finishShutdown();
     });
+    void stopBackgroundLeader()
+      .catch((err) => console.error('Failed to stop background leader:', err instanceof Error ? err.message : err))
+      .finally(() => {
+        leaderStopped = true;
+        finishShutdown();
+      });
   };
   process.on('SIGTERM', () => shutdown('SIGTERM'));
   process.on('SIGINT', () => shutdown('SIGINT'));

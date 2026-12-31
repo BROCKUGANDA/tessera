@@ -19,6 +19,7 @@ import { expireCredits } from './commercial/credits.ts';
 import { computeCustomerHealthScores } from './commercial/health.ts';
 import { sweepAutoTopups } from './commercial/autoTopup.ts';
 import { processDueRevenueRecognition } from './commercial/revenueRecognition.ts';
+import { purgeOldReconciliationRuns, runScheduledReconciliation } from './commercial/reconciliationOps.ts';
 import { captureCohortSnapshot } from './commercial/cohortSnapshots.ts';
 
 function positiveDays(raw: string | undefined, fallback: number): number {
@@ -30,7 +31,7 @@ export function dunningGraceDays(): number { return positiveDays(process.env['BI
 export function scheduledDeletionAt(from: Date = new Date(), graceDays: number = deletionGraceDays()): Date { return new Date(from.getTime() + graceDays * 86_400_000); }
 function splitCode(raw: string | null | undefined) { if (!raw) return null; const [code, token] = raw.split('|'); return code?.startsWith('SUB_') ? { code, token: token || null } : null; }
 
-export interface LifecycleResult { purgedAccounts: number; skippedAccounts: number; purgedOrganizations: number; retentionRowsDeleted: number; billingTransitions: number; dunningProcessed?: number; scheduledChangesApplied?: number; creditsExpired?: number; autoTopupsAttempted?: number; revenueRecognizedMinor?: number; cohortSnapshotsCaptured?: number; expiredProposals?: number; expiredConsents?: number; expiredInvitations?: number; seatsSynced?: number; retentionAuditPurgeRefused?: number; lifecycleNotifications?: number; errors: string[]; }
+export interface LifecycleResult { purgedAccounts: number; skippedAccounts: number; purgedOrganizations: number; retentionRowsDeleted: number; billingTransitions: number; dunningProcessed?: number; scheduledChangesApplied?: number; creditsExpired?: number; autoTopupsAttempted?: number; revenueRecognizedMinor?: number; cohortSnapshotsCaptured?: number; reconciliationRunsPurged?: number; reconciliationScheduledRun?: boolean; expiredProposals?: number; expiredConsents?: number; expiredInvitations?: number; seatsSynced?: number; retentionAuditPurgeRefused?: number; lifecycleNotifications?: number; errors: string[]; }
 type SystemDb = Parameters<Parameters<typeof withSystemDb>[0]>[0];
 
 const USER_OWNERSHIP_FK_EXCLUDE_COLUMNS = new Set(['actor_user_id']);
@@ -534,6 +535,8 @@ export async function runLifecycleJobs(now: Date = new Date(), purgesEnabled: bo
       result.autoTopupsAttempted = (await sweepAutoTopups({ now })).attempted;
       result.revenueRecognizedMinor = await processDueRevenueRecognition(now);
       result.cohortSnapshotsCaptured = (await captureCohortSnapshot(now)).captured;
+      result.reconciliationRunsPurged = await purgeOldReconciliationRuns(now);
+      result.reconciliationScheduledRun = (await runScheduledReconciliation(now)).ran;
       result.lifecycleNotifications = await processLifecycleCampaigns(now, sys);
       await computeCustomerHealthScores(now);
     } catch (err) {
@@ -555,8 +558,13 @@ export async function runLifecycleJobs(now: Date = new Date(), purgesEnabled: bo
 }
 
 let lifecycleTickBusy = false;
+let lifecycleStarted = false;
+let lifecycleIntervalTimer: NodeJS.Timeout | null = null;
+let lifecycleInitialTimer: NodeJS.Timeout | null = null;
 
 export function startLifecycleScheduler(): void {
+  if (lifecycleStarted) return;
+  lifecycleStarted = true;
   // Billing lifecycle transitions (cancel-at-period-end, dunning, trial expiry)
   // run by default so cancelled/past_due/expired-trial workspaces lose paid
   // capabilities on schedule. Destructive account/organization purges stay
@@ -569,6 +577,16 @@ export function startLifecycleScheduler(): void {
     lifecycleTickBusy = true;
     void runLifecycleJobs(new Date(), purgesEnabled).then((r) => { if (r.purgedAccounts || r.purgedOrganizations || r.billingTransitions || r.errors.length) console.log('Lifecycle job:', JSON.stringify(r)); }).catch((err) => console.error('Lifecycle job failed:', err instanceof Error ? err.message : err)).finally(() => { lifecycleTickBusy = false; });
   };
-  setInterval(tick, Math.max(5, minutes) * 60_000).unref();
-  setTimeout(tick, 60_000).unref();
+  lifecycleIntervalTimer = setInterval(tick, Math.max(5, minutes) * 60_000);
+  lifecycleIntervalTimer.unref?.();
+  lifecycleInitialTimer = setTimeout(tick, 60_000);
+  lifecycleInitialTimer.unref?.();
+}
+
+/** Stop the lifecycle scheduler; used when this instance loses or releases leadership. */
+export function stopLifecycleScheduler(): void {
+  if (!lifecycleStarted) return;
+  lifecycleStarted = false;
+  if (lifecycleIntervalTimer) { clearInterval(lifecycleIntervalTimer); lifecycleIntervalTimer = null; }
+  if (lifecycleInitialTimer) { clearTimeout(lifecycleInitialTimer); lifecycleInitialTimer = null; }
 }

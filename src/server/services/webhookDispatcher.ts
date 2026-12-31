@@ -372,3 +372,10 @@ export function ensureWebhookRetryPoller(): void {
   retryPoller.unref?.();
   void drainDueRetries();
 }
+
+/** Stop the webhook retry poller (e.g. when this instance loses background leadership). */
+export function stopWebhookRetryPoller(): void {
+  if (!retryPoller) return;
+  clearInterval(retryPoller);
+  retryPoller = null;
+}

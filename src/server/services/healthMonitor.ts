@@ -6,6 +6,9 @@ import { sendOpsNotificationEmail, supportOpsEmail } from './email.ts';
 import { http5xxSinceLastSample } from '../middleware/metrics.ts';
 
 let monitorStarted = false;
+let monitorDisposed = false;
+let monitorTimer: NodeJS.Timeout | null = null;
+let monitorInitialTimer: NodeJS.Timeout | null = null;
 const HEALTH_PROBE_TIMED_OUT = Symbol('health-probe-timeout');
 
 async function probeDatabase(timeoutMs: number): Promise<{ ok: boolean; latencyMs: number }> {
@@ -38,6 +41,7 @@ async function probeDatabase(timeoutMs: number): Promise<{ ok: boolean; latencyM
 export function startHealthMonitor(): void {
   if (monitorStarted || process.env['ENABLE_HEALTH_ALERTS'] !== 'true') return;
   monitorStarted = true;
+  monitorDisposed = false;
 
   const intervalSeconds = Math.max(15, Number(process.env['HEALTH_ALERT_INTERVAL_SECONDS'] || 60));
   const failureThreshold = Math.max(1, Number(process.env['HEALTH_ALERT_FAILURE_THRESHOLD'] || 3));
@@ -47,6 +51,7 @@ export function startHealthMonitor(): void {
 
   const tick = async (): Promise<void> => {
     const probe = await probeDatabase(timeoutMs);
+    if (monitorDisposed) return;
     const ok = probe.ok;
     if (process.env['ENABLE_SLO_SAMPLES'] === 'true') {
       void pool
@@ -92,7 +97,17 @@ export function startHealthMonitor(): void {
     tickBusy = true;
     void tick().finally(() => { tickBusy = false; });
   };
-  const timer = setInterval(runTick, intervalSeconds * 1000);
-  timer.unref();
-  setTimeout(runTick, Math.min(10_000, intervalSeconds * 1000)).unref();
+  monitorTimer = setInterval(runTick, intervalSeconds * 1000);
+  monitorTimer.unref?.();
+  monitorInitialTimer = setTimeout(runTick, Math.min(10_000, intervalSeconds * 1000));
+  monitorInitialTimer.unref?.();
+}
+
+/** Stop the health monitor; used when this instance loses or releases leadership. */
+export function stopHealthMonitor(): void {
+  if (!monitorStarted) return;
+  monitorStarted = false;
+  monitorDisposed = true;
+  if (monitorTimer) { clearInterval(monitorTimer); monitorTimer = null; }
+  if (monitorInitialTimer) { clearTimeout(monitorInitialTimer); monitorInitialTimer = null; }
 }

@@ -144,3 +144,10 @@ export function ensureEmailOutboxPoller(): void {
   poller.unref?.();
   tick();
 }
+
+/** Stop the email outbox poller (e.g. when this instance loses background leadership). */
+export function stopEmailOutboxPoller(): void {
+  if (!poller) return;
+  clearInterval(poller);
+  poller = null;
+}
