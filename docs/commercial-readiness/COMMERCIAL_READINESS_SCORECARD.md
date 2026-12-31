@@ -22,6 +22,8 @@ Evidence-based 0–5 scale; no certification assumed.
 
 Local startup configuration checks and evidence were added in [the session hardening record](./evidence/engineering/STARTUP_CONFIG_VALIDATION_2026-12-22.md). The historic domain scores and release-gate dispositions above were not recalculated: this pass did not deploy, repeat live-service checks, or establish new commercial/security assurance evidence.
 
+**2026-12-31 update:** condition-level implementation/test evidence for the commercialisation plan now lives in the [acceptance matrix](./ACCEPTANCE_MATRIX_2026-12-31.md) (WP0–WP5 rows with Verified / Partial / External-blocker statuses). Scores and gate dispositions above remain unchanged and undated-forward; no gate is upgraded by the matrix.
+
 | Gate | Status | Conditions remaining |
 |---|---|---|
 | A Controlled pilot | **CONDITIONAL PASS** | WorkOS Magic Auth enablement + real owner sign-up/verification; signed pilot/legal docs; offsite/cross-region backup; final on-call sign-off; disclose limitations |
