@@ -96,7 +96,8 @@ start none of these loops.
 - Because the lock is a PostgreSQL **session** advisory lock, a crashed leader
   releases it when its connection closes; a surviving instance takes over on
   its next poll. `SIGTERM`/`SIGINT` shutdown stops the loops, unlocks and
-  destroys the lock client before closing the HTTP server and pool.
+  destroys the lock client in parallel with closing the HTTP server, and closes
+  the pool only after both finish.
 - The lock client is checked out from the normal pool and counts against
   `SQL_POOL_MAX`. Leadership state is in-process only; the lock is the source of
   truth.
@@ -151,10 +152,11 @@ absorb them plus normal variance in the other apps. **Do not raise
 `SQL_POOL_MAX`, add a third instance, or enable Node clustering without
 recalculating this table and confirming current connection usage on the shared
 database.** A third instance at 16 would put a 4-instance deploy peak at 64 app
-connections; a 2× CPU upgrade is not needed for that number, but the DB plan
-(103 max connections on `basic_256mb`) is the hard ceiling. Enabling Render's
-PgBouncer could help with ordinary request connections but is incompatible with
-the session advisory lock unless leader election is redesigned as a table lease.
+connections; plus the ~40 co-located connections that is already ~104, over the
+103 limit. The DB connection ceiling — not CPU — is the binding constraint at
+that scale. Enabling Render's PgBouncer could help with ordinary request
+connections but is incompatible with the session advisory lock unless leader
+election is redesigned as a table lease.
 
 The code fallback when `SQL_POOL_MAX` is unset is 25/5 (safe for a single
 instance: 25 + ~40 co-located = ~65 of 103). Production explicitly sets
