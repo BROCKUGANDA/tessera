@@ -3,6 +3,7 @@ import { db } from '../../../db/index.ts';
 import * as s from '../../../db/schema.ts';
 import {
   BILLING_ADDONS,
+  BILLING_PLANS,
   CURRENCIES,
   type BillingAddonDef,
   type BillingPlanDef,
@@ -79,6 +80,28 @@ async function loadFeatures(planVersionId: string): Promise<Record<string, PlanF
   );
 }
 
+function highlightsForVersion(version: PlanVersionWithFeatures): string[] {
+  const f = version.features;
+  const has = (key: string) => Boolean(f[key]?.enabled);
+  const out: string[] = [];
+  if (version.planKey === 'free') {
+    out.push('Private relationship workspace', 'Limited discovery and AI tasks', 'Basic insights');
+  } else if (version.planKey === 'professional') {
+    out.push('Blind mutual-consent rooms', '7-signal explainable matching', 'Templates, meetings & .ics export');
+  }
+  if (has('csvVcardImport')) out.push('Shared org graph & CSV/vCard import');
+  if (has('a2aGatewayAllowlist')) out.push('Allowlisted A2A gateway');
+  if (has('apiKeysWebhooks')) out.push('API keys & signed webhooks');
+  if (has('complianceWorkbench')) out.push('Compliance readiness workbench');
+  if (has('oidcSso')) out.push('OIDC SSO readiness');
+  if (has('samlScim')) out.push('SAML 2.0 + SCIM 2.0 provisioning');
+  if (has('curatedSalonsReferrals')) out.push('Curated salons & referral links');
+  if (out.length === 0) {
+    return [...(BILLING_PLANS[version.planKey]?.highlights ?? [])];
+  }
+  return out.slice(0, 4);
+}
+
 export async function getPlanVersionById(id: string): Promise<PlanVersionWithFeatures | null> {
   const [version] = await db.select().from(s.planVersions).where(eq(s.planVersions.id, id)).limit(1);
   if (!version) return null;
@@ -145,13 +168,12 @@ export async function listPublicPlans(): Promise<PublicPlan[]> {
       ...base,
       description: row.description,
       tagline: row.description || base.tagline,
-      activeIntentsLimit: intents == null ? 'Unlimited standing intentions' : `${intents} active standing intentions`,
+      activeIntentsLimit:
+        intents == null
+          ? 'Unlimited standing intentions'
+          : `${intents} active standing ${intents === 1 ? 'intention' : 'intentions'}`,
       retentionLabel: retention == null ? 'Custom retention' : `${retention}-day audit retention`,
-      highlights: [
-        `${version.includedSeats} included ${version.includedSeats === 1 ? 'seat' : 'seats'}`,
-        intents == null ? 'Unlimited standing intentions' : `${intents} active standing intentions`,
-        retention == null ? 'Custom audit retention' : `${retention}-day audit retention`,
-      ],
+      highlights: highlightsForVersion(version),
       annualDiscountPercent: version.annualDiscountPercent,
       trialDays: version.trialDays,
       features: version.features,

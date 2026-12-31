@@ -134,7 +134,7 @@ export const PUBLIC_ROUTES: Record<string, RouteSeoEntry> = {
     changefreq: 'monthly',
   },
   '/pricing': {
-    title: 'Pricing & Editions — Free, Pro, Business, Enterprise | Tessera',
+    title: 'Pricing & Editions — Free, Pro, Business, Network, Enterprise | Tessera',
     description:
       'Compare current Tessera plans, seats, usage allowances, audit retention, SSO/SCIM and enterprise terms. Enterprise is custom-quote only. Tessera never sells paid introduction priority.',
     keywords:

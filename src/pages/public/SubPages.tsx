@@ -715,9 +715,11 @@ export function PricingPage() {
       ...plans.map((p) =>
         p.monthlyUsd == null
           ? 'Custom quote'
-          : billingCycle === 'annual'
-            ? `$${Math.round(p.extraSeatMonthlyUsd * (1 - p.annualDiscountPercent / 100))} / mo (annual)`
-            : `$${p.extraSeatMonthlyUsd} / mo`,
+          : p.maxExtraSeats === 0
+            ? 'Not available'
+            : billingCycle === 'annual'
+              ? `$${Math.round(p.extraSeatMonthlyUsd * (1 - p.annualDiscountPercent / 100))} / mo (annual)`
+              : `$${p.extraSeatMonthlyUsd} / mo`,
       ),
     ],
     ['Active standing intentions', ...plans.map((p) => p.activeIntentsLimit)],
@@ -730,7 +732,9 @@ export function PricingPage() {
     ]),
     ['Agent autonomy ceiling', ...plans.map(() => 'Levels 0–3')],
     ['Mutual-consent rooms', ...plans.map(() => 'Included')],
-    ['Workflow hubs (Templates, Salons, .ics)', ...plans.map(() => 'Included')],
+    ['Templates, meetings & .ics export', ...plans.map(() => 'Included')],
+    ['Allowlisted A2A gateway', ...plans.map((p) => featureIncluded(p, 'a2aGatewayAllowlist'))],
+    ['Curated salons, referrals & endorsements', ...plans.map((p) => featureIncluded(p, 'curatedSalonsReferrals'))],
     ['Shared org graph & CSV/vCard import', ...plans.map((p) => featureIncluded(p, 'csvVcardImport'))],
     ['API keys & signed webhooks', ...plans.map((p) => featureIncluded(p, 'apiKeysWebhooks'))],
     ['Compliance readiness workbench', ...plans.map((p) => featureIncluded(p, 'complianceWorkbench'))],
