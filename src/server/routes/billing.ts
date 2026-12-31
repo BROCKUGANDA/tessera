@@ -27,6 +27,7 @@ import { listUsage, loadEntitlement } from '../services/entitlements.ts';
 import { disputeResolutionLost, recoveredAmountForReference, revokeSubscriptionAfterFullRecovery } from '../services/commercial/billingCorrections.ts';
 import { fulfilMarketplacePurchaseInTransaction } from '../services/commercial/marketplaceFulfilment.ts';
 import { getAutoTopupSettings, saveAutoTopupMandate } from '../services/commercial/autoTopup.ts';
+import { recordSubscriptionMovement } from '../services/commercial/subscriptionMovements.ts';
 import { activateSubscriptionFromTransaction, chargedUsdFromMinor, disablePaystackSubscription, enablePaystackSubscription, ensurePaystackPlan, expectedRenewalCharge, getPaystackMode, getPaystackSecret, getPaystackWebhookSecret, isPaystackConfigured, livePaystackInitializationAllowed, parsePaystackPlanName, paystackPlanName, periodEndAligned, settleSeatPurchaseTransaction, splitPaystackSubscriptionCode, verifyPaystackTransaction } from '../services/paystack.ts';
 import { getPaymentProvider } from '../services/commercial/paystackProvider.ts';
 import { billingPlanFromVersion, getActivePlanVersion, getAddonCatalog, getPlanVersionById, getPricingRule, listCurrencyRates, listPublicPlans, resolveCurrency } from '../services/commercial/catalog.ts';
@@ -691,8 +692,24 @@ export function createPaystackWebhookHandler() {
           const subCode = webhookString(data['subscription_code']); const token = webhookString(data['email_token']); const next = webhookString(data['next_payment_date']); const nextDate = next && !Number.isNaN(new Date(next).getTime()) ? new Date(next) : null;
           if (subCode) await db.update(s.subscriptions).set({ paystackSubscriptionCode: token ? `${subCode}|${token}` : subCode, ...(webhookString(customer['customer_code']) ? { paystackCustomerCode: webhookString(customer['customer_code']) } : {}), ...(nextDate ? { renewsAt: nextDate } : {}), updatedAt: new Date() }).where(eq(s.subscriptions.organizationId, resolved.organizationId));
         } else if (eventType === 'subscription.not_renew' && resolved.organizationId) await db.update(s.subscriptions).set({ cancelAtPeriodEnd: true, updatedAt: new Date() }).where(eq(s.subscriptions.organizationId, resolved.organizationId));
-        else if (eventType === 'subscription.enable' && resolved.organizationId) await db.update(s.subscriptions).set({ status: 'active', cancelAtPeriodEnd: false, cancelledReason: null, trialStartAt: null, trialEndsAt: null, updatedAt: new Date() }).where(eq(s.subscriptions.organizationId, resolved.organizationId));
-        else if (eventType === 'subscription.disable' && resolved.organizationId) await db.update(s.subscriptions).set({ status: 'cancelled', cancelAtPeriodEnd: true, cancelledReason: 'Paystack subscription disabled', updatedAt: new Date() }).where(eq(s.subscriptions.organizationId, resolved.organizationId));
+        else if (eventType === 'subscription.enable' && resolved.organizationId) {
+          await db.transaction(async (tx) => {
+            const [previous] = await tx.select().from(s.subscriptions).where(eq(s.subscriptions.organizationId, resolved.organizationId!)).limit(1).for('update');
+            if (!previous) return;
+            const now = new Date();
+            const [next] = await tx.update(s.subscriptions).set({ status: 'active', cancelAtPeriodEnd: false, cancelledReason: null, trialStartAt: null, trialEndsAt: null, updatedAt: now }).where(eq(s.subscriptions.organizationId, resolved.organizationId!)).returning();
+            if (next) await recordSubscriptionMovement(tx, { previous, next, sourceReference: `paystack:${eventType}:${eventId}`, occurredAt: now });
+          });
+        }
+        else if (eventType === 'subscription.disable' && resolved.organizationId) {
+          await db.transaction(async (tx) => {
+            const [previous] = await tx.select().from(s.subscriptions).where(eq(s.subscriptions.organizationId, resolved.organizationId!)).limit(1).for('update');
+            if (!previous) return;
+            const now = new Date();
+            const [next] = await tx.update(s.subscriptions).set({ status: 'cancelled', cancelAtPeriodEnd: true, cancelledReason: 'Paystack subscription disabled', updatedAt: now }).where(eq(s.subscriptions.organizationId, resolved.organizationId!)).returning();
+            if (next) await recordSubscriptionMovement(tx, { previous, next, sourceReference: `paystack:${eventType}:${eventId}`, occurredAt: now });
+          });
+        }
         else if (eventType === 'invoice.payment_failed' && resolved.organizationId) {
           await db.update(s.subscriptions).set({ status: 'past_due', updatedAt: new Date() }).where(eq(s.subscriptions.organizationId, resolved.organizationId));
           if (resolved.subscription?.id) {

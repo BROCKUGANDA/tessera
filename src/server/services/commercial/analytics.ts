@@ -211,7 +211,7 @@ export async function getCommercialAnalytics(now: Date = new Date()): Promise<Co
     netMrrMovementUsdMinor,
     movementCount: currentMovements.length,
     counts: movementCounts,
-    note: 'Month-to-date MRR movements from instrumented subscription payment activation and state transitions only. Other mutation paths are not yet fully wired, so this is partial history and is not used to claim complete-period NRR/GRR.',
+    note: 'Month-to-date MRR movements recorded from authoritative payment activation, state transitions, provider status changes, scheduled changes, enterprise-contract activation, and full-recovery revocation. History starts when tracking was deployed; NRR/GRR require closed cohort baselines and are not computed from incomplete periods.',
   };
 
   return {

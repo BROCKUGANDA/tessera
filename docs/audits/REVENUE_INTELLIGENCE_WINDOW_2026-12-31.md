@@ -40,4 +40,4 @@ No schema migration was required. The test reads a baseline analytics snapshot f
 
 Introduce a structured subscription-movement record at every authoritative plan, seat, add-on, pause, cancel, and reactivation event. That history can then support MRR movement, GRR/NRR, cohort retention, and LTV calculations once enough closed periods exist. Until then those metrics must remain unavailable rather than estimated.
 
-**Progress 2026-12-31:** the movement table, classification, central transition/activation instrumentation and month-to-date waterfall are implemented in [SUBSCRIPTION_MOVEMENTS_2026-12-31.md](./SUBSCRIPTION_MOVEMENTS_2026-12-31.md). Coverage is still partial, so the retention/LTV metrics remain unavailable until all MRR-changing paths are wired and closed periods exist.
+**Progress 2026-12-31:** the movement table, classification, lifecycle-path instrumentation and month-to-date waterfall are implemented in [SUBSCRIPTION_MOVEMENTS_2026-12-31.md](./SUBSCRIPTION_MOVEMENTS_2026-12-31.md). History begins at ledger deployment, so the retention/LTV metrics remain unavailable until closed periods with cohort baselines exist.

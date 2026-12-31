@@ -6,6 +6,7 @@ import { appendAuditEvent } from '../audit.ts';
 import { syncSeatsUsed } from '../entitlements.ts';
 import { disablePaystackSubscription, splitPaystackSubscriptionCode } from '../paystack.ts';
 import { issueCreditNoteInTransaction } from './invoicing.ts';
+import { recordSubscriptionMovement } from './subscriptionMovements.ts';
 
 export class FinanceResolutionError extends Error {
   status: number;
@@ -95,7 +96,24 @@ export async function revokeSubscriptionAfterFullRecovery(
     // A full recovery revokes prepaid time now: push renewsAt into the past so
     // the subscription gate blocks access immediately instead of keeping the
     // tenant inside until the old period end.
-    await db.update(s.subscriptions).set({ status: 'cancelled', cancelAtPeriodEnd: false, cancelledReason: reason.slice(0, 400), seatLimit: 0, extraSeats: 0, addons: [], seatsUsed: 0, renewsAt: new Date(0), updatedAt: new Date() }).where(eq(s.subscriptions.organizationId, organizationId));
+    await db.transaction(async (tx) => {
+      const [previous] = await tx.select().from(s.subscriptions).where(eq(s.subscriptions.organizationId, organizationId)).limit(1).for('update');
+      if (!previous) return;
+      const now = new Date();
+      const [updated] = await tx
+        .update(s.subscriptions)
+        .set({ status: 'cancelled', cancelAtPeriodEnd: false, cancelledReason: reason.slice(0, 400), seatLimit: 0, extraSeats: 0, addons: [], seatsUsed: 0, renewsAt: new Date(0), updatedAt: now })
+        .where(eq(s.subscriptions.organizationId, organizationId))
+        .returning();
+      if (updated) {
+        await recordSubscriptionMovement(tx, {
+          previous,
+          next: updated,
+          sourceReference: `full-recovery:${reference || organizationId}`,
+          occurredAt: now,
+        });
+      }
+    });
     await syncSeatsUsed(organizationId).catch((e) => console.error('Seat re-sync after refund revocation failed:', e instanceof Error ? e.message : e));
     await appendAuditEvent({ organizationId, actorUserId: null, actorLabel, action: 'billing.subscription_revoked_refund', resourceType: 'subscription', resourceId: organizationId, summary: `Access revoked after full recovery${reference ? ` (${reference})` : ''}: ${reason}; seats and entitlements re-synced to cancelled state.`, isDemo: false });
   } catch (err) {

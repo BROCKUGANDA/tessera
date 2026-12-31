@@ -19,6 +19,7 @@ import { computeCustomerHealthScores } from '../services/commercial/health.ts';
 import { isMarketplaceGrantableFeatureKey } from '../../domain/entitlements.ts';
 import { fulfilMarketplacePurchaseInTransaction, revokeMarketplaceEntitlementInTransaction } from '../services/commercial/marketplaceFulfilment.ts';
 import { AutoTopupResolutionError, resolveAutoTopupAttempt } from '../services/commercial/autoTopup.ts';
+import { recordSubscriptionMovement } from '../services/commercial/subscriptionMovements.ts';
 
 async function requireStepUp(req: AuthedRequest, res: { status: (code: number) => { json: (body: unknown) => void } }): Promise<boolean> {
   const actor = req.actor!;
@@ -256,7 +257,8 @@ async function activateEnterpriseContract(
 ): Promise<void> {
   const [enterpriseVersion] = await tx.select().from(s.planVersions).where(eq(s.planVersions.planKey, 'enterprise')).orderBy(desc(s.planVersions.version)).limit(1);
   const monthly = contract.billingCycle === 'annual' ? Math.round(contract.customPriceMinor / 100 / 12) : Math.round(contract.customPriceMinor / 100);
-  await tx.update(s.subscriptions).set({
+  const [previousSubscription] = await tx.select().from(s.subscriptions).where(eq(s.subscriptions.organizationId, contract.organizationId)).limit(1).for('update');
+  const [updatedSubscription] = await tx.update(s.subscriptions).set({
     planKey: 'enterprise',
     planName: 'Enterprise',
     planVersionId: enterpriseVersion?.id ?? null,
@@ -266,7 +268,15 @@ async function activateEnterpriseContract(
     status: 'active',
     renewsAt: contract.endAt,
     updatedAt: new Date(),
-  }).where(eq(s.subscriptions.organizationId, contract.organizationId));
+  }).where(eq(s.subscriptions.organizationId, contract.organizationId)).returning();
+  if (updatedSubscription) {
+    await recordSubscriptionMovement(tx, {
+      previous: previousSubscription ?? null,
+      next: updatedSubscription,
+      sourceReference: `enterprise-contract:${contract.contractNumber}`,
+      occurredAt: new Date(),
+    });
+  }
   // Reactivation (expired -> active) must not stack duplicate entitlement rows.
   const reason = `Enterprise contract ${contract.contractNumber}`;
   await tx.delete(s.entitlements).where(

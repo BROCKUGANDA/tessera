@@ -168,7 +168,7 @@ export async function applyScheduledChanges(now: Date, d: DbLike = db): Promise<
     if (!version) continue;
     const metadata: Record<string, unknown> = { ...rawMetadata };
     delete metadata.pendingDowngrade;
-    await d
+    const [updatedSub] = await d
       .update(s.subscriptions)
       .set({
         planKey: version.planKey,
@@ -181,7 +181,15 @@ export async function applyScheduledChanges(now: Date, d: DbLike = db): Promise<
         metadata,
         updatedAt: now,
       })
-      .where(eq(s.subscriptions.id, sub.id));
+      .where(eq(s.subscriptions.id, sub.id))
+      .returning();
+    if (!updatedSub) continue;
+    await recordSubscriptionMovement(d, {
+      previous: sub,
+      next: updatedSub,
+      sourceReference: `scheduled-downgrade:${version.planKey}`,
+      occurredAt: now,
+    });
     const retentionDays = version.features['retention_days']?.limitValue;
     await d
       .update(s.organizations)
