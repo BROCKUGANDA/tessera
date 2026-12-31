@@ -380,11 +380,11 @@ export function BillingSettingsPage() {
             expiresAt: allocationForm.expiresAt ? new Date(allocationForm.expiresAt).toISOString() : null,
           }),
         });
-        pushToast('Credits allocated.', 'ok');
+        pushToast('Credit budget earmark recorded (planning only — it does not reserve or restrict credits).', 'ok');
         setAllocationForm({ targetType: allocationForm.targetType, targetId: '', amount: '100', expiresAt: '' });
         await load();
       } catch (err) {
-        setAllocationError(readErrorMessage(err, 'Unable to allocate credits.'));
+        setAllocationError(readErrorMessage(err, 'Unable to record credit earmark.'));
       }
     });
   };
@@ -672,6 +672,7 @@ export function BillingSettingsPage() {
             <p className="text-xs uppercase tracking-wider text-ink-muted">Credits</p>
             <p className="font-mono text-3xl text-ink">{credits?.wallet.totalBalance.toLocaleString() ?? 0}</p>
             <p className="text-xs text-ink-muted">Purchased {credits?.wallet.purchasedBalance ?? 0} · Promotional {credits?.wallet.promotionalBalance ?? 0} · Granted {credits?.wallet.grantedBalance ?? 0}</p>
+            <p className="text-xs text-ink-muted">Credits are drawn down when metered usage exceeds plan allowances for AI tasks, discovery runs, mutual introductions, and A2A requests.</p>
             <Link to="/org/billing/credits" className={LINK_BUTTON_SECONDARY}>Open credit wallet</Link>
           </Surface>
           <Surface className="space-y-3 lg:col-span-2">
@@ -745,7 +746,8 @@ export function BillingSettingsPage() {
             <h2 className="text-sm font-semibold text-ink">Credit wallet</h2>
             <p className="font-mono text-3xl">{walletTotal.toLocaleString()}</p>
             <p className="text-xs text-ink-muted">Purchased {credits?.wallet.purchasedBalance ?? 0} · Promotional {credits?.wallet.promotionalBalance ?? 0} · Granted {credits?.wallet.grantedBalance ?? 0}</p>
-            <p className="text-xs text-ink-muted">Allocated to members/teams: {allocatedTotal.toLocaleString()} · Unallocated: {unallocated.toLocaleString()}</p>
+            <p className="text-xs text-ink-muted">Credits are consumed when metered usage exceeds plan allowances for AI tasks, discovery runs, mutual introductions, and A2A requests.</p>
+            <p className="text-xs text-ink-muted">Earmarked for planning: {allocatedTotal.toLocaleString()} · Not earmarked: {unallocated.toLocaleString()}</p>
           </Surface>
           <Surface className="space-y-3">
             <h2 className="text-sm font-semibold text-ink">Credit packages</h2>
@@ -804,8 +806,13 @@ export function BillingSettingsPage() {
             )}
           </Surface>
           <Surface className="space-y-3 lg:col-span-2">
-            <h2 className="text-sm font-semibold text-ink">Team / user credit allocations</h2>
-            <p className="text-xs text-ink-muted">Allocations reserve part of the workspace credit wallet for a specific member or team. Exactly one recipient is required. You cannot allocate more than the unallocated balance.</p>
+            <h2 className="text-sm font-semibold text-ink">Credit budget earmarks (planning)</h2>
+            <p className="text-xs text-ink-muted">
+              Earmarks record how much of the shared workspace wallet is planned for a specific member or team, for reporting and
+              planning. They are informational only: they do <strong className="font-medium text-ink-secondary">not</strong> reserve
+              credits and do <strong className="font-medium text-ink-secondary">not</strong> restrict whether a member or team can spend
+              from the shared workspace wallet. Exactly one recipient is required, and earmarks cannot exceed the unallocated balance.
+            </p>
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
               <Field label="Allocate to">
                 <Select
@@ -850,7 +857,7 @@ export function BillingSettingsPage() {
               disabled={people.members.length === 0 && people.teams.length === 0}
               onClick={() => void allocateCredits()}
             >
-              Allocate credits
+              Record earmark
             </Button>
             {allocations.length === 0 ? (
               <p className="text-xs text-ink-muted">No allocations yet.</p>
@@ -859,7 +866,7 @@ export function BillingSettingsPage() {
                 <div key={a.id} className="flex flex-wrap justify-between gap-2 border-b border-line py-2 text-xs last:border-0">
                   <span className="min-w-0 break-words">{a.userId ? memberLabel(a.userId) : teamLabel(a.teamId)}</span>
                   <span>
-                    {a.amount.toLocaleString()} credits
+                    {a.amount.toLocaleString()} credits earmarked
                     {a.expiresAt ? ` · expires ${new Date(a.expiresAt).toLocaleDateString()}` : ' · no expiry'}
                   </span>
                 </div>

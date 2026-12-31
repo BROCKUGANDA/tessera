@@ -1,6 +1,22 @@
 import { and, desc, eq, gte } from 'drizzle-orm';
 import { db } from '../../../db/index.ts';
 import * as s from '../../../db/schema.ts';
+import { CURRENCIES, type CurrencyCode } from '../../../domain/billingAndTools.ts';
+
+/**
+ * Normalize a minor-unit amount in any supported currency to USD minor units
+ * (cents) using the configured indicative rates. Admin analytics totals mix
+ * invoice/commission/ledger rows that can be NGN, KES, USD, etc.; summing those
+ * raw minor units is meaningless. Unknown currencies fail safe to USD.
+ */
+export function toUsdMinor(amountMinor: number, currency: string | null | undefined): number {
+  const value = Number(amountMinor) || 0;
+  if (value === 0) return 0;
+  const code = String(currency || 'USD').toUpperCase() as CurrencyCode;
+  const cur = CURRENCIES[code] ?? CURRENCIES.USD;
+  if (cur.code === 'USD') return Math.round(value);
+  return Math.round((value / cur.minorFactor / cur.rateFromUsd) * 100);
+}
 
 export interface FeatureProfitabilityRow {
   featureKey: string;
@@ -18,11 +34,18 @@ export interface CommercialAnalytics {
   trialingSubscriptions: number;
   churnedSubscriptions: number;
   mrrByPlan: Array<{ planKey: string; mrrUsd: number; count: number }>;
+  /** Every *Minor analytics amount is normalized to USD cents (see toUsdMinor). */
+  amountsCurrency: 'USD';
+  collectedUsdMinor: number;
+  outstandingUsdMinor: number;
+  refundedUsdMinor: number;
   collectedMinor: number;
   outstandingMinor: number;
   refundedMinor: number;
   totalAiCostUsd: number;
+  acquisitionCostUsdMinor: number;
   acquisitionCostMinor: number;
+  cacUsdMinor: number | null;
   cacMinor: number | null;
   ltvMinor: null;
   ltvNote: string;
@@ -33,7 +56,9 @@ export interface CommercialAnalytics {
   healthBands: Array<{ band: string; count: number }>;
   ledgerBalances: Array<{ account: string; debitMinor: number; creditMinor: number }>;
   addonCount: number;
+  enterpriseContractValueUsdMinor: number;
   enterpriseContractValueMinor: number;
+  partnerCommissionAccruedUsdMinor: number;
   partnerCommissionAccruedMinor: number;
   creditLiability: number;
   cancellationByReason: Array<{ reasonCode: string; count: number }>;
@@ -71,11 +96,11 @@ export async function getCommercialAnalytics(now: Date = new Date()): Promise<Co
     current.count += 1;
     mrrByPlanMap.set(sub.planKey, current);
   }
-  const collectedMinor = invoices.reduce((sum, inv) => sum + Number(inv.amountPaidMinor || 0), 0);
-  const outstandingMinor = invoices.reduce((sum, inv) => sum + Number(inv.amountDueMinor || 0), 0);
-  const refundedMinor = adjustments.filter((a) => a.kind === 'refund' && a.status === 'processed').reduce((sum, a) => sum + Number(a.amountMinor || 0), 0);
+  const collectedMinor = invoices.reduce((sum, inv) => sum + toUsdMinor(Number(inv.amountPaidMinor || 0), inv.currency), 0);
+  const outstandingMinor = invoices.reduce((sum, inv) => sum + toUsdMinor(Number(inv.amountDueMinor || 0), inv.currency), 0);
+  const refundedMinor = adjustments.filter((a) => a.kind === 'refund' && a.status === 'processed').reduce((sum, a) => sum + toUsdMinor(Number(a.amountMinor || 0), a.currency), 0);
   const totalAiCostUsd = aiCosts.reduce((sum, row) => sum + Number(row.costUsd || 0), 0);
-  const acquisitionCostMinor = acquisition.reduce((sum, row) => sum + Number(row.amountMinor || 0), 0);
+  const acquisitionCostMinor = acquisition.reduce((sum, row) => sum + toUsdMinor(Number(row.amountMinor || 0), row.currency), 0);
   const cacMinor = active.length > 0 ? Math.round(acquisitionCostMinor / active.length) : null;
 
   const usageByFeature = new Map<string, number>();
@@ -100,8 +125,8 @@ export async function getCommercialAnalytics(now: Date = new Date()): Promise<Co
   const ledgerMap = new Map<string, { debitMinor: number; creditMinor: number }>();
   for (const entry of ledger) {
     const current = ledgerMap.get(entry.account) ?? { debitMinor: 0, creditMinor: 0 };
-    current.debitMinor += Number(entry.debitMinor || 0);
-    current.creditMinor += Number(entry.creditMinor || 0);
+    current.debitMinor += toUsdMinor(Number(entry.debitMinor || 0), entry.currency);
+    current.creditMinor += toUsdMinor(Number(entry.creditMinor || 0), entry.currency);
     ledgerMap.set(entry.account, current);
   }
   const cancellationMap = new Map<string, number>();
@@ -115,11 +140,17 @@ export async function getCommercialAnalytics(now: Date = new Date()): Promise<Co
     trialingSubscriptions: trialing.length,
     churnedSubscriptions: churned.length,
     mrrByPlan: [...mrrByPlanMap.entries()].map(([planKey, value]) => ({ planKey, ...value })),
+    amountsCurrency: 'USD',
+    collectedUsdMinor: collectedMinor,
+    outstandingUsdMinor: outstandingMinor,
+    refundedUsdMinor: refundedMinor,
     collectedMinor,
     outstandingMinor,
     refundedMinor,
     totalAiCostUsd,
+    acquisitionCostUsdMinor: acquisitionCostMinor,
     acquisitionCostMinor,
+    cacUsdMinor: cacMinor,
     cacMinor,
     ltvMinor: null,
     ltvNote: 'Insufficient live billing history for a defensible LTV; requires at least 90 days of paid cohorts.',
@@ -130,8 +161,10 @@ export async function getCommercialAnalytics(now: Date = new Date()): Promise<Co
     healthBands: [...healthBandsMap.entries()].map(([band, count]) => ({ band, count })),
     ledgerBalances: [...ledgerMap.entries()].map(([account, value]) => ({ account, ...value })),
     addonCount: addOnPurchases.filter((row) => row.status === 'active').length,
-    enterpriseContractValueMinor: contracts.filter((row) => row.status === 'active').reduce((sum, row) => sum + Number(row.customPriceMinor || 0), 0),
-    partnerCommissionAccruedMinor: commissions.filter((row) => row.status === 'accrued').reduce((sum, row) => sum + Number(row.amountMinor || 0), 0),
+    enterpriseContractValueUsdMinor: contracts.filter((row) => row.status === 'active').reduce((sum, row) => sum + toUsdMinor(Number(row.customPriceMinor || 0), row.currency), 0),
+    enterpriseContractValueMinor: contracts.filter((row) => row.status === 'active').reduce((sum, row) => sum + toUsdMinor(Number(row.customPriceMinor || 0), row.currency), 0),
+    partnerCommissionAccruedUsdMinor: commissions.filter((row) => row.status === 'accrued').reduce((sum, row) => sum + toUsdMinor(Number(row.amountMinor || 0), row.currency), 0),
+    partnerCommissionAccruedMinor: commissions.filter((row) => row.status === 'accrued').reduce((sum, row) => sum + toUsdMinor(Number(row.amountMinor || 0), row.currency), 0),
     creditLiability: wallets.reduce((sum, row) => sum + Number(row.purchasedBalance || 0) + Number(row.promotionalBalance || 0) + Number(row.grantedBalance || 0), 0),
     cancellationByReason: [...cancellationMap.entries()].map(([reasonCode, count]) => ({ reasonCode, count })),
     dunningScheduled: dunning.filter((row) => row.status === 'scheduled').length,

@@ -1,0 +1,4 @@
+# The migration runner records LF-canonical SHA-256 checksums and accepts legacy
+# LF/CRLF raw-byte ledger entries. Keep SQL migrations LF so new files stay stable
+# across Windows and Linux checkouts.
+scripts/migrations/*.sql text eol=lf

@@ -10,7 +10,7 @@ interface Overview {
   plans: Array<{ key: string; name: string; active: boolean; isPublic: boolean }>;
   versions: Array<{ id: string; planKey: string; version: number; monthlyPriceUsd: number | null; active: boolean }>;
   publicPlans?: Array<{ key: string; name: string; monthlyUsd: number | null; includedSeats: number }>;
-  subscriptions: Array<{ id: string; organizationId: string; planKey: string; planName: string; status: string; monthlyPriceUsd: number; renewsAt: string | null }>;
+  subscriptions: Array<{ id: string; organizationId: string; planKey: string; planName: string; status: string; billingCycle?: string; monthlyPriceUsd: number; renewsAt: string | null }>;
   invoices: Array<{ id: string; invoiceNumber: string; organizationId: string; amountMinor: number; currency: string; status: string; issuedAt: string }>;
   wallets: Array<{ organizationId: string; purchasedBalance: number; promotionalBalance: number; grantedBalance: number }>;
   dunning: Array<{ id: string; organizationId: string; attemptNo: number; status: string; scheduledAt: string }>;
@@ -148,10 +148,10 @@ function getErrorCode(err: unknown): string | null {
 function describeCommercialError(err: unknown, fallback: string): string {
   const code = getErrorCode(err);
   if (code === 'MFA_REQUIRED') {
-    return 'Authenticator MFA must be enabled on your platform-admin account before commercial changes. Enroll an authenticator in account security, then enter the current 6-digit code in the MFA step-up field and retry.';
+    return 'Authenticator MFA must be enabled on your platform-admin account before commercial changes. Enroll an authenticator in account security, then enter the current 6–8 digit code in the MFA step-up field and retry.';
   }
   if (code === 'MFA_STEP_UP_REQUIRED') {
-    return 'MFA step-up was rejected. Enter a current 6-digit authenticator code in the MFA step-up field and retry. Codes rotate about every 30 seconds.';
+    return 'MFA step-up was rejected. Enter a current 6–8 digit authenticator code in the MFA step-up field and retry. Codes rotate about every 30 seconds and each code is single-use.';
   }
   if (code === 'SANDBOX_READ_ONLY') {
     return 'This is the demonstration sandbox: global platform configuration is read-only here. Use a real platform-admin account to make this change.';
@@ -178,7 +178,7 @@ function isSafeActionUrl(value: string): boolean {
   if (value.startsWith('/')) return !value.startsWith('//') && !/[\s\x00-\x1f\x7f]/.test(value);
   try {
     const url = new URL(value);
-    return url.protocol === 'https:' || url.protocol === 'http:';
+    return url.protocol === 'https:';
   } catch {
     return false;
   }
@@ -902,7 +902,7 @@ export function CommercialAdminPage() {
     if (campaignForm.title.trim().length < 2) return fail('Notification title must be at least 2 characters.');
     if (campaignForm.body.trim().length < 2) return fail('Notification body must be at least 2 characters.');
     if (campaignForm.body.length > 2000) return fail('Notification body must be 2000 characters or fewer.');
-    if (!isSafeActionUrl(campaignForm.actionUrl.trim())) return fail('Action URL must be a site-relative path such as /org/billing or an http(s) URL.');
+    if (!isSafeActionUrl(campaignForm.actionUrl.trim())) return fail('Action URL must be a site-relative path such as /org/billing or an https URL.');
     await runAction('campaign', async () => {
       try {
         await mutate('/api/v1/platform/commercial/lifecycle-campaigns', {
@@ -1124,8 +1124,8 @@ export function CommercialAdminPage() {
       setRefundError(`Refund amount cannot exceed the invoice total (${formatCurrencyMinor(refundTarget.amountMinor, refundTarget.currency)}).`);
       return;
     }
-    if (!/^\d{6}$/.test(refundForm.mfaCode.trim())) {
-      setRefundError('Enter the current 6-digit authenticator code to authorize this refund.');
+    if (!/^\d{6,8}$/.test(refundForm.mfaCode.trim())) {
+      setRefundError('Enter the current 6–8 digit authenticator code to authorize this refund.');
       return;
     }
     setRefundBusy(true);
@@ -1180,7 +1180,7 @@ export function CommercialAdminPage() {
   const pendingWhiteLabel = (data.whiteLabelLicenses ?? []).filter((l) => l.status === 'pending');
   const draftContracts = (data.enterpriseContracts ?? []).filter((c) => c.status === 'draft');
   const currentActorId = data.actor?.id ?? null;
-  const mfaReady = /^\d{6}$/.test(mfaCode.trim());
+  const mfaReady = /^\d{6,8}$/.test(mfaCode.trim());
   const fixedRule = (data.pricingRules ?? []).find((r) => r.scope === 'pricing' && r.ruleKey === 'minimum_charge_usd');
   const analyticsTiles: Array<[string, string]> = [
     ['MRR USD', 'mrrUsd'], ['ARR USD', 'arrUsd'], ['Active subscriptions', 'activeSubscriptions'], ['Churned subscriptions', 'churnedSubscriptions'],
@@ -1207,20 +1207,20 @@ export function CommercialAdminPage() {
         <div className="min-w-0 space-y-1">
           <p className="flex items-center gap-2 text-sm font-semibold text-ink"><KeyRound className="h-4 w-4 text-accent" aria-hidden="true" /> MFA step-up</p>
           <p className="max-w-2xl text-xs leading-relaxed text-ink-muted">
-            Every change on this console sends your current 6-digit authenticator code as an MFA step-up header. The code is
+            Every change on this console sends your current 6–8 digit authenticator code as an MFA step-up header. The code is
             never stored and is only attached to requests from this page. If you have not enrolled an authenticator yet, the
             server will ask you to enable MFA before financial actions can proceed.
           </p>
         </div>
         <div className="w-full lg:w-64">
-          <Field label="MFA step-up code" hint={mfaReady ? 'Code ready — it will be attached to your next change.' : 'Enter the current 6-digit code from your authenticator app.'}>
+          <Field label="MFA step-up code" hint={mfaReady ? 'Code ready — it will be attached to your next change.' : 'Enter the current 6–8 digit code from your authenticator app.'}>
             <Input
               value={mfaCode}
-              onChange={(e) => { setMfaCode(e.target.value.replace(/\D/g, '').slice(0, 6)); setMfaNotice(null); }}
+              onChange={(e) => { setMfaCode(e.target.value.replace(/\D/g, '').slice(0, 8)); setMfaNotice(null); }}
               inputMode="numeric"
               autoComplete="one-time-code"
-              maxLength={6}
-              placeholder="6-digit code"
+              maxLength={8}
+              placeholder="6–8 digit code"
               aria-label="MFA step-up code"
             />
           </Field>
@@ -1589,6 +1589,7 @@ export function CommercialAdminPage() {
           </Surface>
           <Surface className="space-y-2 lg:col-span-2">
             <h2 className="text-sm font-semibold text-ink">Credit allocations</h2>
+            <p className="text-xs text-ink-muted">Informational budget earmarks for planning and reporting. They do not reserve credits or restrict what a member or team can spend from the shared workspace wallet; metered overage draws from the wallet balance for AI tasks, discovery runs, mutual introductions, and A2A requests.</p>
             {(data.creditAllocations ?? []).length === 0 ? <p className="text-xs text-ink-muted">No allocations yet.</p> : (data.creditAllocations ?? []).map((a) => (
               <div key={a.id} className="flex flex-wrap justify-between gap-2 border-b border-line py-2 text-xs last:border-0">
                 <span className="min-w-0 break-all">{a.organizationId} · {a.userId ? `user ${a.userId}` : `team ${a.teamId}`}</span>
@@ -1995,7 +1996,7 @@ export function CommercialAdminPage() {
                 </Select>
               </Field>
               <Field label="Notification title"><Input value={campaignForm.title} onChange={(e) => setCampaignForm({ ...campaignForm, title: e.target.value })} /></Field>
-              <Field label="Action URL" hint="Site-relative path like /org/billing or an http(s) URL."><Input value={campaignForm.actionUrl} onChange={(e) => setCampaignForm({ ...campaignForm, actionUrl: e.target.value })} /></Field>
+              <Field label="Action URL" hint="Site-relative path like /org/billing or an https URL."><Input value={campaignForm.actionUrl} onChange={(e) => setCampaignForm({ ...campaignForm, actionUrl: e.target.value })} /></Field>
             </div>
             <Field label="Body"><Textarea rows={2} value={campaignForm.body} onChange={(e) => setCampaignForm({ ...campaignForm, body: e.target.value })} /></Field>
             <label className="flex items-center gap-2 text-xs text-ink-muted"><input type="checkbox" checked={campaignForm.active} onChange={(e) => setCampaignForm({ ...campaignForm, active: e.target.checked })} /> Activate as soon as it is created</label>
@@ -2166,8 +2167,8 @@ export function CommercialAdminPage() {
             <Field label="Reason (required)">
               <Input value={refundForm.reason} onChange={(e) => setRefundForm({ ...refundForm, reason: e.target.value })} placeholder="Duplicate charge; customer requested refund" />
             </Field>
-            <Field label="MFA step-up code (required)" hint="Current 6-digit authenticator code. Required for this refund regardless of the code at the top of the page.">
-              <Input value={refundForm.mfaCode} onChange={(e) => setRefundForm({ ...refundForm, mfaCode: e.target.value.replace(/\D/g, '').slice(0, 6) })} inputMode="numeric" autoComplete="one-time-code" maxLength={6} placeholder="6-digit code" />
+            <Field label="MFA step-up code (required)" hint="Current 6–8 digit authenticator code. Required for this refund regardless of the code at the top of the page.">
+              <Input value={refundForm.mfaCode} onChange={(e) => setRefundForm({ ...refundForm, mfaCode: e.target.value.replace(/\D/g, '').slice(0, 8) })} inputMode="numeric" autoComplete="one-time-code" maxLength={8} placeholder="6–8 digit code" />
             </Field>
             {refundError && <p role="alert" className="text-xs leading-relaxed text-tone-danger">{refundError}</p>}
           </div>

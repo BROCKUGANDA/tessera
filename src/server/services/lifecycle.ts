@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { and, asc, eq, gt, gte, inArray, lt, ne, or, sql } from 'drizzle-orm';
 import { withSystemDb } from '../../db/index.ts';
 import * as s from '../../db/schema.ts';
@@ -123,30 +124,52 @@ export async function processLifecycleCampaigns(now: Date, sys: SystemDb): Promi
     const title = typeof config['title'] === 'string' && config['title'] ? config['title'].slice(0, 160) : campaign.name;
     const body = typeof config['body'] === 'string' && config['body'] ? config['body'].slice(0, 2000) : '';
     const actionUrl = typeof config['actionUrl'] === 'string' && config['actionUrl'] ? config['actionUrl'].slice(0, 240) : '/org/billing';
-    const orgIds = new Set<string>();
+    // orgId -> stable episode key. Notifications are deduped per campaign,
+    // recipient and episode, so re-running the worker (or two workers racing)
+    // cannot spam the same customer every day for the life of a trigger.
+    const orgEpisodes = new Map<string, string>();
     for (const sub of subs) {
       let matches = false;
+      let episode: string | null = null;
       if (campaign.trigger === 'trial_will_end') {
         const end = trialWindowEndsAt(sub);
         matches = sub.status === 'trialing' && Boolean(end) && end!.getTime() > now.getTime() && end!.getTime() <= now.getTime() + 86_400_000;
+        if (matches && end) episode = `trial:${end.getTime()}`;
       } else if (campaign.trigger === 'past_due') {
         matches = sub.status === 'past_due';
+        // One reminder per failed renewal cycle, not one per worker run.
+        if (matches) episode = `past_due:${sub.renewsAt ? new Date(sub.renewsAt).getTime() : sub.updatedAt ? new Date(sub.updatedAt).getTime() : 'unknown'}`;
       } else if (campaign.trigger === 'cancellation_scheduled') {
-        matches = Boolean(sub.cancelAtPeriodEnd && sub.renewsAt && new Date(sub.renewsAt).getTime() > now.getTime());
+        // Only subscriptions that are still live: a row already flipped to
+        // status=cancelled can still carry cancelAtPeriodEnd=true + a future
+        // renewsAt from the Paystack disable webhook and must not receive the
+        // "cancellation scheduled" reminder.
+        matches = sub.status !== 'cancelled' && Boolean(sub.cancelAtPeriodEnd && sub.renewsAt && new Date(sub.renewsAt).getTime() > now.getTime());
+        if (matches) episode = `cancel:${sub.cancelAt ? new Date(sub.cancelAt).getTime() : sub.renewsAt ? new Date(sub.renewsAt).getTime() : 'unknown'}`;
       } else if (campaign.trigger === 'win_back_30d') {
         const changed = sub.cancelledAt ?? sub.updatedAt;
         const ageDays = changed ? (now.getTime() - new Date(changed).getTime()) / 86_400_000 : NaN;
         matches = sub.status === 'cancelled' && Number.isFinite(ageDays) && ageDays >= 30 && ageDays <= 45;
+        if (matches && changed) episode = `winback:${new Date(changed).getTime()}`;
       }
-      if (matches) orgIds.add(sub.organizationId);
+      if (matches && episode) orgEpisodes.set(sub.organizationId, episode);
     }
-    for (const orgId of orgIds) {
+    for (const [orgId, episode] of orgEpisodes) {
       const admins = await sys.select({ userId: s.organizationMembers.userId }).from(s.organizationMembers).where(and(eq(s.organizationMembers.organizationId, orgId), eq(s.organizationMembers.status, 'active'), eq(s.organizationMembers.roleKey, 'org_admin')));
       for (const admin of admins) {
         const since = new Date(now.getTime() - 86_400_000);
         const [existing] = await sys.select({ id: s.notifications.id }).from(s.notifications).where(and(eq(s.notifications.organizationId, orgId), eq(s.notifications.userId, admin.userId), eq(s.notifications.title, title), eq(s.notifications.body, body), gte(s.notifications.createdAt, since))).limit(1);
         if (existing) continue;
-        await sys.insert(s.notifications).values({ id: `not_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`, organizationId: orgId, userId: admin.userId, kind: 'system', title, body, actionUrl, read: false, isDemo: false }).catch(() => undefined);
+        // Deterministic id per campaign/recipient/episode makes the insert an
+        // idempotency guard even when two lifecycle workers run concurrently.
+        const notificationId = `not_lc_${crypto.createHash('sha256').update(`${campaign.id}:${orgId}:${admin.userId}:${episode}`).digest('hex').slice(0, 24)}`;
+        const inserted = await sys
+          .insert(s.notifications)
+          .values({ id: notificationId, organizationId: orgId, userId: admin.userId, kind: 'system', title, body, actionUrl, read: false, isDemo: false })
+          .onConflictDoNothing()
+          .returning({ id: s.notifications.id })
+          .catch(() => []);
+        if (inserted.length === 0) continue;
         await appendAuditEvent({ organizationId: orgId, actorUserId: null, actorLabel: 'Lifecycle worker', action: 'lifecycle.campaign_sent', resourceType: 'lifecycle_campaign', resourceId: campaign.id, summary: `Sent lifecycle campaign ${campaign.name} (${campaign.trigger}).`, isDemo: false }, sys);
         sent += 1;
       }

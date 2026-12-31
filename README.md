@@ -67,7 +67,6 @@ Encryption keys and `SESSION_SECRET` support overlap rotation via `MFA_SECRET_EN
 See [`.env.example`](./.env.example) for the full annotated list. Minimum for a usable local instance:
 
 - `SQL_HOST`, `SQL_PORT`, `SQL_USER`, `SQL_PASSWORD`, `SQL_DB_NAME`, `SQL_SSL`
-- `SESSION_SECRET` (32+ random characters) — required for SSO/passkey session JWTs
 - `SESSION_SECRET` (32+ random characters) — signs session and password-reset tokens (required)
 - `GEMINI_API_KEY`, `RESEND_API_KEY`, `PAYSTACK_*` — optional feature modules
 

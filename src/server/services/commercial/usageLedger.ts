@@ -4,6 +4,11 @@ import { db } from '../../../db/index.ts';
 import * as s from '../../../db/schema.ts';
 import { usageMetricLabel, type UsageMetricKey } from '../../../domain/entitlements.ts';
 import { resolveEntitlements, resolvedUsageLimit } from './entitlements.ts';
+import {
+  InsufficientCreditsError,
+  consumeCreditsInTransaction,
+  refundUsageCreditsInTransaction,
+} from './credits.ts';
 
 function periodLabelFor(date: Date = new Date()): string {
   return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, '0')}`;
@@ -41,6 +46,27 @@ export interface UsageReservation {
   limitValue: number;
   periodLabel: string;
   alreadyRecorded: boolean;
+}
+
+export interface UsageMeterPolicy {
+  allowOverage: boolean | null | undefined;
+  creditCost: number | null | undefined;
+}
+
+/**
+ * Overage is credit-funded only when the meter explicitly allows overage AND
+ * has a positive credit price. A meter without a credit cost keeps the hard
+ * usage limit so overage can never silently become free.
+ */
+export function creditFundedOverageAllowed(meter: UsageMeterPolicy | null | undefined): boolean {
+  return Boolean(meter && meter.allowOverage === true && (meter.creditCost ?? 0) > 0);
+}
+
+/** Whole credits owed for overage units, rounded up (usage is metered to 4 dp). */
+export function creditCostForOverage(overageUnits: number, creditCostPerUnit: number): number {
+  if (!(overageUnits > 0) || !(creditCostPerUnit > 0)) return 0;
+  const scaledUnits = Math.round(overageUnits * 10_000);
+  return Math.max(1, Math.ceil((scaledUnits * creditCostPerUnit) / 10_000));
 }
 
 export async function reserveUsage(input: ReserveUsageInput): Promise<UsageReservation> {
@@ -93,17 +119,39 @@ export async function reserveUsage(input: ReserveUsageInput): Promise<UsageReser
     if (finiteLimit && limitValue <= 0) {
       throw new UsageLimitError('PLAN_USAGE_NOT_INCLUDED', `${meta.label} are not included in your current plan. Upgrade to unlock them.`, input.featureKey);
     }
-    if (finiteLimit && used + quantity > limitValue) {
+    const allowanceConsumed = finiteLimit ? Math.min(quantity, Math.max(0, limitValue - used)) : quantity;
+    const overageUnits = Math.max(0, quantity - allowanceConsumed);
+    let creditsCharged = 0;
+    if (finiteLimit && overageUnits > 0) {
       const [meter] = await tx.select().from(s.usageMeters).where(eq(s.usageMeters.featureKey, input.featureKey)).limit(1);
-      if (!meter?.allowOverage) {
+      if (!meter || !creditFundedOverageAllowed(meter)) {
         throw new UsageLimitError(
           'USAGE_LIMIT_REACHED',
           `Usage limit reached for ${meta.label.toLowerCase()} (${used}/${limitValue} this period). Upgrade your plan or purchase additional capacity.`,
           input.featureKey,
         );
       }
+      const creditsRequired = creditCostForOverage(overageUnits, meter.creditCost);
+      try {
+        const debit = await consumeCreditsInTransaction(tx, {
+          organizationId: input.organizationId,
+          amount: creditsRequired,
+          idempotencyKey: `usage:${input.idempotencyKey}`,
+          reference: `usage:${input.featureKey}`,
+          reason: `Over-allowance usage for ${meta.label.toLowerCase()} (${overageUnits} over ${limitValue})`,
+        });
+        creditsCharged = debit.consumed;
+      } catch (err) {
+        if (err instanceof InsufficientCreditsError) {
+          throw new UsageLimitError(
+            'INSUFFICIENT_CREDITS',
+            `Not enough credits to cover ${meta.label.toLowerCase()} overage: ${err.message} Purchase credits or upgrade your plan to continue.`,
+            input.featureKey,
+          );
+        }
+        throw err;
+      }
     }
-    const allowanceConsumed = finiteLimit ? Math.min(quantity, Math.max(0, limitValue - used)) : quantity;
     const id = `usev_${crypto.randomBytes(8).toString('hex')}`;
     const [event] = await tx
       .insert(s.usageEvents)
@@ -119,7 +167,7 @@ export async function reserveUsage(input: ReserveUsageInput): Promise<UsageReser
         executionId: input.executionId ?? null,
         billable: Boolean(input.billable),
         allowanceConsumed: String(allowanceConsumed),
-        creditConsumed: Math.max(0, Math.ceil(quantity - allowanceConsumed)),
+        creditConsumed: creditsCharged,
         metadata: { periodLabel },
       })
       .returning();
@@ -164,14 +212,23 @@ export async function commitUsage(reservationId: string): Promise<void> {
   });
 }
 
-export async function releaseUsage(reservationId: string, _reason = 'released'): Promise<void> {
+/**
+ * Releases a still-reserved usage event: the meter aggregate is decremented
+ * (serialized with reservations on the same org/metric/period) and any credits
+ * debited for the reservation are refunded to the original credit categories
+ * and expiries as new lots. Committed events cannot be released. Releasing an
+ * already-released event is a no-op, so credits are never refunded twice.
+ */
+export async function releaseUsage(reservationId: string, reason = 'released'): Promise<void> {
   await db.transaction(async (tx) => {
+    const [peek] = await tx.select().from(s.usageEvents).where(eq(s.usageEvents.id, reservationId)).limit(1);
+    if (!peek) throw new Error('Usage reservation not found.');
+    const periodLabel = typeof peek.metadata?.['periodLabel'] === 'string' ? peek.metadata['periodLabel'] : periodLabelFor();
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`${peek.organizationId}:${peek.featureKey}:${periodLabel}`}))`);
     const [event] = await tx.select().from(s.usageEvents).where(eq(s.usageEvents.id, reservationId)).limit(1).for('update');
     if (!event) throw new Error('Usage reservation not found.');
     if (event.status === 'released') return;
     if (event.status !== 'reserved') throw new Error(`Cannot release a ${event.status} usage event.`);
-    await tx.update(s.usageEvents).set({ status: 'released' }).where(eq(s.usageEvents.id, event.id));
-    const periodLabel = typeof event.metadata?.['periodLabel'] === 'string' ? event.metadata['periodLabel'] : periodLabelFor();
     const [aggregate] = await tx
       .select()
       .from(s.usageRecords)
@@ -187,6 +244,15 @@ export async function releaseUsage(reservationId: string, _reason = 'released'):
       const next = Math.max(0, aggregate.quantity - Number(event.quantity));
       await tx.update(s.usageRecords).set({ quantity: next, recordedAt: new Date() }).where(eq(s.usageRecords.id, aggregate.id));
     }
+    if (event.creditConsumed > 0) {
+      await refundUsageCreditsInTransaction(tx, {
+        organizationId: event.organizationId,
+        usageEventId: event.id,
+        usageIdempotencyKey: event.idempotencyKey,
+        reason: `Released usage reservation (${reason}): ${event.featureKey}`,
+      });
+    }
+    await tx.update(s.usageEvents).set({ status: 'released' }).where(eq(s.usageEvents.id, event.id));
   });
 }
 

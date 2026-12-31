@@ -18,6 +18,12 @@ import { computeCustomerHealthScores } from '../services/commercial/health.ts';
 
 async function requireStepUp(req: AuthedRequest, res: { status: (code: number) => { json: (body: unknown) => void } }): Promise<boolean> {
   const actor = req.actor!;
+  // Sandbox preview personas must never satisfy a financial step-up, even if the
+  // demo account somehow had MFA configured.
+  if (actor.isSandbox) {
+    res.status(403).json({ error: 'Sandbox preview is read-only for platform administration.', code: 'SANDBOX_READ_ONLY' });
+    return false;
+  }
   const [user] = await db
     .select({ mfaEnabled: s.users.mfaEnabled, mfaSecret: s.users.mfaSecret })
     .from(s.users)
@@ -151,15 +157,15 @@ export const MARKETPLACE_PURCHASE_TRANSITIONS: Record<string, readonly string[]>
   refunded: [],
 };
 
-// The 5 catalog tables in this set are RLS `public_access` (USING true): a sandbox
-// platform_admin persona stays tenant-scoped but can still write them. Real platform
-// admins are non-sandbox; sandbox preview must remain read-only for global config.
-export function rejectSandboxGlobalWrite(
+// Sandbox platform_admin personas may preview the console, but their requests are not
+// real operator sessions. Some catalog tables are RLS `public_access` (USING true), so
+// tenant scoping alone would let a persona write them: refuse every platform write.
+export function rejectSandboxPlatformWrite(
   req: AuthedRequest,
   res: { status: (code: number) => { json: (body: unknown) => void } },
 ): boolean {
   if (req.actor?.isSandbox) {
-    res.status(403).json({ error: 'Sandbox preview cannot modify global platform configuration.', code: 'SANDBOX_READ_ONLY' });
+    res.status(403).json({ error: 'Sandbox preview is read-only for platform administration.', code: 'SANDBOX_READ_ONLY' });
     return false;
   }
   return true;
@@ -210,6 +216,72 @@ async function activeOrganizationMember(organizationId: string, userId: string):
     )
     .limit(1);
   return Boolean(row);
+}
+
+type ContractFeature = { featureKey: string; enabled?: boolean; limitValue?: number | null; unit?: string };
+type DbTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+/** Feature overrides persisted in `enterprise_contracts.metadata.features`. */
+export function contractFeatures(metadata: Record<string, unknown> | null | undefined): ContractFeature[] {
+  const raw = metadata && Array.isArray(metadata['features']) ? metadata['features'] : [];
+  const features: ContractFeature[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const record = item as Record<string, unknown>;
+    if (typeof record['featureKey'] !== 'string' || record['featureKey'].length === 0 || record['featureKey'].length > 80) continue;
+    features.push({
+      featureKey: record['featureKey'],
+      enabled: typeof record['enabled'] === 'boolean' ? record['enabled'] : undefined,
+      limitValue: typeof record['limitValue'] === 'number' && Number.isSafeInteger(record['limitValue']) ? record['limitValue'] : null,
+      unit: typeof record['unit'] === 'string' ? record['unit'].slice(0, 40) : undefined,
+    });
+  }
+  return features.slice(0, 100);
+}
+
+/**
+ * Apply an activated enterprise contract: switch the workspace subscription to the
+ * enterprise plan and replace the contract-sourced entitlements. Runs inside the
+ * caller's transaction so the contract status and its entitlements cannot diverge.
+ */
+async function activateEnterpriseContract(
+  tx: DbTransaction,
+  contract: typeof s.enterpriseContracts.$inferSelect,
+  features: ContractFeature[],
+  actorUserId: string,
+): Promise<void> {
+  const [enterpriseVersion] = await tx.select().from(s.planVersions).where(eq(s.planVersions.planKey, 'enterprise')).orderBy(desc(s.planVersions.version)).limit(1);
+  const monthly = contract.billingCycle === 'annual' ? Math.round(contract.customPriceMinor / 100 / 12) : Math.round(contract.customPriceMinor / 100);
+  await tx.update(s.subscriptions).set({
+    planKey: 'enterprise',
+    planName: 'Enterprise',
+    planVersionId: enterpriseVersion?.id ?? null,
+    billingCycle: contract.billingCycle,
+    currency: contract.currency,
+    monthlyPriceUsd: monthly,
+    status: 'active',
+    renewsAt: contract.endAt,
+    updatedAt: new Date(),
+  }).where(eq(s.subscriptions.organizationId, contract.organizationId));
+  // Reactivation (expired -> active) must not stack duplicate entitlement rows.
+  const reason = `Enterprise contract ${contract.contractNumber}`;
+  await tx.delete(s.entitlements).where(
+    and(eq(s.entitlements.organizationId, contract.organizationId), eq(s.entitlements.source, 'contract'), eq(s.entitlements.reason, reason)),
+  );
+  for (const feature of features) {
+    await tx.insert(s.entitlements).values({
+      id: `entf_${crypto.randomBytes(8).toString('hex')}`,
+      organizationId: contract.organizationId,
+      featureKey: feature.featureKey,
+      enabled: feature.enabled ?? true,
+      limitValue: feature.limitValue ?? null,
+      source: 'contract',
+      effectiveFrom: contract.startAt,
+      effectiveTo: contract.endAt,
+      createdBy: actorUserId,
+      reason,
+    });
+  }
 }
 
 export function createCommercialAdminRouter(): Router {
@@ -332,7 +404,7 @@ export function createCommercialAdminRouter(): Router {
       try {
         if (!(await requireStepUp(req, res))) return;
         const actor = req.actor!;
-        if (!rejectSandboxGlobalWrite(req, res)) return;
+        if (!rejectSandboxPlatformWrite(req, res)) return;
         const key = String(req.params.key || '');
         if (!['free', 'professional', 'team', 'network', 'enterprise'].includes(key)) {
           res.status(400).json({ error: 'Unknown plan key.' });
@@ -375,7 +447,7 @@ export function createCommercialAdminRouter(): Router {
         res.json({ plan });
       } catch (err) {
         console.error('PATCH /platform/commercial/plans/:key failed:', err instanceof Error ? err.message : err);
-        res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to update plan.' });
+        res.status(400).json({ error: 'Unable to update plan.' });
       }
     });
   });
@@ -385,7 +457,7 @@ export function createCommercialAdminRouter(): Router {
       try {
         if (!(await requireStepUp(req, res))) return;
         const actor = req.actor!;
-        if (!rejectSandboxGlobalWrite(req, res)) return;
+        if (!rejectSandboxPlatformWrite(req, res)) return;
         const key = String(req.params.key || '');
         const parsed = z.object({
           planKey: z.enum(['free', 'professional', 'team', 'network', 'enterprise']).optional(),
@@ -434,7 +506,7 @@ export function createCommercialAdminRouter(): Router {
         res.status(201).json({ version });
       } catch (err) {
         console.error('POST /platform/commercial/plans/:key/versions failed:', err instanceof Error ? err.message : err);
-        res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to create plan version.' });
+        res.status(400).json({ error: 'Unable to create plan version.' });
       }
     });
   });
@@ -443,6 +515,7 @@ export function createCommercialAdminRouter(): Router {
     await platformQuery(async () => {
       try {
         if (!(await requireStepUp(req, res))) return;
+        if (!rejectSandboxPlatformWrite(req, res)) return;
         const actor = req.actor!;
         const parsed = z.object({
           organizationId: z.string().min(1),
@@ -479,7 +552,7 @@ export function createCommercialAdminRouter(): Router {
         res.status(201).json({ transaction: tx });
       } catch (err) {
         console.error('POST /platform/commercial/credit-grants failed:', err instanceof Error ? err.message : err);
-        res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to grant credits.' });
+        res.status(400).json({ error: 'Unable to grant credits.' });
       }
     });
   });
@@ -488,6 +561,7 @@ export function createCommercialAdminRouter(): Router {
     await platformQuery(async () => {
       try {
         if (!(await requireStepUp(req, res))) return;
+        if (!rejectSandboxPlatformWrite(req, res)) return;
         const actor = req.actor!;
         const invoiceId = String(req.params.id || '');
         const parsed = z.object({
@@ -530,7 +604,7 @@ export function createCommercialAdminRouter(): Router {
         res.status(result.status).json({ ok: true, adjustmentId: result.adjustmentId, message: result.message });
       } catch (err) {
         console.error('POST /platform/commercial/invoices/:id/refund failed:', err instanceof Error ? err.message : err);
-        res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to request refund.' });
+        res.status(400).json({ error: 'Unable to request refund.' });
       }
     });
   });
@@ -540,7 +614,7 @@ export function createCommercialAdminRouter(): Router {
       try {
         if (!(await requireStepUp(req, res))) return;
         const actor = req.actor!;
-        if (!rejectSandboxGlobalWrite(req, res)) return;
+        if (!rejectSandboxPlatformWrite(req, res)) return;
         const parsed = z.object({
           countryCode: z.string().min(2).max(2),
           region: z.string().max(80).default(''),
@@ -600,7 +674,7 @@ export function createCommercialAdminRouter(): Router {
       try {
         if (!(await requireStepUp(req, res))) return;
         const actor = req.actor!;
-        if (!rejectSandboxGlobalWrite(req, res)) return;
+        if (!rejectSandboxPlatformWrite(req, res)) return;
         const parsed = z.object({
           code: z.string().min(3).max(40),
           description: z.string().min(3).max(200),
@@ -639,7 +713,7 @@ export function createCommercialAdminRouter(): Router {
         res.status(201).json({ coupon });
       } catch (err) {
         console.error('POST /platform/commercial/coupons failed:', err instanceof Error ? err.message : err);
-        res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to create coupon.' });
+        res.status(400).json({ error: 'Unable to create coupon.' });
       }
     });
   });
@@ -649,7 +723,7 @@ export function createCommercialAdminRouter(): Router {
       try {
         if (!(await requireStepUp(req, res))) return;
         const actor = req.actor!;
-        if (!rejectSandboxGlobalWrite(req, res)) return;
+        if (!rejectSandboxPlatformWrite(req, res)) return;
         const parsed = z.object({
           organizationId: z.string().min(1),
           startAt: z.string().datetime(),
@@ -675,47 +749,38 @@ export function createCommercialAdminRouter(): Router {
           return;
         }
         const contractNumber = `ENT-${new Date().getUTCFullYear()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
-        const [contract] = await db.insert(s.enterpriseContracts).values({
-          id: `ent_${crypto.randomBytes(8).toString('hex')}`,
-          organizationId: parsed.data.organizationId,
-          contractNumber,
-          status: parsed.data.activate ? 'active' : 'draft',
-          startAt: new Date(parsed.data.startAt),
-          endAt: new Date(parsed.data.endAt),
-          billingCycle: parsed.data.billingCycle,
-          currency: parsed.data.currency.toUpperCase(),
-          customPriceMinor: parsed.data.customPriceMinor,
-          paymentTermsDays: parsed.data.paymentTermsDays,
-          purchaseOrderRef: parsed.data.purchaseOrderRef,
-        }).returning();
-        if (parsed.data.activate) {
-          const [enterpriseVersion] = await db.select().from(s.planVersions).where(eq(s.planVersions.planKey, 'enterprise')).orderBy(desc(s.planVersions.version)).limit(1);
-          const monthly = parsed.data.billingCycle === 'annual' ? Math.round(parsed.data.customPriceMinor / 100 / 12) : Math.round(parsed.data.customPriceMinor / 100);
-          await db.update(s.subscriptions).set({
-            planKey: 'enterprise',
-            planName: 'Enterprise',
-            planVersionId: enterpriseVersion?.id ?? null,
+        const [contract] = await db.transaction(async (tx) => {
+          const [created] = await tx.insert(s.enterpriseContracts).values({
+            id: `ent_${crypto.randomBytes(8).toString('hex')}`,
+            organizationId: parsed.data.organizationId,
+            contractNumber,
+            status: parsed.data.activate ? 'active' : 'draft',
+            startAt: new Date(parsed.data.startAt),
+            endAt: new Date(parsed.data.endAt),
             billingCycle: parsed.data.billingCycle,
             currency: parsed.data.currency.toUpperCase(),
-            monthlyPriceUsd: monthly,
-            status: 'active',
-            renewsAt: new Date(parsed.data.endAt),
-            updatedAt: new Date(),
-          }).where(eq(s.subscriptions.organizationId, parsed.data.organizationId));
-          for (const feature of parsed.data.features) {
-            await db.insert(s.entitlements).values({
-              id: `entf_${crypto.randomBytes(8).toString('hex')}`,
-              organizationId: parsed.data.organizationId,
-              featureKey: feature.featureKey,
-              enabled: feature.enabled ?? true,
-              limitValue: feature.limitValue ?? null,
-              source: 'contract',
-              effectiveFrom: new Date(parsed.data.startAt),
-              effectiveTo: new Date(parsed.data.endAt),
-              createdBy: actor.userId,
-              reason: `Enterprise contract ${contractNumber}`,
-            });
+            customPriceMinor: parsed.data.customPriceMinor,
+            paymentTermsDays: parsed.data.paymentTermsDays,
+            purchaseOrderRef: parsed.data.purchaseOrderRef,
+            // Persist overrides so a draft contract can be activated later via PATCH.
+            metadata: { features: parsed.data.features },
+          }).returning();
+          if (parsed.data.activate) {
+            await activateEnterpriseContract(tx, created, parsed.data.features, actor.userId);
           }
+          return [created] as const;
+        });
+        await appendAuditEvent({
+          organizationId: parsed.data.organizationId,
+          actorUserId: actor.userId,
+          actorLabel: actor.displayName,
+          action: 'commercial.enterprise_contract_created',
+          resourceType: 'enterprise_contract',
+          resourceId: contract.id,
+          summary: `Created enterprise contract ${contractNumber} (${contract.status}).`,
+          correlationId: req.correlationId,
+        });
+        if (parsed.data.activate) {
           await appendAuditEvent({
             organizationId: parsed.data.organizationId,
             actorUserId: actor.userId,
@@ -730,7 +795,7 @@ export function createCommercialAdminRouter(): Router {
         res.status(201).json({ contract });
       } catch (err) {
         console.error('POST /platform/commercial/contracts failed:', err instanceof Error ? err.message : err);
-        res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to create contract.' });
+        res.status(400).json({ error: 'Unable to create contract.' });
       }
     });
   });
@@ -739,6 +804,7 @@ export function createCommercialAdminRouter(): Router {
     await platformQuery(async () => {
       try {
         if (!(await requireStepUp(req, res))) return;
+        if (!rejectSandboxPlatformWrite(req, res)) return;
         const actor = req.actor!;
         const parsed = z.object({
           name: z.string().min(2).max(160),
@@ -794,7 +860,7 @@ export function createCommercialAdminRouter(): Router {
       try {
         if (!(await requireStepUp(req, res))) return;
         const actor = req.actor!;
-        if (!rejectSandboxGlobalWrite(req, res)) return;
+        if (!rejectSandboxPlatformWrite(req, res)) return;
         const parsed = z.object({
           providerKey: z.string().min(2).max(80),
           name: z.string().min(2).max(160),
@@ -842,6 +908,7 @@ export function createCommercialAdminRouter(): Router {
     await platformQuery(async () => {
       try {
         if (!(await requireStepUp(req, res))) return;
+        if (!rejectSandboxPlatformWrite(req, res)) return;
         const actor = req.actor!;
         const parsed = z.object({ invoiceId: z.string().min(1) }).safeParse(req.body);
         if (!parsed.success) {
@@ -911,6 +978,7 @@ export function createCommercialAdminRouter(): Router {
     await platformQuery(async () => {
       try {
         if (!(await requireStepUp(req, res))) return;
+        if (!rejectSandboxPlatformWrite(req, res)) return;
         const actor = req.actor!;
         const parsed = z.object({
           amountMinor: z.number().int().positive(),
@@ -1014,7 +1082,7 @@ export function createCommercialAdminRouter(): Router {
       try {
         if (!(await requireStepUp(req, res))) return;
         const actor = req.actor!;
-        if (!rejectSandboxGlobalWrite(req, res)) return;
+        if (!rejectSandboxPlatformWrite(req, res)) return;
         const listingId = String(req.params.id || '');
         const [existing] = await db.select().from(s.marketplaceListings).where(eq(s.marketplaceListings.id, listingId)).limit(1);
         if (!existing) {
@@ -1061,7 +1129,7 @@ export function createCommercialAdminRouter(): Router {
       try {
         if (!(await requireStepUp(req, res))) return;
         const actor = req.actor!;
-        if (!rejectSandboxGlobalWrite(req, res)) return;
+        if (!rejectSandboxPlatformWrite(req, res)) return;
         const parsed = z.object({
           key: z.string().min(2).max(60).regex(/^[a-z0-9_]+$/),
           name: z.string().min(2).max(120),
@@ -1093,7 +1161,7 @@ export function createCommercialAdminRouter(): Router {
       try {
         if (!(await requireStepUp(req, res))) return;
         const actor = req.actor!;
-        if (!rejectSandboxGlobalWrite(req, res)) return;
+        if (!rejectSandboxPlatformWrite(req, res)) return;
         const key = String(req.params.key || '');
         const parsed = z.object({
           name: z.string().min(2).max(120).optional(),
@@ -1125,7 +1193,7 @@ export function createCommercialAdminRouter(): Router {
       try {
         if (!(await requireStepUp(req, res))) return;
         const actor = req.actor!;
-        if (!rejectSandboxGlobalWrite(req, res)) return;
+        if (!rejectSandboxPlatformWrite(req, res)) return;
         const parsed = z.object({
           id: z.string().trim().regex(/^[a-z0-9][a-z0-9_-]{1,79}$/i, 'Invalid credit package id.').optional(),
           name: z.string().min(2).max(120),
@@ -1162,7 +1230,7 @@ export function createCommercialAdminRouter(): Router {
       try {
         if (!(await requireStepUp(req, res))) return;
         const actor = req.actor!;
-        if (!rejectSandboxGlobalWrite(req, res)) return;
+        if (!rejectSandboxPlatformWrite(req, res)) return;
         const parsed = z.object({
           name: z.string().min(2).max(120).optional(),
           credits: z.number().int().positive().max(MAX_INT32).optional(),
@@ -1195,7 +1263,7 @@ export function createCommercialAdminRouter(): Router {
       try {
         if (!(await requireStepUp(req, res))) return;
         const actor = req.actor!;
-        if (!rejectSandboxGlobalWrite(req, res)) return;
+        if (!rejectSandboxPlatformWrite(req, res)) return;
         const code = String(req.params.code || '').toUpperCase();
         if (!(SUPPORTED_CURRENCIES as readonly string[]).includes(code)) {
           res.status(400).json({ error: 'Unknown currency code.' });
@@ -1242,7 +1310,7 @@ export function createCommercialAdminRouter(): Router {
       try {
         if (!(await requireStepUp(req, res))) return;
         const actor = req.actor!;
-        if (!rejectSandboxGlobalWrite(req, res)) return;
+        if (!rejectSandboxPlatformWrite(req, res)) return;
         const id = String(req.params.id || '');
         if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{1,119}$/.test(id)) {
           res.status(400).json({ error: 'Invalid pricing rule id.' });
@@ -1287,6 +1355,7 @@ export function createCommercialAdminRouter(): Router {
     await platformQuery(async () => {
       try {
         if (!(await requireStepUp(req, res))) return;
+        if (!rejectSandboxPlatformWrite(req, res)) return;
         const actor = req.actor!;
         const parsed = z.object({
           organizationId: z.string().nullable().optional(),
@@ -1344,7 +1413,7 @@ export function createCommercialAdminRouter(): Router {
       try {
         if (!(await requireStepUp(req, res))) return;
         const actor = req.actor!;
-        if (!rejectSandboxGlobalWrite(req, res)) return;
+        if (!rejectSandboxPlatformWrite(req, res)) return;
         const parsed = z.object({
           name: z.string().min(2).max(160),
           trigger: z.enum(['trial_will_end', 'past_due', 'cancellation_scheduled', 'win_back_30d']),
@@ -1370,7 +1439,7 @@ export function createCommercialAdminRouter(): Router {
       try {
         if (!(await requireStepUp(req, res))) return;
         const actor = req.actor!;
-        if (!rejectSandboxGlobalWrite(req, res)) return;
+        if (!rejectSandboxPlatformWrite(req, res)) return;
         const parsed = z.object({
           name: z.string().min(2).max(160).optional(),
           trigger: z.enum(['trial_will_end', 'past_due', 'cancellation_scheduled', 'win_back_30d']).optional(),
@@ -1399,6 +1468,7 @@ export function createCommercialAdminRouter(): Router {
     await platformQuery(async () => {
       try {
         if (!(await requireStepUp(req, res))) return;
+        if (!rejectSandboxPlatformWrite(req, res)) return;
         const actor = req.actor!;
         const parsed = z.object({
           organizationId: z.string().min(1),
@@ -1418,6 +1488,15 @@ export function createCommercialAdminRouter(): Router {
           res.status(400).json({ error: 'Contract not found in this organization.' });
           return;
         }
+        const [duplicatePo] = await db
+          .select({ id: s.purchaseOrders.id })
+          .from(s.purchaseOrders)
+          .where(and(eq(s.purchaseOrders.organizationId, parsed.data.organizationId), eq(s.purchaseOrders.poNumber, parsed.data.poNumber)))
+          .limit(1);
+        if (duplicatePo) {
+          res.status(409).json({ error: 'A purchase order with this number already exists for the organization.', code: 'PO_NUMBER_EXISTS' });
+          return;
+        }
         const [po] = await db.insert(s.purchaseOrders).values({ id: `po_${crypto.randomBytes(6).toString('hex')}`, organizationId: parsed.data.organizationId, contractId: parsed.data.contractId ?? null, poNumber: parsed.data.poNumber, amountMinor: parsed.data.amountMinor, currency: parsed.data.currency, status: 'received' }).returning();
         await appendAuditEvent({ organizationId: po.organizationId, actorUserId: actor.userId, actorLabel: actor.displayName, action: 'commercial.purchase_order_saved', resourceType: 'purchase_order', resourceId: po.id, summary: `Recorded purchase order ${po.poNumber}.`, correlationId: req.correlationId });
         res.status(201).json({ purchaseOrder: po });
@@ -1429,6 +1508,7 @@ export function createCommercialAdminRouter(): Router {
     await platformQuery(async () => {
       try {
         if (!(await requireStepUp(req, res))) return;
+        if (!rejectSandboxPlatformWrite(req, res)) return;
         const actor = req.actor!;
         const id = String(req.params.id || '');
         const parsed = z.object({ status: z.enum(['received', 'approved', 'paid', 'cancelled']).optional(), poNumber: z.string().min(1).max(120).optional(), amountMinor: z.number().int().positive().optional() }).refine((d) => Object.keys(d).length > 0).safeParse(req.body);
@@ -1463,6 +1543,7 @@ export function createCommercialAdminRouter(): Router {
     await platformQuery(async () => {
       try {
         if (!(await requireStepUp(req, res))) return;
+        if (!rejectSandboxPlatformWrite(req, res)) return;
         const actor = req.actor!;
         const parsed = z.object({ organizationId: z.string().min(1), name: z.string().trim().min(2).max(160), budgetMinor: z.number().int().min(0).default(0), currency: supportedCurrencySchema.default('USD'), active: z.boolean().default(true) }).safeParse(req.body);
         if (!parsed.success) { res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid cost center.' }); return; }
@@ -1481,6 +1562,7 @@ export function createCommercialAdminRouter(): Router {
     await platformQuery(async () => {
       try {
         if (!(await requireStepUp(req, res))) return;
+        if (!rejectSandboxPlatformWrite(req, res)) return;
         const actor = req.actor!;
         const parsed = z.object({ name: z.string().min(2).max(160).optional(), budgetMinor: z.number().int().min(0).optional(), active: z.boolean().optional() }).refine((d) => Object.keys(d).length > 0).safeParse(req.body);
         if (!parsed.success) { res.status(400).json({ error: 'Invalid cost center update.' }); return; }
@@ -1496,6 +1578,7 @@ export function createCommercialAdminRouter(): Router {
     await platformQuery(async () => {
       try {
         if (!(await requireStepUp(req, res))) return;
+        if (!rejectSandboxPlatformWrite(req, res)) return;
         const actor = req.actor!;
         const parsed = z.object({
           organizationId: z.string().min(1),
@@ -1532,6 +1615,7 @@ export function createCommercialAdminRouter(): Router {
     await platformQuery(async () => {
       try {
         if (!(await requireStepUp(req, res))) return;
+        if (!rejectSandboxPlatformWrite(req, res)) return;
         const actor = req.actor!;
         const parsed = z.object({ status: z.enum(['approved', 'rejected', 'cancelled']) }).safeParse(req.body);
         if (!parsed.success) { res.status(400).json({ error: 'Invalid approval status.' }); return; }
@@ -1564,6 +1648,7 @@ export function createCommercialAdminRouter(): Router {
     await platformQuery(async () => {
       try {
         if (!(await requireStepUp(req, res))) return;
+        if (!rejectSandboxPlatformWrite(req, res)) return;
         const actor = req.actor!;
         const parsed = z.object({
           organizationId: z.string().min(1),
@@ -1600,6 +1685,7 @@ export function createCommercialAdminRouter(): Router {
     await platformQuery(async () => {
       try {
         if (!(await requireStepUp(req, res))) return;
+        if (!rejectSandboxPlatformWrite(req, res)) return;
         const actor = req.actor!;
         const parsed = z.object({ status: z.enum(['active', 'suspended', 'expired']) }).safeParse(req.body);
         if (!parsed.success) { res.status(400).json({ error: 'Invalid workspace license status.' }); return; }
@@ -1622,6 +1708,7 @@ export function createCommercialAdminRouter(): Router {
     await platformQuery(async () => {
       try {
         if (!(await requireStepUp(req, res))) return;
+        if (!rejectSandboxPlatformWrite(req, res)) return;
         const actor = req.actor!;
         const parsed = z.object({
           organizationId: z.string().min(1),
@@ -1652,6 +1739,7 @@ export function createCommercialAdminRouter(): Router {
     await platformQuery(async () => {
       try {
         if (!(await requireStepUp(req, res))) return;
+        if (!rejectSandboxPlatformWrite(req, res)) return;
         const actor = req.actor!;
         const parsed = z.object({ status: z.enum(['pending', 'active', 'suspended', 'rejected']) }).safeParse(req.body);
         if (!parsed.success) { res.status(400).json({ error: 'Invalid white-label license status.' }); return; }
@@ -1674,6 +1762,7 @@ export function createCommercialAdminRouter(): Router {
     await platformQuery(async () => {
       try {
         if (!(await requireStepUp(req, res))) return;
+        if (!rejectSandboxPlatformWrite(req, res)) return;
         const actor = req.actor!;
         const id = String(req.params.id || '');
         const parsed = z.object({ status: z.enum(['draft', 'active', 'expired', 'cancelled']).optional(), endAt: z.string().datetime().optional(), customPriceMinor: z.number().int().min(0).optional(), paymentTermsDays: z.number().int().min(0).max(180).optional(), purchaseOrderRef: z.string().max(120).optional(), documentUrl: optionalHttpsUrlSchema(500).optional() }).refine((d) => Object.keys(d).length > 0).safeParse(req.body);
@@ -1693,7 +1782,19 @@ export function createCommercialAdminRouter(): Router {
           res.status(409).json({ error: 'Cancelled contracts are locked.', code: 'RECORD_LOCKED' });
           return;
         }
-        const [contract] = await db.update(s.enterpriseContracts).set({ ...(parsed.data.status ? { status: parsed.data.status } : {}), ...(parsed.data.endAt ? { endAt: new Date(parsed.data.endAt) } : {}), ...(parsed.data.customPriceMinor !== undefined ? { customPriceMinor: parsed.data.customPriceMinor } : {}), ...(parsed.data.paymentTermsDays !== undefined ? { paymentTermsDays: parsed.data.paymentTermsDays } : {}), ...(parsed.data.purchaseOrderRef !== undefined ? { purchaseOrderRef: parsed.data.purchaseOrderRef } : {}), ...(parsed.data.documentUrl !== undefined ? { documentUrl: parsed.data.documentUrl } : {}) }).where(and(eq(s.enterpriseContracts.id, id), eq(s.enterpriseContracts.status, existing.status))).returning();
+        const nextStatus = parsed.data.status ?? existing.status;
+        const termsChanged = parsed.data.customPriceMinor !== undefined || parsed.data.endAt !== undefined;
+        const shouldActivate = nextStatus === 'active' && (existing.status !== 'active' || termsChanged);
+        const [contract] = await db.transaction(async (tx) => {
+          const [updated] = await tx.update(s.enterpriseContracts).set({ ...(parsed.data.status ? { status: parsed.data.status } : {}), ...(parsed.data.endAt ? { endAt: new Date(parsed.data.endAt) } : {}), ...(parsed.data.customPriceMinor !== undefined ? { customPriceMinor: parsed.data.customPriceMinor } : {}), ...(parsed.data.paymentTermsDays !== undefined ? { paymentTermsDays: parsed.data.paymentTermsDays } : {}), ...(parsed.data.purchaseOrderRef !== undefined ? { purchaseOrderRef: parsed.data.purchaseOrderRef } : {}), ...(parsed.data.documentUrl !== undefined ? { documentUrl: parsed.data.documentUrl } : {}) }).where(and(eq(s.enterpriseContracts.id, id), eq(s.enterpriseContracts.status, existing.status))).returning();
+          if (!updated) return [] as const;
+          if (shouldActivate) {
+            // The console's Activate action promises entitlements + enterprise subscription,
+            // not just a status flip: apply them in the same transaction as the status.
+            await activateEnterpriseContract(tx, updated, contractFeatures(updated.metadata), actor.userId);
+          }
+          return [updated] as const;
+        });
         if (!contract) { res.status(409).json({ error: 'Contract changed concurrently; refresh and retry.', code: 'STATE_CHANGED' }); return; }
         await appendAuditEvent({ organizationId: contract.organizationId, actorUserId: actor.userId, actorLabel: actor.displayName, action: 'commercial.contract_updated', resourceType: 'enterprise_contract', resourceId: contract.id, summary: `Updated enterprise contract ${contract.contractNumber}.`, correlationId: req.correlationId });
         res.json({ contract });
@@ -1705,6 +1806,7 @@ export function createCommercialAdminRouter(): Router {
     await platformQuery(async () => {
       try {
         if (!(await requireStepUp(req, res))) return;
+        if (!rejectSandboxPlatformWrite(req, res)) return;
         const actor = req.actor!;
         const parsed = z.object({ status: z.enum(['active', 'suspended', 'inactive']).optional(), commissionPercent: z.number().int().min(0).max(80).optional(), payoutTerms: z.string().max(240).optional() }).refine((d) => Object.keys(d).length > 0).safeParse(req.body);
         if (!parsed.success) { res.status(400).json({ error: 'Invalid partner update.' }); return; }
@@ -1720,6 +1822,7 @@ export function createCommercialAdminRouter(): Router {
     await platformQuery(async () => {
       try {
         if (!(await requireStepUp(req, res))) return;
+        if (!rejectSandboxPlatformWrite(req, res)) return;
         const actor = req.actor!;
         const parsed = z.object({ status: z.enum(['pending', 'active', 'fulfilled', 'refunded']) }).safeParse(req.body);
         if (!parsed.success) { res.status(400).json({ error: 'Invalid marketplace purchase status.' }); return; }
@@ -1765,6 +1868,7 @@ export function createCommercialAdminRouter(): Router {
   router.post('/platform/commercial/health/recompute', requireRole('platform_admin'), async (req: AuthedRequest, res) => {
     await platformQuery(async () => {
       try {
+        if (!rejectSandboxPlatformWrite(req, res)) return;
         const scores = await computeCustomerHealthScores();
         res.json({ scores });
       } catch (err) {

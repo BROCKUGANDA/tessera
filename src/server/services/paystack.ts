@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { and, desc, eq, inArray, isNotNull, ne, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNotNull, ne, sql } from 'drizzle-orm';
 import { db } from '../../db/index.ts';
 import * as s from '../../db/schema.ts';
 import { BILLING_ADDONS, BILLING_PLANS, CURRENCIES, calculateBillingQuote, type CurrencyCode, type PlanKey } from '../../domain/billingAndTools.ts';
@@ -9,7 +9,7 @@ import { fireAndForget, sendBillingReceiptEmail, sendFounderBillingEventEmail } 
 import { currentPeriodLabel, syncSeatsUsed, syncUsageLimits } from './entitlements.ts';
 import { PLAN_RETENTION_DAY_CAPS, clampRetentionDays, planRetentionCapDays } from '../../domain/entitlements.ts';
 import { isRetryableHttpStatus, withRetry } from './retry.ts';
-import { billingPlanFromVersion, getActivePlanVersion, getPlanVersionById } from './commercial/catalog.ts';
+import { billingPlanFromVersion, getActivePlanVersion, getPlanVersionById, getPricingRule, listAllAddons } from './commercial/catalog.ts';
 import { postLedgerEvent } from './commercial/ledger.ts';
 
 const PAYSTACK_API_BASE = 'https://api.paystack.co';
@@ -153,12 +153,30 @@ export function chargedUsdFromMinor(amountMinor: number, currency: string): numb
   return Math.round((amountMinor / cur.minorFactor) / cur.rateFromUsd);
 }
 
-export async function expectedRenewalCharge(subscription: { organizationId?: string; planKey: string; billingCycle: string; currency: string; extraSeats: number; addons: string[] | null; monthlyPriceUsd?: number | null; planVersionId?: string | null }) {
+export async function expectedRenewalCharge(subscription: { organizationId?: string; planKey: string; billingCycle: string; currency: string; extraSeats: number; addons: string[] | null; monthlyPriceUsd?: number | null; planVersionId?: string | null; metadata?: Record<string, unknown> | null }) {
   const version = subscription.planVersionId
     ? await getPlanVersionById(subscription.planVersionId).catch(() => null)
     : await getActivePlanVersion(subscription.planKey).catch(() => null);
+  // The recurring Paystack plan amount is fixed when checkout initializes. Use
+  // the tax and minimum-charge snapshot captured at checkout (if present) so
+  // later admin tax edits or billing-country changes cannot make every renewal
+  // webhook look like an amount mismatch. Legacy subscriptions fall back to the
+  // current billing profile/config.
+  const storedMeta = subscription.metadata && typeof subscription.metadata === 'object' ? subscription.metadata : {};
+  const rawSnapshot = (storedMeta as Record<string, unknown>)['billingSnapshot'];
+  const billingSnapshot = rawSnapshot && typeof rawSnapshot === 'object' ? (rawSnapshot as Record<string, unknown>) : null;
   let taxConfig: { countryCode: string; region: string; taxName: string; ratePercent: number; inclusive: boolean } | null = null;
-  if (subscription.organizationId) {
+  let minimumChargeUsd: number | undefined;
+  if (billingSnapshot && typeof billingSnapshot['taxRatePercent'] === 'number') {
+    taxConfig = {
+      countryCode: '',
+      region: '',
+      taxName: typeof billingSnapshot['taxName'] === 'string' && billingSnapshot['taxName'] ? billingSnapshot['taxName'] : 'Tax',
+      ratePercent: billingSnapshot['taxRatePercent'],
+      inclusive: Boolean(billingSnapshot['inclusive']),
+    };
+    if (typeof billingSnapshot['minimumChargeUsd'] === 'number') minimumChargeUsd = billingSnapshot['minimumChargeUsd'];
+  } else if (subscription.organizationId) {
     const [profile] = await db.select({ country: s.billingProfiles.country }).from(s.billingProfiles).where(eq(s.billingProfiles.organizationId, subscription.organizationId)).limit(1);
     const country = (profile?.country || '').trim();
     if (country) {
@@ -167,12 +185,31 @@ export async function expectedRenewalCharge(subscription: { organizationId?: str
         .from(s.taxConfigurations)
         .where(and(eq(s.taxConfigurations.countryCode, country.toUpperCase()), eq(s.taxConfigurations.active, true)))
         .orderBy(desc(s.taxConfigurations.effectiveFrom));
-      const match = taxRows.find((row) => row.region === '') ?? taxRows[0] ?? null;
+      // Match getTaxConfiguration(country, '') exactly: no region fallback.
+      const match = taxRows.find((row) => row.region === '') ?? null;
       if (match) {
         taxConfig = { countryCode: match.countryCode, region: match.region, taxName: match.taxName, ratePercent: Number(match.ratePercent), inclusive: match.inclusive };
       }
     }
   }
+  if (minimumChargeUsd === undefined) {
+    const minimumRule = await getPricingRule('pricing', 'minimum_charge_usd').catch(() => null);
+    if (typeof minimumRule?.['usd'] === 'number') minimumChargeUsd = minimumRule['usd'];
+  }
+  // Renewal expectations must use the same DB-backed add-on catalog the
+  // checkout used, including add-ons that have since been deactivated/removed
+  // from the active catalog (the existing subscription still pays for them).
+  const subscriptionAddonKeys = Array.isArray(subscription.addons) ? subscription.addons : [];
+  const addonByKey = new Map<string, { key: string; name: string; description: string; monthlyUsd: number }>();
+  const dbAddons = await listAllAddons().catch(() => []);
+  for (const row of dbAddons) addonByKey.set(row.key, { key: row.key, name: row.name, description: row.description, monthlyUsd: row.monthlyPriceUsd });
+  for (const key of subscriptionAddonKeys) {
+    if (!addonByKey.has(key)) {
+      const fallback = BILLING_ADDONS.find((addon) => addon.key === key);
+      if (fallback) addonByKey.set(key, fallback);
+    }
+  }
+  const addonCatalog = [...addonByKey.values()];
   const plan = version ? billingPlanFromVersion(version) : (BILLING_PLANS[(subscription.planKey as PlanKey)] ?? BILLING_PLANS.professional);
   const annualDiscountPercent = version?.annualDiscountPercent ?? 20;
   const cycle = subscription.billingCycle === 'monthly' ? 'monthly' : 'annual';
@@ -183,14 +220,14 @@ export async function expectedRenewalCharge(subscription: { organizationId?: str
     const base = Math.max(0, Math.floor(Number(subscription.monthlyPriceUsd) || 0));
     const cur = CURRENCIES[currency];
     const extras = Math.max(0, subscription.extraSeats || 0) * (plan.extraSeatMonthlyUsd || 0);
-    const addons = (Array.isArray(subscription.addons) ? subscription.addons : []).reduce((sum, k) => {
-      const a = BILLING_ADDONS.find((x) => x.key === k);
+    const addons = subscriptionAddonKeys.reduce((sum, k) => {
+      const a = addonCatalog.find((x) => x.key === k);
       return sum + (a ? a.monthlyUsd : 0);
     }, 0);
     const months = cycle === 'annual' ? 12 : 1;
     const subtotal = (base + extras + addons) * months;
     const discount = cycle === 'annual' ? Math.round((subtotal * annualDiscountPercent) / 100) : 0;
-    const total = Math.max(1, subtotal - discount);
+    const total = Math.max(minimumChargeUsd ?? 1, subtotal - discount);
     const settle = cur.paystackSupported ? currency : 'USD';
     const minor = cur.paystackSupported ? Math.round(total * cur.rateFromUsd * cur.minorFactor) : total * 100;
     return { currency: settle, amountMinor: Math.round(minor), amountUsd: Math.round(total) };
@@ -200,10 +237,12 @@ export async function expectedRenewalCharge(subscription: { organizationId?: str
     billingCycle: cycle,
     currency,
     extraSeats: Math.max(0, subscription.extraSeats || 0),
-    addonKeys: Array.isArray(subscription.addons) ? subscription.addons : [],
+    addonKeys: subscriptionAddonKeys,
     plan,
+    addonsCatalog: addonCatalog,
     annualDiscountPercent,
     taxConfig,
+    minimumChargeUsd,
   });
   const cur = CURRENCIES[quote.currency];
   return { currency: cur.paystackSupported ? quote.currency : 'USD', amountMinor: cur.paystackSupported ? quote.totalMinor : quote.totalUsd * 100, amountUsd: quote.totalUsd };
@@ -387,6 +426,13 @@ export async function activateSubscriptionFromTransaction(txId: string, meta: { 
   const settled = await db.transaction(async (txDb) => {
     const [tx] = await txDb.select().from(s.paystackTransactions).where(eq(s.paystackTransactions.id, txId)).for('update');
     if (!tx) throw new Error('Transaction not found.');
+    // Fail closed: only recurring subscription checkouts may activate or rewrite
+    // a subscription. One-off credit / marketplace / seat transactions are
+    // settled by their own services and must never be interpreted as a plan
+    // purchase (previously an unknown plan key fell back to Professional).
+    if (!['professional', 'team', 'network', 'enterprise'].includes(tx.planKey)) {
+      throw new Error(`Transaction ${tx.reference} (plan key "${tx.planKey}") is not a subscription checkout and cannot activate a subscription.`);
+    }
     if (tx.status === 'success') { const [inv] = await txDb.select().from(s.invoices).where(eq(s.invoices.paystackReference, tx.reference)).limit(1); return { transaction: tx, invoice: inv ?? null, alreadyProcessed: true, planName: '', invoiceNumber: '', totalSeats: 0 }; }
     const paidAt = new Date();
     const [updatedTx] = await txDb.update(s.paystackTransactions).set({ status: 'success', channel: meta.channel || tx.channel, gatewayResponse: meta.gatewayResponse || (tx.mode === 'sandbox' ? 'Approved (synthetic sandbox checkout)' : 'Approved via Paystack'), paidAt }).where(and(eq(s.paystackTransactions.id, tx.id), eq(s.paystackTransactions.status, 'initialized'))).returning();
@@ -413,10 +459,25 @@ export async function activateSubscriptionFromTransaction(txId: string, meta: { 
       discountMinor?: number;
       promoDiscountMinor?: number;
       taxMinor?: number;
+      taxName?: string;
+      taxRatePercent?: number;
+      taxInclusive?: boolean;
+      minimumChargeUsd?: number;
       lineItems?: Array<{ kind: string; refKey?: string; description: string; quantity: number; unitAmountMinor: number; amountMinor: number }>;
     };
     const txMeta = (tx.metadata && typeof tx.metadata === 'object' ? tx.metadata : {}) as { quote?: QuoteMeta };
     const quoteMeta = txMeta.quote;
+    // Snapshot the tax/minimum terms that produced this subscription's Paystack
+    // recurring plan so renewals are validated against the price actually
+    // configured, not whatever the admin tax table says months later.
+    const billingSnapshot = quoteMeta && typeof quoteMeta.taxRatePercent === 'number'
+      ? {
+          taxName: quoteMeta.taxName || 'Tax',
+          taxRatePercent: quoteMeta.taxRatePercent,
+          inclusive: Boolean(quoteMeta.taxInclusive),
+          ...(typeof quoteMeta.minimumChargeUsd === 'number' ? { minimumChargeUsd: quoteMeta.minimumChargeUsd } : {}),
+        }
+      : null;
     const lineItems = Array.isArray(quoteMeta?.lineItems) ? quoteMeta.lineItems : [];
     const invoiceSubtotalMinor = quoteMeta?.subtotalMinor ?? (tx.amountMinor + tx.discountMinor);
     const invoiceDiscountMinor = quoteMeta?.discountMinor ?? tx.discountMinor;
@@ -442,8 +503,8 @@ export async function activateSubscriptionFromTransaction(txId: string, meta: { 
       if (existingSub && existingSub.renewsAt instanceof Date && existingSub.renewsAt.getTime() > Date.now() && existingSub.planKey === plan.key && existingSub.billingCycle === tx.billingCycle && (existingSub.extraSeats ?? 0) === (tx.extraSeats || 0) && JSON.stringify(existingSub.addons ?? []) === JSON.stringify(tx.addons ?? []) && (existingSub.currency ?? 'USD') === (tx.currency ?? 'USD')) renewsBase = existingSub.renewsAt;
       renewsAt = periodEndAligned(renewsBase, tx.billingCycle === 'annual' ? 12 : 1);
     }
-    if (existingSub) await txDb.update(s.subscriptions).set({ planKey: plan.key, planName, planVersionId: activePlanVersion?.id ?? existingSub.planVersionId ?? null, billingCycle: tx.billingCycle, seatLimit: totalSeats, extraSeats: tx.extraSeats || 0, addons: Array.isArray(tx.addons) ? tx.addons : [], currency: tx.currency, monthlyPriceUsd, status: 'active', cancelAtPeriodEnd: false, cancelledReason: null, trialStartAt: null, trialEndsAt: null, currentPeriodStart: paidAt, ...(meta.customerCode ? { paystackCustomerCode: meta.customerCode } : {}), renewsAt, updatedAt: paidAt }).where(eq(s.subscriptions.organizationId, tx.organizationId));
-    else await txDb.insert(s.subscriptions).values({ id: subscriptionId, organizationId: tx.organizationId, planKey: plan.key, planName, planVersionId: activePlanVersion?.id ?? null, billingCycle: tx.billingCycle, seatLimit: totalSeats, seatsUsed: 1, extraSeats: tx.extraSeats || 0, addons: Array.isArray(tx.addons) ? tx.addons : [], currency: tx.currency, monthlyPriceUsd, status: 'active', paystackCustomerCode: meta.customerCode ?? null, currentPeriodStart: paidAt, renewsAt, isDemo: tx.isDemo });
+    if (existingSub) await txDb.update(s.subscriptions).set({ planKey: plan.key, planName, planVersionId: activePlanVersion?.id ?? existingSub.planVersionId ?? null, billingCycle: tx.billingCycle, seatLimit: totalSeats, extraSeats: tx.extraSeats || 0, addons: Array.isArray(tx.addons) ? tx.addons : [], currency: tx.currency, monthlyPriceUsd, status: 'active', cancelAtPeriodEnd: false, cancelledReason: null, trialStartAt: null, trialEndsAt: null, currentPeriodStart: paidAt, ...(meta.customerCode ? { paystackCustomerCode: meta.customerCode } : {}), ...(billingSnapshot ? { metadata: { ...(existingSub.metadata && typeof existingSub.metadata === 'object' ? existingSub.metadata : {}), billingSnapshot } } : {}), renewsAt, updatedAt: paidAt }).where(eq(s.subscriptions.organizationId, tx.organizationId));
+    else await txDb.insert(s.subscriptions).values({ id: subscriptionId, organizationId: tx.organizationId, planKey: plan.key, planName, planVersionId: activePlanVersion?.id ?? null, billingCycle: tx.billingCycle, seatLimit: totalSeats, seatsUsed: 1, extraSeats: tx.extraSeats || 0, addons: Array.isArray(tx.addons) ? tx.addons : [], currency: tx.currency, monthlyPriceUsd, status: 'active', paystackCustomerCode: meta.customerCode ?? null, currentPeriodStart: paidAt, renewsAt, ...(billingSnapshot ? { metadata: { billingSnapshot } } : {}), isDemo: tx.isDemo });
     await txDb.delete(s.subscriptionItems).where(eq(s.subscriptionItems.subscriptionId, subscriptionId));
     if (lineItems.length > 0) {
       await txDb.insert(s.subscriptionItems).values(
@@ -592,7 +653,11 @@ export async function activateSubscriptionFromTransaction(txId: string, meta: { 
     }
     let paymentMethodId: string | null = null;
     if (meta.cardLast4) {
-      const methodRef = meta.authorizationCode || (tx.mode === 'sandbox' ? `sandbox:${tx.reference}` : `paystack:${meta.customerCode || tx.reference}`);
+      // provider_method_ref is globally unique. Scope it to the owning
+      // organization so two workspaces that Paystack maps to the same customer /
+      // authorization code can never hijack each other's saved payment method.
+      const rawMethodRef = meta.authorizationCode || (tx.mode === 'sandbox' ? `sandbox:${tx.reference}` : `paystack:${meta.customerCode || tx.reference}`);
+      const methodRef = `paystack:${tx.organizationId}:${rawMethodRef}`;
       const [method] = await txDb.insert(s.paymentMethods).values({
         id: `pm_${crypto.randomBytes(6).toString('hex')}`,
         organizationId: tx.organizationId,
@@ -616,15 +681,17 @@ export async function activateSubscriptionFromTransaction(txId: string, meta: { 
       }
     }
     if (!tx.isDemo && invoice) {
+      // Serialize with manual/other commission accrual for this invoice.
+      await txDb.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`partner-commission:${invoice.id}`}))`);
       const [referral] = await txDb
         .select({ partnerId: s.referralEvents.partnerId })
         .from(s.referralEvents)
         .where(and(eq(s.referralEvents.referredOrganizationId, tx.organizationId), isNotNull(s.referralEvents.partnerId), eq(s.referralEvents.eventType, 'signup')))
-        .orderBy(desc(s.referralEvents.occurredAt))
+        .orderBy(asc(s.referralEvents.occurredAt))
         .limit(1);
       if (referral?.partnerId) {
         const [partner] = await txDb.select().from(s.partnerAccounts).where(eq(s.partnerAccounts.id, referral.partnerId)).limit(1);
-        if (partner && partner.status === 'active' && partner.commissionPercent > 0) {
+        if (partner && partner.status === 'active' && partner.commissionPercent > 0 && partner.organizationId !== tx.organizationId) {
           const [existingCommission] = await txDb
             .select({ id: s.partnerCommissions.id })
             .from(s.partnerCommissions)
@@ -639,7 +706,7 @@ export async function activateSubscriptionFromTransaction(txId: string, meta: { 
               amountMinor: Math.round((Number(invoice.amountPaidMinor || invoice.amountMinor) * partner.commissionPercent) / 100),
               currency: invoice.currency,
               status: 'accrued',
-            });
+            }).onConflictDoNothing();
           }
         }
       }

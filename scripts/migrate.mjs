@@ -10,11 +10,12 @@
 // Usage: node scripts/migrate.mjs [--dry-run]
 // Connection: SQL_* env (admin credentials preferred when configured).
 import 'dotenv/config';
-import { createHash, randomBytes } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
+import { migrationChecksum, migrationChecksumMatches } from './migration-checksum.mjs';
 
 const { Client } = pg;
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -72,7 +73,8 @@ async function main() {
     .sort();
   const BASELINE = '20261219_000000_baseline_schema.sql';
   const applied = [];
-  const sha256OfFile = (file) => createHash('sha256').update(readFileSync(join(migrationsDir, file))).digest('hex');
+  const sha256OfFile = (file) => migrationChecksum(readFileSync(join(migrationsDir, file)));
+  const checksumMatches = (file, recorded) => migrationChecksumMatches(readFileSync(join(migrationsDir, file)), recorded);
   for (const row of ledger) {
     if (!files.includes(row.name)) continue;
     const sha = sha256OfFile(row.name);
@@ -80,7 +82,7 @@ async function main() {
       // R3-A-11 / R3-I-02: backfill checksum rows written by the old runner, then
       // every subsequent run can verify the ledger is an unbroken chain.
       await client.query('UPDATE public.schema_migrations SET file_sha256 = $2 WHERE name = $1', [row.name, sha]);
-    } else if (row.file_sha256 !== sha) {
+    } else if (!checksumMatches(row.name, row.file_sha256)) {
       throw new Error(`Migration checksum mismatch for ${row.name}: ledger ${row.file_sha256} != file ${sha}`);
     }
   }

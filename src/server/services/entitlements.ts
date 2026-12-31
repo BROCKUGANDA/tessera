@@ -19,7 +19,8 @@ import {
 import { BILLING_PLANS, type PlanKey } from '../../domain/billingAndTools.ts';
 import { subscriptionKeepsAccess } from '../../domain/subscriptionAccess.ts';
 import { requireEntitlement, resolveEntitlements, resolvedUsageLimit } from './commercial/entitlements.ts';
-import { recordUsage, UsageLimitError } from './commercial/usageLedger.ts';
+import { creditFundedOverageAllowed, recordUsage, UsageLimitError } from './commercial/usageLedger.ts';
+import { getUsableCreditBalance } from './commercial/credits.ts';
 
 export interface Entitlement {
   planKey: PlanKey;
@@ -250,7 +251,11 @@ export async function currentUsage(organizationId: string, metricKey: string): P
   return rows.find((row) => row.metricKey === metricKey) ?? null;
 }
 
-/** Rejects with 402 when the org is at/over its plan allowance for the metric. */
+/**
+ * Rejects with 402 when the org is at/over its plan allowance for the metric.
+ * Credit-funded overage meters pass when the wallet has enough usable credits
+ * for the next unit; the atomic debit in reserveUsage remains the final guard.
+ */
 export async function usageGate(res: JsonRes, organizationId: string, metricKey: string): Promise<boolean> {
   const ent = await loadEntitlement(organizationId);
   const [subRow] = await bypassScope(() =>
@@ -277,12 +282,34 @@ export async function usageGate(res: JsonRes, organizationId: string, metricKey:
     return false;
   }
   if (usageOverLimit(row.quantity, row.limitValue)) {
-    res.status(402).json({
-      error: `Usage limit reached for ${meta.label.toLowerCase()} (${row.quantity}/${row.limitValue} this period). Upgrade your plan to raise the allowance.`,
-      code: 'USAGE_LIMIT_REACHED',
-      metricKey,
-    });
-    return false;
+    // Credit-funded overage is authorized by the atomic debit in reserveUsage;
+    // the gate must not pre-emptively block it. A meter without credit-funded
+    // overage keeps the hard limit here.
+    const [meter] = await bypassScope(() =>
+      db
+        .select({ allowOverage: s.usageMeters.allowOverage, creditCost: s.usageMeters.creditCost })
+        .from(s.usageMeters)
+        .where(eq(s.usageMeters.featureKey, metricKey))
+        .limit(1),
+    );
+    if (!creditFundedOverageAllowed(meter)) {
+      res.status(402).json({
+        error: `Usage limit reached for ${meta.label.toLowerCase()} (${row.quantity}/${row.limitValue} this period). Upgrade your plan to raise the allowance.`,
+        code: 'USAGE_LIMIT_REACHED',
+        metricKey,
+      });
+      return false;
+    }
+    const requiredCredits = Math.max(1, Math.ceil(meter?.creditCost ?? 0));
+    const usableCredits = await bypassScope(() => getUsableCreditBalance(organizationId));
+    if (usableCredits < requiredCredits) {
+      res.status(402).json({
+        error: `Not enough usable credits for ${meta.label.toLowerCase()} overage (${usableCredits} usable, ${requiredCredits} needed for the next unit). Purchase credits or upgrade your plan to continue.`,
+        code: 'INSUFFICIENT_CREDITS',
+        metricKey,
+      });
+      return false;
+    }
   }
   return true;
 }
