@@ -819,6 +819,7 @@ export function TasksPage() {
   const [loading, setLoading] = useState(true);
   const [statusFilter, setStatusFilter] = useState('open');
   const [priorityFilter, setPriorityFilter] = useState('all');
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const [title, setTitle] = useState('');
   const [priority, setPriority] = useState<TaskRecord['priority']>('medium');
@@ -831,6 +832,7 @@ export function TasksPage() {
 
   const load = useCallback(async () => {
     setLoading(true);
+    setLoadError(null);
     try {
       const [tRes, vRes] = await Promise.all([
         apiJson<{ tasks: TaskRecord[] }>('/api/v1/tasks'),
@@ -839,6 +841,7 @@ export function TasksPage() {
       setTasks(tRes.tasks);
       setViews(vRes.views);
     } catch (err) {
+      setLoadError(err instanceof Error ? err.message : 'Unable to load tasks.');
       pushToast(err instanceof Error ? err.message : 'Unable to load tasks.', 'danger');
     } finally {
       setLoading(false);
@@ -948,6 +951,12 @@ export function TasksPage() {
         title="Follow-Up Tasks"
         description="Private action items linked to introductions, diligence rooms, and salon conversations."
       />
+      {loadError && (
+        <div role="alert" className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
+          {loadError}{' '}
+          <button type="button" className="font-semibold underline" onClick={() => void load()}>Retry</button>
+        </div>
+      )}
 
       {overdueCount > 0 && (
         <Alert tone="warn" title={`${overdueCount} overdue follow-up${overdueCount === 1 ? '' : 's'}`}>
@@ -1122,6 +1131,7 @@ export function EventsPage() {
   const { pushToast } = useToast();
   const [items, setItems] = useState<SalonEvent[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
 
   const [title, setTitle] = useState('');
@@ -1134,10 +1144,12 @@ export function EventsPage() {
 
   const load = useCallback(async () => {
     setLoading(true);
+    setLoadError(null);
     try {
       const res = await apiJson<{ events: SalonEvent[] }>('/api/v1/events');
       setItems(res.events);
     } catch (err) {
+      setLoadError(err instanceof Error ? err.message : 'Unable to load salons.');
       pushToast(err instanceof Error ? err.message : 'Unable to load salons.', 'danger');
     } finally {
       setLoading(false);
@@ -1204,6 +1216,12 @@ export function EventsPage() {
 
   return (
     <div className="space-y-6">
+      {loadError && (
+        <div role="alert" className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
+          {loadError}{' '}
+          <button type="button" className="font-semibold underline" onClick={() => void load()}>Retry</button>
+        </div>
+      )}
       <PageHeader
         eyebrow="Workflows"
         title="Curated Salons & Events"
@@ -1366,6 +1384,7 @@ export function ReferralsPage() {
   const [links, setLinks] = useState<ReferralLink[]>([]);
   const [stats, setStats] = useState<ConnectorStats | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const [linkLabel, setLinkLabel] = useState('');
   const [creatingLink, setCreatingLink] = useState(false);
@@ -1377,6 +1396,7 @@ export function ReferralsPage() {
 
   const load = useCallback(async () => {
     setLoading(true);
+    setLoadError(null);
     try {
       const res = await apiJson<{
         endorsements: Endorsement[];
@@ -1387,6 +1407,7 @@ export function ReferralsPage() {
       setLinks(res.referralLinks);
       setStats(res.connectorStats);
     } catch (err) {
+      setLoadError(err instanceof Error ? err.message : 'Unable to load referrals.');
       pushToast(err instanceof Error ? err.message : 'Unable to load referrals.', 'danger');
     } finally {
       setLoading(false);
@@ -1453,6 +1474,12 @@ export function ReferralsPage() {
         title="Endorsements & Referrals"
         description="Track connector stewardship, issue personal invitation links, and record grounded peer endorsements."
       />
+      {loadError && (
+        <div role="alert" className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
+          {loadError}{' '}
+          <button type="button" className="font-semibold underline" onClick={() => void load()}>Retry</button>
+        </div>
+      )}
 
       {loading ? (
         <Skeleton className="h-72 w-full" />
