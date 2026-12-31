@@ -126,31 +126,62 @@ test('deferred revenue roll-forward proves opening, additions, recognition, refu
        VALUES ($1, $2, $3, $4, 'USD', 10000, 4000, $5, $6, 'active')`,
       [`revsched_test_roll_${suffix}`, orgId, invoiceId, subId, openingAt, new Date(now.getTime() + 86_400_000)],
     );
-    const insertLedger = (id: string, referenceType: string, debit: number, credit: number, occurredAt: Date) => pool.query(
+    const insertLedger = (id: string, referenceType: string, debit: number, credit: number, occurredAt: Date, currency = 'USD') => pool.query(
       `INSERT INTO financial_ledger_entries
          (id, organization_id, occurred_at, account, debit_minor, credit_minor, currency, reference_type, reference_id, description, idempotency_key)
-       VALUES ($1, $2, $3, 'deferred_revenue', $4, $5, 'USD', $6, $7, 'roll-forward test', $8)`,
-      [id, orgId, occurredAt, debit, credit, referenceType, id, `rollforward:${id}`],
+       VALUES ($1, $2, $3, 'deferred_revenue', $4, $5, $9, $6, $7, 'roll-forward test', $8)`,
+      [id, orgId, occurredAt, debit, credit, referenceType, id, `rollforward:${id}`, currency],
     );
     await insertLedger(`fled_test_roll_open_${suffix}`, 'payment', 0, 10000, openingAt);
     await insertLedger(`fled_test_roll_add_${suffix}`, 'payment', 0, 20000, currentAt);
     await insertLedger(`fled_test_roll_rec_${suffix}`, 'revenue_recognition', 5000, 0, currentAt);
     await insertLedger(`fled_test_roll_ref_${suffix}`, 'credit_note', 3000, 0, currentAt);
     await insertLedger(`fled_test_roll_other_${suffix}`, 'manual_adjustment', 1000, 0, currentAt);
+    await insertLedger(`fled_test_roll_ngn_open_${suffix}`, 'payment', 0, 158000, openingAt, 'NGN');
+    await insertLedger(`fled_test_roll_ngn_add_${suffix}`, 'payment', 0, 316000, currentAt, 'NGN');
+    await insertLedger(`fled_test_roll_ngn_rec_${suffix}`, 'revenue_recognition', 79000, 0, currentAt, 'NGN');
 
     const after = await getCommercialAnalytics(analyticsNow);
     const beforeRoll = baseline.deferredRevenueRollForward;
     const afterRoll = after.deferredRevenueRollForward;
-    assert.equal(afterRoll.openingDeferredUsdMinor - beforeRoll.openingDeferredUsdMinor, 10000);
-    assert.equal(afterRoll.additionsUsdMinor - beforeRoll.additionsUsdMinor, 20000);
-    assert.equal(afterRoll.recognizedUsdMinor - beforeRoll.recognizedUsdMinor, 5000);
+    assert.equal(afterRoll.openingDeferredUsdMinor - beforeRoll.openingDeferredUsdMinor, 10100);
+    assert.equal(afterRoll.additionsUsdMinor - beforeRoll.additionsUsdMinor, 20200);
+    assert.equal(afterRoll.recognizedUsdMinor - beforeRoll.recognizedUsdMinor, 5050);
     assert.equal(afterRoll.refundClearedUsdMinor - beforeRoll.refundClearedUsdMinor, 3000);
     assert.equal(afterRoll.otherAdjustmentsUsdMinor - beforeRoll.otherAdjustmentsUsdMinor, -1000);
-    assert.equal(afterRoll.closingDeferredUsdMinor - beforeRoll.closingDeferredUsdMinor, 21000);
+    assert.equal(afterRoll.closingDeferredUsdMinor - beforeRoll.closingDeferredUsdMinor, 21250);
     assert.equal(afterRoll.activeScheduleRemainingUsdMinor - beforeRoll.activeScheduleRemainingUsdMinor, 6000);
-    assert.equal(afterRoll.ledgerLessActiveSchedulesUsdMinor - beforeRoll.ledgerLessActiveSchedulesUsdMinor, 15000);
+    assert.equal(afterRoll.ledgerLessActiveSchedulesUsdMinor - beforeRoll.ledgerLessActiveSchedulesUsdMinor, 15250);
     assert.equal(afterRoll.activeScheduleCount - beforeRoll.activeScheduleCount, 1);
     assert.equal(afterRoll.periodLabel, beforeRoll.periodLabel);
+    const usdBefore = beforeRoll.byCurrency.find((row) => row.currency === 'USD');
+    const usdAfter = afterRoll.byCurrency.find((row) => row.currency === 'USD');
+    assert.ok(usdAfter);
+    assert.equal(usdAfter.openingMinor - (usdBefore?.openingMinor ?? 0), 10000);
+    assert.equal(usdAfter.additionsMinor - (usdBefore?.additionsMinor ?? 0), 20000);
+    assert.equal(usdAfter.recognizedMinor - (usdBefore?.recognizedMinor ?? 0), 5000);
+    assert.equal(usdAfter.refundClearedMinor - (usdBefore?.refundClearedMinor ?? 0), 3000);
+    assert.equal(usdAfter.otherAdjustmentsMinor - (usdBefore?.otherAdjustmentsMinor ?? 0), -1000);
+    assert.equal(usdAfter.closingMinor - (usdBefore?.closingMinor ?? 0), 21000);
+    const ngnBefore = beforeRoll.byCurrency.find((row) => row.currency === 'NGN');
+    const ngnAfter = afterRoll.byCurrency.find((row) => row.currency === 'NGN');
+    assert.ok(ngnAfter);
+    assert.equal(ngnAfter.openingMinor - (ngnBefore?.openingMinor ?? 0), 158000);
+    assert.equal(ngnAfter.additionsMinor - (ngnBefore?.additionsMinor ?? 0), 316000);
+    assert.equal(ngnAfter.recognizedMinor - (ngnBefore?.recognizedMinor ?? 0), 79000);
+    assert.equal(ngnAfter.closingMinor - (ngnBefore?.closingMinor ?? 0), 395000);
+    const orgBefore = beforeRoll.byOrganization.find((row) => row.organizationId === orgId);
+    const orgAfter = afterRoll.byOrganization.find((row) => row.organizationId === orgId);
+    assert.ok(orgAfter);
+    assert.equal(orgBefore, undefined);
+    assert.equal(orgAfter.organizationName, 'Roll-forward test');
+    assert.deepEqual(orgAfter.currencies, ['NGN', 'USD']);
+    assert.equal(orgAfter.openingDeferredUsdMinor, 10100);
+    assert.equal(orgAfter.additionsUsdMinor, 20200);
+    assert.equal(orgAfter.recognizedUsdMinor, 5050);
+    assert.equal(orgAfter.refundClearedUsdMinor, 3000);
+    assert.equal(orgAfter.otherAdjustmentsUsdMinor, -1000);
+    assert.equal(orgAfter.closingDeferredUsdMinor, 21250);
   } finally {
     await cleanupOrganization(orgId);
   }

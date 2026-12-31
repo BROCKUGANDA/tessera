@@ -18,6 +18,7 @@ These reports were consolidated from the repository root to keep the top level n
 | [Straight-line revenue recognition (2026-12-31)](./REVENUE_RECOGNITION_2026-12-31.md) | Subscription deferred-revenue schedule, lifecycle release worker, idempotency, cancellation and explicit accounting limits |
 | [Recognition settlement and deferred roll-forward (2026-12-31)](./RECOGNITION_SETTLEMENT_2026-12-31.md) | Credit-note tax/deferred/earned allocation and schedule adjustment, zero-pool settlement, and month-to-date deferred roll-forward analytics/UI |
 | [Purchased-credit recognition (2026-12-31)](./CREDIT_RECOGNITION_2026-12-31.md) | Per-lot credit deferred schedules, consumption/expiry recognition, usage-refund reversal and re-recognition |
+| [Deferred roll-forward breakdown (2026-12-31)](./DEFERRED_ROLLFORWARD_BREAKDOWN_2026-12-31.md) | Per-currency raw roll-forward, per-workspace USD-normalized roll-forward, admin visibility and verification |
 | [Business modules audit](./BUSINESS_MODULES_AUDIT.md) | Original commercial module gap plan (superseded by the hardening audit) |
 | [Security review (2026-12-31)](./SECURITY_REVIEW_2026-12-31.md) | Independent adversarial commercial-launch review (snapshot + final addendum) |
 | [Commercial readiness](./AUDIT_COMMERCIAL_READINESS.md) | Broad application hardening and residual prerequisites |

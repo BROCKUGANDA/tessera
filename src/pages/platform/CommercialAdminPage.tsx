@@ -2463,6 +2463,8 @@ export function CommercialAdminPage() {
                     activeScheduleCount: number;
                     completedScheduleCount: number;
                     cancelledScheduleCount: number;
+                    byCurrency?: Array<{ currency: string; openingMinor: number; additionsMinor: number; recognizedMinor: number; refundClearedMinor: number; otherAdjustmentsMinor: number; closingMinor: number }>;
+                    byOrganization?: Array<{ organizationId: string; organizationName: string; currencies: string[]; openingDeferredUsdMinor: number; additionsUsdMinor: number; recognizedUsdMinor: number; refundClearedUsdMinor: number; otherAdjustmentsUsdMinor: number; closingDeferredUsdMinor: number }>;
                     note: string;
                   };
                   return (
@@ -2474,6 +2476,30 @@ export function CommercialAdminPage() {
                         <p className="font-medium text-ink">Closing deferred revenue {formatCurrencyMinor(roll.closingDeferredUsdMinor, 'USD')}</p>
                         <p>Active schedule remaining {formatCurrencyMinor(roll.activeScheduleRemainingUsdMinor, 'USD')} · Ledger less active schedules {formatCurrencyMinor(roll.ledgerLessActiveSchedulesUsdMinor, 'USD')}</p>
                       </div>
+                      {(roll.byCurrency ?? []).length > 0 && (
+                        <div className="space-y-1 text-xs">
+                          <p className="font-medium text-ink">By currency (raw minor units)</p>
+                          {(roll.byCurrency ?? []).map((row) => (
+                            <div key={row.currency} className="flex flex-wrap justify-between gap-2 border-b border-line py-1 last:border-0">
+                              <span className="font-medium">{row.currency}</span>
+                              <span className="min-w-0 break-words">
+                                Opening {formatCurrencyMinor(row.openingMinor, row.currency)} · Additions {formatCurrencyMinor(row.additionsMinor, row.currency)} · Recognized {formatCurrencyMinor(-row.recognizedMinor, row.currency)} · Refund clearing {formatCurrencyMinor(-row.refundClearedMinor, row.currency)} · Other {formatCurrencyMinor(row.otherAdjustmentsMinor, row.currency)} · Closing {formatCurrencyMinor(row.closingMinor, row.currency)}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      {(roll.byOrganization ?? []).length > 0 && (
+                        <div className="space-y-1 text-xs">
+                          <p className="font-medium text-ink">By workspace (USD-normalized)</p>
+                          {(roll.byOrganization ?? []).map((row) => (
+                            <div key={row.organizationId} className="flex flex-wrap justify-between gap-2 border-b border-line py-1 last:border-0">
+                              <span className="min-w-0 break-words">{row.organizationName} <span className="text-ink-muted">({row.currencies.join(', ')})</span></span>
+                              <span className="min-w-0 break-words">Opening {formatCurrencyMinor(row.openingDeferredUsdMinor, 'USD')} · Additions {formatCurrencyMinor(row.additionsUsdMinor, 'USD')} · Recognized {formatCurrencyMinor(-row.recognizedUsdMinor, 'USD')} · Refund clearing {formatCurrencyMinor(-row.refundClearedUsdMinor, 'USD')} · Other {formatCurrencyMinor(row.otherAdjustmentsUsdMinor, 'USD')} · Closing {formatCurrencyMinor(row.closingDeferredUsdMinor, 'USD')}</span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
                       <p className="text-xs text-ink-muted">{roll.note}</p>
                     </>
                   );

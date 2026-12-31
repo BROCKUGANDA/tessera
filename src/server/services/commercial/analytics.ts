@@ -47,6 +47,28 @@ export interface MrrMovementSummary {
   note: string;
 }
 
+export interface DeferredRevenueRollForwardByCurrency {
+  currency: string;
+  openingMinor: number;
+  additionsMinor: number;
+  recognizedMinor: number;
+  refundClearedMinor: number;
+  otherAdjustmentsMinor: number;
+  closingMinor: number;
+}
+
+export interface DeferredRevenueRollForwardByOrganization {
+  organizationId: string;
+  organizationName: string;
+  currencies: string[];
+  openingDeferredUsdMinor: number;
+  additionsUsdMinor: number;
+  recognizedUsdMinor: number;
+  refundClearedUsdMinor: number;
+  otherAdjustmentsUsdMinor: number;
+  closingDeferredUsdMinor: number;
+}
+
 export interface DeferredRevenueRollForward {
   periodLabel: string;
   periodStart: string;
@@ -65,6 +87,8 @@ export interface DeferredRevenueRollForward {
   activeScheduleCount: number;
   completedScheduleCount: number;
   cancelledScheduleCount: number;
+  byCurrency: DeferredRevenueRollForwardByCurrency[];
+  byOrganization: DeferredRevenueRollForwardByOrganization[];
   note: string;
 }
 
@@ -118,7 +142,7 @@ export interface CommercialAnalytics {
 export async function getCommercialAnalytics(now: Date = new Date()): Promise<CommercialAnalytics> {
   const windowStart = new Date(now.getTime() - 30 * 86_400_000);
   const [orgs, subs, invoices, adjustments, aiCosts, usage, acquisition, health, ledger, addOnPurchases, contracts, commissions, wallets, cancellations, dunning, marketplacePurchases, movements, schedules] = await Promise.all([
-    db.select({ id: s.organizations.id, isDemo: s.organizations.isDemo }).from(s.organizations),
+    db.select({ id: s.organizations.id, name: s.organizations.name, isDemo: s.organizations.isDemo }).from(s.organizations),
     db.select().from(s.subscriptions).where(eq(s.subscriptions.isDemo, false)),
     db.select().from(s.invoices).where(eq(s.invoices.isDemo, false)),
     db.select().from(s.billingAdjustments).where(eq(s.billingAdjustments.isDemo, false)),
@@ -240,24 +264,79 @@ export async function getCommercialAnalytics(now: Date = new Date()): Promise<Co
   const deferredEntries = ledger.filter((entry) => entry.account === 'deferred_revenue' && realOrgIds.has(entry.organizationId));
   const deferredNetUsdMinor = (entry: typeof deferredEntries[number]) =>
     toUsdMinor(Number(entry.creditMinor || 0), entry.currency) - toUsdMinor(Number(entry.debitMinor || 0), entry.currency);
-  const openingDeferredUsdMinor = deferredEntries
-    .filter((entry) => entry.occurredAt < movementMonthStart)
-    .reduce((sum, entry) => sum + deferredNetUsdMinor(entry), 0);
-  const periodDeferredEntries = deferredEntries.filter((entry) => entry.occurredAt >= movementMonthStart && entry.occurredAt <= now);
-  const additionsUsdMinor = periodDeferredEntries
-    .filter((entry) => entry.referenceType === 'payment' || entry.referenceType === 'invoice')
-    .reduce((sum, entry) => sum + deferredNetUsdMinor(entry), 0);
-  const recognizedDeferredUsdMinor = periodDeferredEntries
-    .filter((entry) => entry.referenceType === 'revenue_recognition' || entry.referenceType === 'credit_recognition')
-    .reduce((sum, entry) => sum - deferredNetUsdMinor(entry), 0);
-  const refundClearedUsdMinor = periodDeferredEntries
-    .filter((entry) => entry.referenceType === 'credit_note')
-    .reduce((sum, entry) => sum - deferredNetUsdMinor(entry), 0);
-  const otherAdjustmentsUsdMinor = periodDeferredEntries
-    .filter((entry) => !['payment', 'invoice', 'revenue_recognition', 'credit_recognition', 'credit_note'].includes(entry.referenceType))
-    .reduce((sum, entry) => sum + deferredNetUsdMinor(entry), 0);
-  const closingDeferredUsdMinor =
-    openingDeferredUsdMinor + additionsUsdMinor + otherAdjustmentsUsdMinor - recognizedDeferredUsdMinor - refundClearedUsdMinor;
+  const computeDeferredRollForward = (
+    entries: typeof deferredEntries,
+    netMinor: (entry: typeof deferredEntries[number]) => number,
+  ) => {
+    const opening = entries.filter((entry) => entry.occurredAt < movementMonthStart).reduce((sum, entry) => sum + netMinor(entry), 0);
+    const period = entries.filter((entry) => entry.occurredAt >= movementMonthStart && entry.occurredAt <= now);
+    const additions = period
+      .filter((entry) => entry.referenceType === 'payment' || entry.referenceType === 'invoice')
+      .reduce((sum, entry) => sum + netMinor(entry), 0);
+    const recognized = period
+      .filter((entry) => entry.referenceType === 'revenue_recognition' || entry.referenceType === 'credit_recognition')
+      .reduce((sum, entry) => sum - netMinor(entry), 0);
+    const refundCleared = period
+      .filter((entry) => entry.referenceType === 'credit_note')
+      .reduce((sum, entry) => sum - netMinor(entry), 0);
+    const other = period
+      .filter((entry) => !['payment', 'invoice', 'revenue_recognition', 'credit_recognition', 'credit_note'].includes(entry.referenceType))
+      .reduce((sum, entry) => sum + netMinor(entry), 0);
+    return { opening, additions, recognized, refundCleared, other, closing: opening + additions + other - recognized - refundCleared };
+  };
+  const topLevelRollForward = computeDeferredRollForward(deferredEntries, deferredNetUsdMinor);
+  const openingDeferredUsdMinor = topLevelRollForward.opening;
+  const additionsUsdMinor = topLevelRollForward.additions;
+  const recognizedDeferredUsdMinor = topLevelRollForward.recognized;
+  const refundClearedUsdMinor = topLevelRollForward.refundCleared;
+  const otherAdjustmentsUsdMinor = topLevelRollForward.other;
+  const closingDeferredUsdMinor = topLevelRollForward.closing;
+
+  const entriesByCurrency = new Map<string, typeof deferredEntries>();
+  for (const entry of deferredEntries) {
+    const currency = (entry.currency || 'USD').toUpperCase();
+    const group = entriesByCurrency.get(currency) ?? [];
+    group.push(entry);
+    entriesByCurrency.set(currency, group);
+  }
+  const byCurrency: DeferredRevenueRollForwardByCurrency[] = [...entriesByCurrency.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([currency, entries]) => {
+      const roll = computeDeferredRollForward(entries, (entry) => Number(entry.creditMinor || 0) - Number(entry.debitMinor || 0));
+      return {
+        currency,
+        openingMinor: roll.opening,
+        additionsMinor: roll.additions,
+        recognizedMinor: roll.recognized,
+        refundClearedMinor: roll.refundCleared,
+        otherAdjustmentsMinor: roll.other,
+        closingMinor: roll.closing,
+      };
+    });
+
+  const orgNameById = new Map(orgs.map((org) => [org.id, org.name]));
+  const entriesByOrganization = new Map<string, typeof deferredEntries>();
+  for (const entry of deferredEntries) {
+    const group = entriesByOrganization.get(entry.organizationId) ?? [];
+    group.push(entry);
+    entriesByOrganization.set(entry.organizationId, group);
+  }
+  const byOrganization: DeferredRevenueRollForwardByOrganization[] = [...entriesByOrganization.entries()]
+    .map(([organizationId, entries]) => {
+      const roll = computeDeferredRollForward(entries, deferredNetUsdMinor);
+      return {
+        organizationId,
+        organizationName: orgNameById.get(organizationId) || organizationId,
+        currencies: [...new Set(entries.map((entry) => (entry.currency || 'USD').toUpperCase()))].sort(),
+        openingDeferredUsdMinor: roll.opening,
+        additionsUsdMinor: roll.additions,
+        recognizedUsdMinor: roll.recognized,
+        refundClearedUsdMinor: roll.refundCleared,
+        otherAdjustmentsUsdMinor: roll.other,
+        closingDeferredUsdMinor: roll.closing,
+      };
+    })
+    .sort((a, b) => Math.abs(b.closingDeferredUsdMinor) - Math.abs(a.closingDeferredUsdMinor) || a.organizationName.localeCompare(b.organizationName));
   const realSchedules = schedules.filter((schedule) => realOrgIds.has(schedule.organizationId));
   const activeScheduleRemainingUsdMinor = realSchedules
     .filter((schedule) => schedule.status === 'active')
@@ -279,7 +358,9 @@ export async function getCommercialAnalytics(now: Date = new Date()): Promise<Co
     activeScheduleCount: realSchedules.filter((schedule) => schedule.status === 'active').length,
     completedScheduleCount: realSchedules.filter((schedule) => schedule.status === 'completed').length,
     cancelledScheduleCount: realSchedules.filter((schedule) => schedule.status === 'cancelled').length,
-    note: 'Month-to-date deferred-revenue ledger roll-forward in USD-normalized minor units. Closing is the deferred_revenue ledger balance; active schedule remaining covers subscription schedules only, so the difference can include credit recognition schedules, legacy credit-pack/manual deferred balances, cancelled schedules, and FX normalization effects.',
+    byCurrency,
+    byOrganization,
+    note: 'Month-to-date deferred-revenue ledger roll-forward. Headline and workspace amounts are USD-normalized minor units; by-currency amounts are raw minor units in each currency and must not be summed across currencies. Closing is the deferred_revenue ledger balance; active schedule remaining covers subscription schedules only, so the difference can include credit recognition schedules, legacy credit-pack/manual deferred balances, cancelled schedules, and FX normalization effects.',
   };
 
   return {
