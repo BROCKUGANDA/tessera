@@ -532,7 +532,8 @@ export function createAgentsRouter(): Router {
         agentId: z.string().min(2),
         toolKey: z.string().min(2),
         query: z.string().max(200).optional().default(''),
-        humanApproved: z.boolean().optional(),
+        approvalPassword: z.string().max(200).optional(),
+        approvalCode: z.string().max(8).optional(),
       });
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) {
@@ -547,7 +548,8 @@ export function createAgentsRouter(): Router {
         agentId: parsed.data.agentId,
         toolKey: parsed.data.toolKey,
         query: parsed.data.query,
-        humanApproved: Boolean(parsed.data.humanApproved),
+        approvalPassword: parsed.data.approvalPassword,
+        approvalCode: parsed.data.approvalCode,
         correlationId: req.correlationId,
         isDemo: actor.isSandbox,
       });

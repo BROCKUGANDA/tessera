@@ -184,6 +184,9 @@ export function SettingsPage() {
   const [passkeys, setPasskeys] = useState<Array<{ id: string; deviceLabel: string; deviceType: string }>>([]);
   const [passkeysLoading, setPasskeysLoading] = useState(true);
   const [revoking, setRevoking] = useState<string | null>(null);
+  const [registeringPasskey, setRegisteringPasskey] = useState(false);
+  const [passkeyProof, setPasskeyProof] = useState('');
+  const [passkeyLabel, setPasskeyLabel] = useState('');
   const [mfaEnroll, setMfaEnroll] = useState<{ secret: string; otpauthUri: string } | null>(null);
   const [mfaCode, setMfaCode] = useState('');
   const [mfaBusy, setMfaBusy] = useState(false);
@@ -231,6 +234,67 @@ export function SettingsPage() {
       pushToast(err instanceof Error ? err.message : 'Unable to revoke passkey.');
     } finally {
       setRevoking(null);
+    }
+  };
+
+  const b64urlToBuf = (s: string) => {
+    const pad = s.length % 4 === 0 ? '' : '='.repeat(4 - (s.length % 4));
+    const b64 = s.replace(/-/g, '+').replace(/_/g, '/') + pad;
+    const bin = atob(b64);
+    const buf = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) buf[i] = bin.charCodeAt(i);
+    return buf.buffer as ArrayBuffer;
+  };
+  const bufToB64url = (buf: ArrayBuffer) => {
+    const bytes = new Uint8Array(buf);
+    let bin = '';
+    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  };
+
+  const registerPasskey = async () => {
+    if (!passkeyProof.trim()) { pushToast('Enter your current password or MFA code first.'); return; }
+    setRegisteringPasskey(true);
+    try {
+      const optsRes = await apiJson<any>('/api/v1/me/passkeys/register/options', {
+        method: 'POST',
+        body: JSON.stringify({ currentPassword: passkeyProof, code: passkeyProof }),
+      });
+      const opts = optsRes.options ?? optsRes;
+      const challenge = b64urlToBuf(opts.challenge);
+      const userIdBuf = b64urlToBuf(opts.user?.id ?? bufToB64url(new TextEncoder().encode('user').buffer as ArrayBuffer));
+      const publicKey: any = {
+        ...opts,
+        challenge,
+        user: { ...opts.user, id: userIdBuf },
+      };
+      const cred: any = await (navigator as any).credentials.create({ publicKey });
+      if (!cred) throw new Error('No credential returned.');
+      const attestationResponse = {
+        id: cred.id,
+        rawId: bufToB64url(cred.rawId),
+        response: {
+          clientDataJSON: bufToB64url(cred.response.clientDataJSON),
+          attestationObject: bufToB64url(cred.response.attestationObject),
+          transports: cred.response.getTransports ? cred.response.getTransports() : [],
+        },
+        clientExtensionResults: cred.getClientExtensionResults ? cred.getClientExtensionResults() : {},
+        type: cred.type,
+      };
+      await apiJson('/api/v1/me/passkeys/register/verify', {
+        method: 'POST',
+        body: JSON.stringify({ attestationResponse, deviceLabel: passkeyLabel || 'Passkey' }),
+      });
+      // refresh list
+      const res = await apiJson<{ passkeys: Array<{ id: string; deviceLabel: string; deviceType: string }> }>('/api/v1/me/passkeys');
+      setPasskeys(res.passkeys || []);
+      setPasskeyProof('');
+      setPasskeyLabel('');
+      pushToast('Passkey registered.');
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Unable to register passkey.');
+    } finally {
+      setRegisteringPasskey(false);
     }
   };
 
@@ -567,6 +631,7 @@ export function SettingsPage() {
           {passkeysLoading ? (
             <p className="text-xs text-ink-muted">Loading passkeys…</p>
           ) : (
+            <>
             <ul className="space-y-2">
               {passkeys.map((pk) => (
                 <li key={pk.id} className="flex items-center justify-between gap-2 rounded border border-salon-ivory/10 px-2 py-1.5">
@@ -576,6 +641,24 @@ export function SettingsPage() {
               ))}
               {passkeys.length === 0 && <p className="text-xs text-ink-muted">No passkeys registered.</p>}
             </ul>
+            <div className="mt-3 space-y-2">
+              <input
+                type="password"
+                value={passkeyProof}
+                onChange={(e) => setPasskeyProof(e.target.value)}
+                placeholder="Current password or MFA code (step-up)"
+                className="w-full rounded border border-salon-ivory/10 bg-transparent px-2 py-1.5 text-xs text-ink"
+              />
+              <input
+                type="text"
+                value={passkeyLabel}
+                onChange={(e) => setPasskeyLabel(e.target.value)}
+                placeholder="Device label (optional)"
+                className="w-full rounded border border-salon-ivory/10 bg-transparent px-2 py-1.5 text-xs text-ink"
+              />
+              <Button size="sm" onClick={() => void registerPasskey()} loading={registeringPasskey}>Register passkey</Button>
+            </div>
+            </>
           )}
         </Surface>
 

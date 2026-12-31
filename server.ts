@@ -34,9 +34,12 @@ import { createBillingRouter, createPaystackWebhookHandler } from './src/server/
 import { createCommercialAdminRouter } from './src/server/routes/commercialAdmin.ts';
 import { createResendWebhookHandler } from './src/server/routes/resendWebhook.ts';
 import { createEnterpriseRouter, createScimRouter } from './src/server/routes/enterprise.ts';
+import { createSamlRouter } from './src/server/routes/saml.ts';
+import { createOAuthCallbackRouter } from './src/server/routes/oauthCallback.ts';
 import { createWorkspaceRouter } from './src/server/routes/workspace.ts';
 import { createExtensionsRouter } from './src/server/routes/extensions.ts';
 import { createMfaRouter } from './src/server/routes/mfa.ts';
+import { auditMutationMiddleware } from './src/server/middleware/auditMutation.ts';
 import { createPasskeysRouter } from './src/server/routes/passkeys.ts';
 import { mfaEncryptionConfigured } from './src/server/services/mfaSecrets.ts';
 import { createRemoteTestAgentRouter } from './src/server/services/a2aGateway.ts';
@@ -613,10 +616,16 @@ async function start() {
     }
   };
 
-  // Mount the limiter and auth once, then compose the routers. Previously the
+  // SAML SSO endpoints (public — IdP-initiated POSTs have no session)
+  const samlRouter = createSamlRouter();
+  app.use('/api/auth/saml', samlRouter);
+  app.use('/saml', samlRouter);
+  app.use('/api/v1', createOAuthCallbackRouter());
+
+  // Mount the limiter and auth once, then compose the routers.
   // limiter/auth pair was repeated on every router mount, consuming one token
   // per skipped router (up to 11 tokens for requests handled by later routers).
-  app.use('/api/v1', requireAuthScoped, tenantWriteGate, subscriptionAccessGate);
+  app.use('/api/v1', requireAuthScoped, tenantWriteGate, subscriptionAccessGate, auditMutationMiddleware);
   app.use('/api/v1', createCoreRouter());
   app.use('/api/v1', createDiscoveryRouter());
   app.use('/api/v1', createIntroductionsRouter());

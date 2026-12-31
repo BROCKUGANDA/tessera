@@ -5,6 +5,7 @@ import * as s from '../../db/schema.ts';
 import { evaluatePolicy, type RoleKey } from '../../domain/policyEngine.ts';
 import { humanApprovalGate, taskBudgetGate } from '../../domain/edgeFallbacks.ts';
 import { appendAuditEvent } from './audit.ts';
+import { verifyPasskeyEnrollmentProof } from './passkeyEnrollment.ts';
 
 export interface McpToolDefinition {
   key: string;
@@ -58,6 +59,8 @@ export async function executeMcpTool(params: {
   agentId: string;
   toolKey: string;
   query: string;
+  approvalPassword?: string;
+  approvalCode?: string;
   humanApproved?: boolean;
   correlationId?: string;
   isDemo?: boolean;
@@ -126,10 +129,41 @@ export async function executeMcpTool(params: {
         eq(s.agentAuthorizations.scopeKey, params.toolKey),
       ),
     );
-  const toolAllowed = authRows[0]?.allowed === true;
+  const authRecord = authRows[0] ?? null;
+  const scopeRequiresHumanApproval = authRecord?.requiresHumanApproval === true;
+
+  // E-08: human approval is NEVER trusted from the client-supplied boolean.
+  // A human-only scope requires a server-verified step-up proof (password or
+  // TOTP) from the acting user before it may execute.
+  let humanApprovedVerified = false;
+  if (scopeRequiresHumanApproval) {
+    const [userRow] = await db
+      .select({
+        id: s.users.id,
+        mfaEnabled: s.users.mfaEnabled,
+        mfaSecret: s.users.mfaSecret,
+        passwordHash: s.users.passwordHash,
+        passwordSalt: s.users.passwordSalt,
+      })
+      .from(s.users)
+      .where(eq(s.users.id, params.userId))
+      .limit(1);
+    if (userRow) {
+      const proof = await verifyPasskeyEnrollmentProof(userRow, {
+        currentPassword: params.approvalPassword,
+        code: params.approvalCode,
+      });
+      humanApprovedVerified = proof.ok;
+    }
+  } else {
+    // Non-human-only scopes do not need approval; honour the gate as passing.
+    humanApprovedVerified = true;
+  }
+
+  const toolAllowed = authRecord?.allowed === true;
   const humanGate = humanApprovalGate(
-    authRows[0] ? { allowed: authRows[0].allowed, requiresHumanApproval: authRows[0].requiresHumanApproval } : null,
-    Boolean(params.humanApproved),
+    authRecord ? { allowed: authRecord.allowed, requiresHumanApproval: authRecord.requiresHumanApproval } : null,
+    humanApprovedVerified,
   );
 
   const decision = evaluatePolicy({
