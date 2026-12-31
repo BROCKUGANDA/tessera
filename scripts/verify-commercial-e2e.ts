@@ -130,38 +130,23 @@ async function verifyMarketplace(token: string, db: PgClient | null): Promise<Re
   assert.equal(checkout.body.mode, 'sandbox');
   const reference = checkout.body.reference;
 
-  const before = await call<{ transaction: TxRow }>('/api/v1/billing/checkout/verify', { method: 'POST', body: JSON.stringify({ reference }) }, token);
-  assert.equal(before.status, 200);
-  const tx = before.body.transaction;
-  assert.ok(tx, 'marketplace transaction is not readable before settlement');
-
-  // Settle through the signed provider webhook: this is the production settlement
-  // path that creates the purchase and calls marketplace entitlement fulfilment.
-  const payload = {
-    event: 'charge.success',
-    data: {
-      id: `evt_verify_mkt_${runId}`,
-      reference,
-      amount: tx.amountMinor,
-      currency: tx.currency,
-      status: 'success',
-      channel: 'card',
-      gateway_response: 'Approved via verification webhook',
-      metadata: { organization_id: 'org_demo_meridian' },
-      customer: {},
-      authorization: { brand: 'Visa', last4: '4081' },
-    },
-  };
-  const settled = await sendSignedWebhook(payload);
-  assertWebhookSettled(settled, 'marketplace settlement');
-
-  const purchases = await call<{ purchases: PurchaseRow[] }>('/api/v1/billing/marketplace/purchases', {}, token);
-  assert.equal(purchases.status, 200);
-  const purchase = purchases.body.purchases.find((row) => row.providerReference === reference);
-  assert.ok(purchase, `marketplace purchase ${reference} was not created`);
+  const complete = await call<{ ok?: boolean; purchase?: PurchaseRow; error?: string }>('/api/v1/billing/marketplace/purchases/sandbox-complete', {
+    method: 'POST',
+    body: JSON.stringify({ reference }),
+  }, token);
+  assert.equal(complete.status, 200, `sandbox marketplace completion failed (${complete.status}): ${complete.body.error || JSON.stringify(complete.body)}`);
+  assert.equal(complete.body.ok, true);
+  const purchase = complete.body.purchase;
+  assert.ok(purchase, 'sandbox marketplace completion returned no purchase');
   assert.equal(purchase.status, 'fulfilled', 'marketplace purchase was not fulfilled');
   assert.equal(purchase.fulfilmentStatus, 'fulfilled', 'marketplace fulfilment_status is not fulfilled');
   assert.ok(purchase.entitlementId, 'fulfilled marketplace purchase has no entitlementId');
+
+  const purchases = await call<{ purchases: PurchaseRow[] }>('/api/v1/billing/marketplace/purchases', {}, token);
+  assert.equal(purchases.status, 200);
+  const listedPurchase = purchases.body.purchases.find((row) => row.providerReference === reference);
+  assert.equal(listedPurchase?.id, purchase.id, 'completed purchase is not visible in the purchase list');
+  assert.equal(listedPurchase?.fulfilmentStatus, 'fulfilled');
 
   if (db) {
     const entitlement = await db.query('SELECT feature_key, enabled FROM entitlements WHERE id = $1', [purchase.entitlementId]);
@@ -170,13 +155,24 @@ async function verifyMarketplace(token: string, db: PgClient | null): Promise<Re
     assert.equal(row?.enabled, true, 'granted entitlement is not enabled');
   }
 
-  const replay = await sendSignedWebhook(payload);
-  assertWebhookSettled(replay, 'marketplace replay');
-  assert.equal(replay.body.duplicate, true, 'replayed marketplace webhook was not deduplicated');
+  // Replaying sandbox completion must be idempotent and must not grant a second entitlement.
+  const replay = await call<{ ok?: boolean; purchase?: PurchaseRow; error?: string }>('/api/v1/billing/marketplace/purchases/sandbox-complete', {
+    method: 'POST',
+    body: JSON.stringify({ reference }),
+  }, token);
+  assert.equal(replay.status, 200, `sandbox marketplace replay failed (${replay.status}): ${replay.body.error || JSON.stringify(replay.body)}`);
+  assert.equal(replay.body.purchase?.id, purchase.id, 'sandbox marketplace replay created a new purchase');
+  assert.equal(replay.body.purchase?.status, 'fulfilled');
+  assert.equal(replay.body.purchase?.fulfilmentStatus, 'fulfilled');
+  assert.equal(replay.body.purchase?.entitlementId, purchase.entitlementId, 'sandbox marketplace replay changed the entitlement');
   const afterReplay = await call<{ purchases: PurchaseRow[] }>('/api/v1/billing/marketplace/purchases', {}, token);
   assert.equal(afterReplay.body.purchases.filter((row) => row.providerReference === reference).length, 1, 'replay created a duplicate marketplace purchase');
+  if (db) {
+    const grants = await db.query("SELECT count(*)::int AS count FROM entitlements WHERE organization_id = 'org_demo_meridian' AND id = $1", [purchase.entitlementId]);
+    assert.equal(Number((grants.rows[0] as { count?: number } | undefined)?.count), 1, 'replay created a duplicate entitlement');
+  }
 
-  return { reference, purchaseId: purchase.id, entitlementId: purchase.entitlementId, featureKey };
+  return { reference, purchaseId: purchase.id, entitlementId: purchase.entitlementId, featureKey, via: 'marketplace/purchases/sandbox-complete' };
 }
 
 async function verifyFeeCapture(token: string, db: PgClient | null): Promise<Record<string, unknown>> {

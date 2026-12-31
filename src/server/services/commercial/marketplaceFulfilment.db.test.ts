@@ -9,7 +9,7 @@ import { db, pool, withSystemDb } from '../../../db/index.ts';
 import { tenantScope } from '../../../db/tenant.ts';
 import { fulfilMarketplacePurchaseInTransaction, revokeMarketplaceEntitlementInTransaction } from './marketplaceFulfilment.ts';
 import { resolveEntitlements } from './entitlements.ts';
-import { createPaystackWebhookHandler } from '../../routes/billing.ts';
+import { createBillingRouter, createPaystackWebhookHandler } from '../../routes/billing.ts';
 
 const dbTestsEnabled = process.env['TESSERA_DB_TESTS'] === '1';
 
@@ -195,5 +195,95 @@ test('marketplace entitlement fulfilment is idempotent, manual listings remain a
     else process.env['PAYSTACK_SECRET_KEY'] = previousSecret;
     if (previousWebhookSecret === undefined) delete process.env['PAYSTACK_WEBHOOK_SECRET'];
     else process.env['PAYSTACK_WEBHOOK_SECRET'] = previousWebhookSecret;
+  }
+});
+
+test('sandbox marketplace completion fulfils an entitlement purchase idempotently', { skip: !dbTestsEnabled }, async () => {
+  const suffix = `${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+  const orgId = `org_test_mkt_sandbox_${suffix}`;
+  const userId = `usr_test_mkt_sandbox_${suffix}`;
+  const listingId = `listing_test_mkt_sandbox_${suffix}`;
+  let server: Server | null = null;
+  try {
+    await pool.query(
+      `INSERT INTO organizations (id, slug, name, plan_tier, is_demo) VALUES ($1, $1, $2, 'free', true)`,
+      [orgId, `Sandbox marketplace ${suffix}`],
+    );
+    await pool.query(
+      `INSERT INTO users (id, uid, email, display_name) VALUES ($1, $1, $2, 'Sandbox Marketplace Admin')`,
+      [userId, `sandbox-mkt-${suffix}@example.test`],
+    );
+    await pool.query(
+      `INSERT INTO marketplace_listings (id, provider_key, name, price_minor, currency, status, fulfilment_mode, fulfilment_feature_key)
+       VALUES ($1, 'sandbox_verify', 'Sandbox entitlement listing', 1000, 'USD', 'approved', 'entitlement', 'apiKeysWebhooks')`,
+      [listingId],
+    );
+
+    const app = express();
+    app.use(express.json());
+    app.use((req, _res, next) => {
+      (req as unknown as { actor: unknown }).actor = {
+        organizationId: orgId,
+        userId,
+        displayName: 'Sandbox Marketplace Admin',
+        email: `sandbox-mkt-${suffix}@example.test`,
+        role: 'org_admin',
+        platformRole: 'user',
+        isSandbox: true,
+      };
+      next();
+    });
+    app.use(tenantScope());
+    app.use('/api/v1', createBillingRouter());
+    const started = await new Promise<{ server: Server; base: string }>((resolve) => {
+      const httpServer = app.listen(0, '127.0.0.1');
+      httpServer.once('listening', () => {
+        const { port } = httpServer.address() as AddressInfo;
+        resolve({ server: httpServer, base: `http://127.0.0.1:${port}` });
+      });
+    });
+    server = started.server;
+
+    const checkout = await fetch(`${started.base}/api/v1/billing/marketplace/listings/${listingId}/checkout`, { method: 'POST' });
+    const checkoutText = await checkout.text();
+    assert.equal(checkout.status, 201, `sandbox marketplace checkout failed: ${checkout.status} ${checkoutText}`);
+    const { reference } = JSON.parse(checkoutText) as { reference: string };
+
+    const complete = await fetch(`${started.base}/api/v1/billing/marketplace/purchases/sandbox-complete`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ reference }),
+    });
+    const completeText = await complete.text();
+    assert.equal(complete.status, 200, `sandbox marketplace completion failed: ${complete.status} ${completeText}`);
+    const completed = JSON.parse(completeText) as {
+      ok: boolean;
+      purchase: { id: string; status: string; fulfilmentStatus: string; entitlementId?: string | null };
+    };
+    assert.equal(completed.ok, true);
+    assert.equal(completed.purchase.status, 'fulfilled');
+    assert.equal(completed.purchase.fulfilmentStatus, 'fulfilled');
+    assert.ok(completed.purchase.entitlementId);
+    const entitlement = await pool.query('SELECT feature_key, enabled FROM entitlements WHERE id = $1', [completed.purchase.entitlementId]);
+    assert.deepEqual(entitlement.rows[0], { feature_key: 'apiKeysWebhooks', enabled: true });
+
+    const replay = await fetch(`${started.base}/api/v1/billing/marketplace/purchases/sandbox-complete`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ reference }),
+    });
+    assert.equal(replay.status, 200);
+    const replayed = (await replay.json()) as typeof completed;
+    assert.equal(replayed.purchase.id, completed.purchase.id);
+    assert.equal(replayed.purchase.status, 'fulfilled');
+    assert.equal(replayed.purchase.entitlementId, completed.purchase.entitlementId);
+    const grants = await pool.query(
+      'SELECT count(*)::int AS count FROM entitlements WHERE organization_id = $1 AND feature_key = $2',
+      [orgId, 'apiKeysWebhooks'],
+    );
+    assert.equal(grants.rows[0]?.count, 1, 'replaying sandbox completion must not grant a second entitlement');
+  } finally {
+    if (server) await new Promise<void>((resolve) => server!.close(() => resolve()));
+    await cleanup(orgId, [listingId]);
   }
 });

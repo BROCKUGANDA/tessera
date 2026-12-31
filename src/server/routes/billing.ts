@@ -2237,10 +2237,22 @@ export function createBillingRouter(): Router {
         await txDb.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`marketplace-purchase:${tx.reference}`}))`);
         await txDb.update(s.paystackTransactions).set({ status: 'success', paidAt: new Date(), gatewayResponse: 'Approved via sandbox marketplace checkout' }).where(eq(s.paystackTransactions.id, tx.id));
         const [existing] = await txDb.select().from(s.marketplacePurchases).where(eq(s.marketplacePurchases.providerReference, tx.reference)).limit(1);
-        if (existing) return existing;
-        const [inserted] = await txDb.insert(s.marketplacePurchases).values({ id: `mp_${crypto.randomBytes(6).toString('hex')}`, organizationId: actor.organizationId, listingId: listing.id, status: 'active', providerReference: tx.reference }).returning();
-        return inserted;
+        let row = existing;
+        if (!row) {
+          const [inserted] = await txDb.insert(s.marketplacePurchases).values({ id: `mp_${crypto.randomBytes(6).toString('hex')}`, organizationId: actor.organizationId, listingId: listing.id, status: 'active', providerReference: tx.reference }).returning();
+          row = inserted;
+        }
+        // Sandbox purchases must grant the same entitlement as a settled live
+        // purchase. Fulfilment is idempotent, so a replay also repairs an
+        // earlier sandbox purchase that was left active/unfulfilled.
+        if (row) {
+          await fulfilMarketplacePurchaseInTransaction(txDb, row.id, actor.userId ?? null);
+          const [refreshed] = await txDb.select().from(s.marketplacePurchases).where(eq(s.marketplacePurchases.id, row.id)).limit(1);
+          if (refreshed) row = refreshed;
+        }
+        return row;
       });
+      if (!purchase) throw new Error('Marketplace purchase row was not created.');
       await appendAuditEvent({ organizationId: actor.organizationId, actorUserId: actor.userId, actorLabel: actor.displayName, action: 'billing.marketplace_purchase_settled', resourceType: 'marketplace_purchase', resourceId: purchase.id, summary: `Sandbox marketplace purchase ${listing.name}.`, correlationId: req.correlationId, isDemo: true });
       res.json({ ok: true, purchase });
     } catch (err) {
