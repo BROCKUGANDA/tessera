@@ -9,3 +9,27 @@ coverage/
 .idea/
 .local/
 .sisyphus/
+
+# Internal-only material kept on local disks/ops backups, never published in
+# new public-repo revisions. Git history is intentionally not rewritten.
+.aistudio/
+.junie/
+docs/audits/
+docs/launch/
+docs/commercial-readiness/*
+!docs/commercial-readiness/evidence/
+docs/commercial-readiness/evidence/*
+!docs/commercial-readiness/evidence/engineering/
+docs/commercial-readiness/evidence/engineering/*
+!docs/commercial-readiness/evidence/engineering/sbom.cdx.json
+docs/OPERATIONS_RUNBOOK.md
+docs/CLOUDFLARE_DNS.md
+docs/RENDER_DEPLOY.md
+docs/SELF_HOSTED_RUNNERS.md
+docs/RELEASING.md
+docs/STAGING_BENCHMARK_2026-12-31.md
+docs/CONCURRENCY_AND_CAPACITY.md
+docs/SECURITY_THREAT_MODEL.md
+docs/IMPLEMENTATION_ROADMAP.md
+docs/EXPANSION_V2_ROADMAP.md
+docs/PRODUCT_REQUIREMENTS.md
