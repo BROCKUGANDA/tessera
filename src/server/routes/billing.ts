@@ -998,6 +998,38 @@ export function createBillingRouter(): Router {
       const recurringSettlementCurrency = recurringCurDef.paystackSupported ? recurringQuote.currency : 'USD';
       const recurringSettlementAmountMinor = recurringCurDef.paystackSupported ? recurringQuote.totalMinor : recurringQuote.totalUsd * 100;
       const planCode = await ensurePaystackPlan({ name: paystackPlanName({ organizationId: actor.organizationId, planKey: quote.planKey as PlanKey, billingCycle: quote.billingCycle, totalSeats: quote.totalSeats, addonKeys: quote.addonKeys, currency: settlementCurrency, amountMinor: recurringSettlementAmountMinor }), interval: quote.billingCycle === 'annual' ? 'annually' : 'monthly', amountMinor: recurringSettlementAmountMinor, currency: settlementCurrency });
+      // R3-C-11: persist the local transaction before calling Paystack. A fast
+      // charge.success webhook can arrive before initialize returns; it must find
+      // the row by reference instead of being acknowledged as orphaned.
+      const [preTx] = await db
+        .insert(s.paystackTransactions)
+        .values({
+          id: `ptx_${crypto.randomBytes(6).toString('hex')}`,
+          organizationId: actor.organizationId,
+          userId: actor.userId,
+          reference,
+          planKey: quote.planKey,
+          billingCycle: quote.billingCycle,
+          currency: settlementCurrency,
+          amountMinor: settlementAmountMinor,
+          amountUsd: quote.totalUsd,
+          extraSeats: quote.extraSeats,
+          addons: quote.addonKeys,
+          promoCode: quote.promoCode,
+          discountMinor: quote.discountMinor,
+          channel: d.channel,
+          status: 'initializing',
+          mode: 'live',
+          gatewayResponse: 'Awaiting Paystack initialization',
+          idempotencyKey,
+          isDemo: false,
+        })
+        .onConflictDoNothing()
+        .returning();
+      if (!preTx) {
+        res.status(409).json({ error: 'A checkout with this idempotency key is already in progress.', code: 'IDEMPOTENCY_CONFLICT' });
+        return;
+      }
       const init = await getPaymentProvider('paystack').createCheckout({
         email: customerEmail,
         amountMinor: settlementAmountMinor,
@@ -1020,41 +1052,25 @@ export function createBillingRouter(): Router {
         },
       });
 
-      const [tx] = await db
-        .insert(s.paystackTransactions)
-        .values({
-          id: `ptx_${crypto.randomBytes(6).toString('hex')}`,
-          organizationId: actor.organizationId,
-          userId: actor.userId,
-          reference: init.reference,
-          planKey: quote.planKey,
-          billingCycle: quote.billingCycle,
-          currency: settlementCurrency,
-          amountMinor: settlementAmountMinor,
-          amountUsd: quote.totalUsd,
-          extraSeats: quote.extraSeats,
-          addons: quote.addonKeys,
-          promoCode: quote.promoCode,
-          discountMinor: quote.discountMinor,
-          channel: d.channel,
+      await db
+        .update(s.paystackTransactions)
+        .set({
           status: 'initialized',
-          mode: 'live',
           authorizationUrl: init.authorizationUrl,
           accessCode: init.accessCode,
           gatewayResponse: 'Initialized with Paystack',
-          idempotencyKey,
-          isDemo: false,
         })
-        .onConflictDoNothing()
-        .returning();
+        .where(and(eq(s.paystackTransactions.id, preTx.id), eq(s.paystackTransactions.status, 'initializing')));
+      // If a fast webhook already advanced the row, return its current state.
+      const [tx] = await db.select().from(s.paystackTransactions).where(eq(s.paystackTransactions.id, preTx.id)).limit(1);
       if (!tx) {
-        res.status(409).json({ error: 'A checkout with this idempotency key is already in progress.', code: 'IDEMPOTENCY_CONFLICT' });
+        res.status(500).json({ error: 'Checkout transaction disappeared after initialization.' });
         return;
       }
 
       res.status(201).json({
         mode: 'live',
-        reference: init.reference,
+        reference,
         authorizationUrl: init.authorizationUrl,
         accessCode: init.accessCode,
         transaction: tx,
