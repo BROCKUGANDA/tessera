@@ -138,9 +138,20 @@ export const SITE_ORIGIN = 'https://tessera.aiazimara.com';
 export const SITE_NAME = 'Tessera by AI Azimara';
 export const FOUNDER_EMAIL = 'founder@aiazimara.com';
 
+declare const __PUBLIC_FOUNDER_EMAIL__: string | undefined;
+
 /** Routed founder inbox: env reroute (FOUNDER_EMAIL / SUPPORT_OPS_EMAIL) wins over
  *  the compile-time default so ops reroutes reach every mailto and refusal copy. */
 export function founderContactEmail(): string {
+  // Vite injects the build-time public contact email into both the SSR and
+  // browser bundles. Reading process.env here at SSR time made the server
+  // render the configured inbox while the browser rendered the fallback,
+  // which produced React hydration error #418 on every page containing this
+  // address. The env fallback remains for Node-only callers and tests.
+  if (typeof __PUBLIC_FOUNDER_EMAIL__ === 'string') {
+    const bundled = __PUBLIC_FOUNDER_EMAIL__.trim();
+    if (bundled) return bundled;
+  }
   if (typeof process === 'undefined' || !process.env) return FOUNDER_EMAIL;
   const raw = process.env['FOUNDER_EMAIL'] || process.env['SUPPORT_OPS_EMAIL'] || FOUNDER_EMAIL;
   return String(raw ?? '').trim() || FOUNDER_EMAIL;

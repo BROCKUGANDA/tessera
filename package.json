@@ -28,6 +28,7 @@
     "smoke:views": "node scripts/smoke-views.mjs",
     "verify:dsar-e2e": "npx --yes tsx scripts/verify-dsar-e2e.ts",
     "verify:commercial": "npx --yes tsx scripts/verify-commercial-e2e.ts",
+    "perf:lighthouse": "node scripts/lighthouse-audit.mjs",
     "security:scan": "node scripts/check-secrets.mjs",
     "sbom": "npm sbom --omit=dev --sbom-format=cyclonedx > docs/commercial-readiness/evidence/engineering/sbom.cdx.json",
     "check": "npm run lint && npm test && npm run build"

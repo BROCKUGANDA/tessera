@@ -12,6 +12,13 @@ export default defineConfig(({mode}) => {
   // server-only BETTER_AUTH_API_KEY is never exposed to the browser bundle.
   const env = loadEnv(mode, process.cwd(), '');
   const identifyUrl = (env.BETTER_AUTH_IDENTIFY_URL || process.env.BETTER_AUTH_IDENTIFY_URL || '').trim();
+  const publicFounderEmail = (
+    env.FOUNDER_EMAIL ||
+    env.SUPPORT_OPS_EMAIL ||
+    process.env.FOUNDER_EMAIL ||
+    process.env.SUPPORT_OPS_EMAIL ||
+    'founder@aiazimara.com'
+  ).trim() || 'founder@aiazimara.com';
   if (identifyUrl) {
     const identifyProblem = validateProjectScopedIdentifyUrl(identifyUrl);
     if (identifyProblem) {
@@ -27,6 +34,7 @@ export default defineConfig(({mode}) => {
     define: {
       __BETTER_AUTH_IDENTIFY_URL__: JSON.stringify(identifyUrl),
       __BUILD_YEAR__: JSON.stringify(new Date().getUTCFullYear()),
+      __PUBLIC_FOUNDER_EMAIL__: JSON.stringify(publicFounderEmail),
     },
     plugins: [
       react(),
