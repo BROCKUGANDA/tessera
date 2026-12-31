@@ -50,6 +50,25 @@ export async function processDunningAttempts(now: Date = new Date(), d: DbLike =
     .where(and(eq(s.dunningAttempts.status, 'scheduled'), lte(s.dunningAttempts.scheduledAt, now)));
   let processed = 0;
   for (const attempt of due) {
+    // Recovery/expiry guard: attempts are scheduled while past_due, but the
+    // subscription may since have recovered (active), been cancelled, or
+    // expired (unpaid). Firing "payment recovery" reminders for those would
+    // be wrong customer comms, so resolve stale attempts silently instead.
+    // (transitionSubscription also resolves eagerly on past_due→active; this
+    // guard covers direct-update recovery paths such as provider webhooks.)
+    const [subscription] = await d
+      .select({ status: s.subscriptions.status })
+      .from(s.subscriptions)
+      .where(eq(s.subscriptions.id, attempt.subscriptionId))
+      .limit(1);
+    if (!subscription || subscription.status !== 'past_due') {
+      await d
+        .update(s.dunningAttempts)
+        .set({ status: 'resolved', executedAt: now, error: null })
+        .where(eq(s.dunningAttempts.id, attempt.id));
+      processed += 1;
+      continue;
+    }
     const provider = getPaymentProvider('paystack');
     let status = 'awaiting_customer';
     let error: string | null = null;

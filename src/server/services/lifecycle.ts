@@ -14,7 +14,7 @@ import { trialWindowEndsAt } from '../../domain/subscriptionAccess.ts';
 import { cleanupSharedSecurityState } from './securityStateMaintenance.ts';
 import { transitionSubscription, applyScheduledChanges } from './commercial/subscriptionEngine.ts';
 import { getActivePlanVersion } from './commercial/catalog.ts';
-import { processDunningAttempts } from './commercial/dunning.ts';
+import { processDunningAttempts, scheduleDunning } from './commercial/dunning.ts';
 import { expireCredits } from './commercial/credits.ts';
 import { computeCustomerHealthScores } from './commercial/health.ts';
 import { sweepAutoTopups } from './commercial/autoTopup.ts';
@@ -466,6 +466,9 @@ export async function runLifecycleJobs(now: Date = new Date(), purgesEnabled: bo
         }
         if (sub.status === 'active' && !sub.cancelAtPeriodEnd && renewsAt.getTime() <= now.getTime()) {
           await transitionSubscription({ subscriptionId: sub.id, to: 'past_due', reason: 'Paid period ended without a recorded renewal', actorLabel: 'Lifecycle worker', dbInstance: sys });
+          // Period-end expiry without a recorded renewal takes the same
+          // dunning path as a provider payment-failure webhook.
+          await scheduleDunning({ organizationId: sub.organizationId, subscriptionId: sub.id, invoiceId: null, now });
           result.billingTransitions += 1;
           continue;
         }

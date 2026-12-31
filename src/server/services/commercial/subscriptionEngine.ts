@@ -52,6 +52,14 @@ export async function transitionSubscription(input: TransitionInput): Promise<ty
       .set(patch)
       .where(eq(s.subscriptions.id, current.id))
       .returning();
+    // Recovery resolves pending dunning immediately: reminders scheduled
+    // while past_due must not fire for a subscription that is active again.
+    // (Inline update to avoid a dunning→provider→paystack import cycle.)
+    if (input.to === 'active' && current.status === 'past_due') {
+      await tx.update(s.dunningAttempts)
+        .set({ status: 'resolved', executedAt: now, error: null })
+        .where(and(eq(s.dunningAttempts.subscriptionId, current.id), eq(s.dunningAttempts.status, 'scheduled')));
+    }
     await recordSubscriptionMovement(tx, {
       previous: current,
       next: updated,
