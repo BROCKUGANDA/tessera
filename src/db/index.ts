@@ -211,19 +211,12 @@ export async function withSystemDb<T>(fn: (database: NodePgDatabase<typeof schem
       await adminClient.end().catch(() => undefined);
     }
   }
-  // Fallback (no admin credentials): app-role client under the narrow bypass role with
-  // tenant RLS left ON (fail closed cross-tenant) instead of any platform_admin grant.
-  const client = await pool.connect();
-  try {
-    await client.query('SET ROLE app_bypass').catch(() => undefined);
-    await client.query('RESET app.tenant_id').catch(() => undefined);
-    const sysDb = drizzle(client, { schema });
-    const sysCtx: TenantRequestContext = { client, db: sysDb, tenantId: null, platformAdmin: true };
-    return await tenantAls.run(sysCtx, () => fn(sysDb));
-  } finally {
-    try { await client.query('RESET ROLE'); } catch { /* gone */ }
-    client.release();
-  }
+  // R3-I-06: do not pretend a cross-tenant system operation succeeded under the
+  // narrow app_bypass role (it has no policy arm for most tables, so updates are
+  // silent no-ops). Fail closed and make the missing admin credentials explicit.
+  throw new Error(
+    'withSystemDb requires SQL_ADMIN_USER/SQL_ADMIN_PASSWORD; refusing the silent app_bypass fallback.',
+  );
 }
 
 /**

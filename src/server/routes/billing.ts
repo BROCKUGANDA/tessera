@@ -358,6 +358,15 @@ export function createPaystackWebhookHandler() {
               return { status: 502, body: { received: true, rejected: true, error: 'Charge amount does not match the initialized transaction; retryable webhook error recorded.' } };
             }
             await activateSubscriptionFromTransaction(tx.id, { actorLabel: 'Paystack Webhook', channel: String(data['channel'] || tx.channel), gatewayResponse: String(data['gateway_response'] || 'Webhook charge.success'), cardBrand: webhookString(auth['brand']) || webhookString(auth['card_type']) || null, cardLast4: webhookString(auth['last4']) || null, cardBank: webhookString(auth['bank']) || null, customerCode: webhookString(customer['customer_code']) || null });
+          } else if (reference) {
+            // R3-C-12: never silently accept a paid charge that matched no local
+            // transaction or subscription. Surface it for reconciliation.
+            const safeRef = reference.slice(0, 120);
+            console.error(`Orphan Paystack charge.success ${safeRef}: matched no local transaction or subscription.`);
+            fireAndForget('orphan-charge-founder', () =>
+              sendOpsNotificationEmail(supportOpsEmail(), 'Orphan Paystack charge.success', safeRef, [['Reference', safeRef], ['Amount', `${currency} ${paid}`]], 'Paid webhook matched no local transaction; investigate and reconcile manually.'),
+            );
+            return { status: 200, body: { received: true, unmatched: true } };
           }
         } else if (eventType === 'subscription.create' && resolved.organizationId) {
           const subCode = webhookString(data['subscription_code']); const token = webhookString(data['email_token']); const next = webhookString(data['next_payment_date']); const nextDate = next && !Number.isNaN(new Date(next).getTime()) ? new Date(next) : null;
