@@ -15,6 +15,7 @@ import { Button, useToast } from '../../components/ui';
 import { useAuth } from '../../lib/auth';
 import { demoSandboxEnabled } from '../../lib/sandboxFlag';
 import { founderContactEmail } from '../../seo/site';
+import { BILLING_PLANS } from '../../domain/billingAndTools.ts';
 
 const HOME_FAQS = [
   {
@@ -31,7 +32,7 @@ const HOME_FAQS = [
   },
   {
     q: 'How much does Tessera cost?',
-    a: 'Professional is $95/month (1 seat), Team $490/month (15 seats), Network $1,400/month (50 seats). Enterprise is custom-quote only - contact sales for a custom quote. Annual billing saves 20%. Every plan includes clear monthly usage allowances and Tessera never sells introduction priority.',
+    a: `Professional is $${BILLING_PLANS.professional.monthlyUsd}/month (${BILLING_PLANS.professional.includedSeats} seat), Team $${BILLING_PLANS.team.monthlyUsd}/month (${BILLING_PLANS.team.includedSeats} seats), Network $${BILLING_PLANS.network.monthlyUsd}/month (${BILLING_PLANS.network.includedSeats} seats). Enterprise is custom-quote only - contact sales for a custom quote. Annual billing saves 20%. Every plan includes clear monthly usage allowances and Tessera never sells introduction priority.`,
   },
   {
     q: 'How do I contact the founder?',
@@ -100,12 +101,22 @@ const AUDIENCES = [
   },
 ];
 
-const PLANS = [
-  { name: 'Professional', price: '$95', unit: '/ month', seats: '1 seat', note: 'For independent founders, advisors, and principals.' },
-  { name: 'Team', price: '$490', unit: '/ month', seats: 'Up to 15 seats', note: 'Shared org graph with private-by-default boundaries.' },
-  { name: 'Network', price: '$1,400', unit: '/ month', seats: 'Up to 50 seats', note: 'For funds, accelerators, and curated member guilds.' },
-  { name: 'Enterprise', price: 'Custom', unit: 'quote', seats: 'Up to 250 seats', note: 'Dedicated governance, SSO/SCIM readiness, and retention controls - contact sales.' },
-];
+const PLANS = (['professional', 'team', 'network'] as const).map((key) => {
+  const plan = BILLING_PLANS[key];
+  return {
+    name: plan.name,
+    price: `$${(plan.monthlyUsd ?? 0).toLocaleString('en-US')}`,
+    unit: '/ month',
+    seats: key === 'professional' ? '1 seat' : `Up to ${plan.includedSeats} seats`,
+    note: plan.tagline,
+  };
+}).concat([{
+  name: 'Enterprise',
+  price: 'Custom',
+  unit: 'quote',
+  seats: `Up to ${BILLING_PLANS.enterprise.includedSeats} seats`,
+  note: 'Dedicated governance, SSO/SCIM readiness, and retention controls - contact sales.',
+}]);
 
 export function HomePage() {
   const [revealStage, setRevealStage] = useState<'before' | 'after'>('before');
