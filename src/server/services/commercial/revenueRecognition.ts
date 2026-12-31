@@ -107,6 +107,8 @@ export interface CreditNoteRecognitionSettlement {
   scheduleId: string | null;
 }
 
+export type CreditNoteAllocationPolicy = 'standard' | 'goodwill';
+
 /**
  * Allocate a credit-note refund against tax payable and, when a recognition
  * schedule exists, unearned deferred revenue before already-earned revenue.
@@ -131,6 +133,15 @@ export async function settleCreditNoteRecognitionInTransaction(
     amountMinor: number;
     cumulativeCreditedBeforeMinor: number;
     occurredAt?: Date;
+    /**
+     * 'standard' (default): cash refunds/disputes — service settles unearned
+     * deferred first, then earned revenue, and the schedule is reduced.
+     * 'goodwill': ex-gratia credits where service continues unchanged — the
+     * service portion posts to the refunds contra account and the schedule
+     * is left untouched, so future straight-line recognition is unaffected.
+     * Tax allocation is identical under both policies.
+     */
+    allocationPolicy?: CreditNoteAllocationPolicy;
   },
 ): Promise<CreditNoteRecognitionSettlement> {
   const amount = Math.max(0, Math.round(input.amountMinor));
@@ -161,6 +172,17 @@ export async function settleCreditNoteRecognitionInTransaction(
       residualRevenueReversedMinor: serviceAmount,
       revenueReversedMinor: serviceAmount,
       scheduleId: null,
+    };
+  }
+
+  if (input.allocationPolicy === 'goodwill') {
+    return {
+      taxReversedMinor,
+      deferredReversedMinor: 0,
+      earnedRevenueReversedMinor: 0,
+      residualRevenueReversedMinor: serviceAmount,
+      revenueReversedMinor: serviceAmount,
+      scheduleId: schedule.id,
     };
   }
 

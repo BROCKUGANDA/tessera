@@ -5,7 +5,7 @@ import { db } from '../../../db/index.ts';
 import * as s from '../../../db/schema.ts';
 import { calculateTax, type TaxConfiguration } from '../../../domain/commercial/tax.ts';
 import { postLedgerEvent } from './ledger.ts';
-import { createRevenueRecognitionScheduleInTransaction, resolveManualInvoiceServicePeriod, settleCreditNoteRecognitionInTransaction } from './revenueRecognition.ts';
+import { createRevenueRecognitionScheduleInTransaction, resolveManualInvoiceServicePeriod, settleCreditNoteRecognitionInTransaction, type CreditNoteAllocationPolicy } from './revenueRecognition.ts';
 import { getPaymentProvider } from './paystackProvider.ts';
 
 export interface InvoiceItemInput {
@@ -226,6 +226,12 @@ export interface IssueCreditNoteInput {
   reason: string;
   actor?: string | null;
   sourceRef?: string | null;
+  /**
+   * 'standard' (default) for cash refunds/disputes; 'goodwill' for ex-gratia
+   * credits where service continues unchanged (service portion to the
+   * refunds contra account, recognition schedule untouched).
+   */
+  allocationPolicy?: CreditNoteAllocationPolicy;
 }
 
 export async function issueCreditNote(input: IssueCreditNoteInput): Promise<typeof s.creditNotes.$inferSelect> {
@@ -235,6 +241,8 @@ export async function issueCreditNote(input: IssueCreditNoteInput): Promise<type
 export async function issueCreditNoteInTransaction(tx: Parameters<Parameters<typeof db.transaction>[0]>[0], input: IssueCreditNoteInput): Promise<typeof s.creditNotes.$inferSelect> {
   const amount = Math.round(input.amountMinor);
   if (!Number.isFinite(amount) || amount <= 0) throw new Error('Credit note amount must be positive.');
+  const allocationPolicy: CreditNoteAllocationPolicy = input.allocationPolicy ?? 'standard';
+  if (allocationPolicy !== 'standard' && allocationPolicy !== 'goodwill') throw new Error('Credit note allocation policy must be standard or goodwill.');
   const sourceRef = input.sourceRef?.trim() || null;
   const [invoice] = await tx.select().from(s.invoices).where(eq(s.invoices.id, input.invoiceId)).limit(1).for('update');
   if (!invoice) throw new Error('Invoice not found.');
@@ -265,6 +273,7 @@ export async function issueCreditNoteInTransaction(tx: Parameters<Parameters<typ
     invoice,
     amountMinor: amount,
     cumulativeCreditedBeforeMinor: credited,
+    allocationPolicy,
   });
   const seq = firstSequenceValue(await tx.execute(sql`SELECT nextval('public.credit_note_number_seq')::int AS n`));
   const [row] = await tx
@@ -278,6 +287,7 @@ export async function issueCreditNoteInTransaction(tx: Parameters<Parameters<typ
       currency: invoice.currency,
       reason: input.reason,
       status: 'issued',
+      allocationPolicy,
       taxReversedMinor: settlement.taxReversedMinor,
       deferredReversedMinor: settlement.deferredReversedMinor,
       revenueReversedMinor: settlement.revenueReversedMinor,

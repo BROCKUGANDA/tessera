@@ -268,3 +268,70 @@ test('manual invoice creates a recognition schedule that releases straight-line 
     await cleanupOrganization(orgId);
   }
 });
+
+test('goodwill credit notes post to the refunds contra without touching the schedule; standard notes still settle unearned first', { skip: !dbTestsEnabled }, async () => {
+  const suffix = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const orgId = `org_test_goodwill_${suffix}`;
+  const subId = `sub_test_goodwill_${suffix}`;
+  const invoiceId = `inv_test_goodwill_${suffix}`;
+  const now = new Date();
+  try {
+    await pool.query(`INSERT INTO organizations (id, slug, name, plan_tier) VALUES ($1, $1, 'Goodwill policy test', 'pro')`, [orgId]);
+    await pool.query(
+      `INSERT INTO subscriptions (id, organization_id, plan_key, plan_name, billing_cycle, status, monthly_price_usd, currency, seat_limit, seats_used)
+       VALUES ($1, $2, 'pro', 'Pro', 'monthly', 'active', 100, 'USD', 5, 1)`,
+      [subId, orgId],
+    );
+    await pool.query(
+      `INSERT INTO invoices (id, organization_id, invoice_number, amount_usd, currency, amount_minor, plan_name, billing_cycle, status, period_label, subtotal_minor, tax_minor, amount_paid_minor, amount_due_minor, paystack_reference, is_demo)
+       VALUES ($1, $2, $3, 115, 'USD', 11500, 'Pro', 'monthly', 'paid', 'test', 10000, 1500, 11500, 0, $4, false)`,
+      [invoiceId, orgId, `INV-TEST-GOODWILL-${suffix}`, `TSR-PAY-GOODWILL-${suffix}`],
+    );
+    await pool.query(
+      `INSERT INTO revenue_recognition_schedules
+         (id, organization_id, invoice_id, subscription_id, currency, total_deferred_minor, recognized_minor, period_start, period_end, status)
+       VALUES ($1, $2, $3, $4, 'USD', 10000, 5000, $5, $6, 'active')`,
+      [`revsched_goodwill_${suffix}`, orgId, invoiceId, subId, new Date(now.getTime() - 15 * 86_400_000), new Date(now.getTime() + 15 * 86_400_000)],
+    );
+    const scheduleState = async () => {
+      const { rows } = await pool.query(
+        `SELECT total_deferred_minor::text AS total, recognized_minor::text AS recognized, status FROM revenue_recognition_schedules WHERE invoice_id = $1`,
+        [invoiceId],
+      );
+      return rows[0] as { total: string; recognized: string; status: string };
+    };
+
+    await assert.rejects(
+      withSystemDb(() => issueCreditNote({ invoiceId, amountMinor: 100, reason: 'Bad policy', allocationPolicy: 'bogus' as never })),
+      /allocation policy/i,
+      'unknown allocation policies are rejected',
+    );
+
+    const goodwill = await withSystemDb(() => issueCreditNote({
+      invoiceId, amountMinor: 2300, reason: 'Goodwill credit; service continues unchanged', sourceRef: `goodwill:${suffix}`, allocationPolicy: 'goodwill',
+    }));
+    assert.equal(goodwill.allocationPolicy, 'goodwill', 'policy is persisted on the credit note');
+    assert.equal(Number(goodwill.taxReversedMinor), 300, 'tax allocation is identical under goodwill');
+    assert.equal(Number(goodwill.deferredReversedMinor), 0, 'goodwill does not clear unearned deferred');
+    assert.equal(Number(goodwill.revenueReversedMinor), 2000, 'service portion reports as refunds-contra amount');
+    assert.deepEqual(await scheduleState(), { total: '10000', recognized: '5000', status: 'active' }, 'goodwill leaves the schedule untouched');
+    const goodwillLedger = await pool.query(
+      `SELECT account, debit_minor::text AS debit, credit_minor::text AS credit FROM financial_ledger_entries WHERE reference_id = $1 ORDER BY account`,
+      [goodwill.id],
+    );
+    assert.deepEqual(goodwillLedger.rows, [
+      { account: 'cash', debit: '0', credit: '2300' },
+      { account: 'refunds', debit: '2000', credit: '0' },
+      { account: 'tax_payable', debit: '300', credit: '0' },
+    ]);
+
+    const standard = await withSystemDb(() => issueCreditNote({
+      invoiceId, amountMinor: 2300, reason: 'Partial refund', sourceRef: `standard:${suffix}`,
+    }));
+    assert.equal(standard.allocationPolicy, 'standard', 'default policy is standard');
+    assert.equal(Number(standard.deferredReversedMinor), 2000, 'standard notes still settle unearned first');
+    assert.deepEqual(await scheduleState(), { total: '8000', recognized: '5000', status: 'active' });
+  } finally {
+    await cleanupOrganization(orgId);
+  }
+});

@@ -2321,6 +2321,7 @@ export const creditNotes = pgTable('credit_notes', {
   currency: text('currency').notNull().default('USD'),
   reason: text('reason').notNull().default(''),
   status: text('status').notNull().default('issued'),
+  allocationPolicy: text('allocation_policy').notNull().default('standard'), // standard | goodwill
   taxReversedMinor: bigint('tax_reversed_minor', { mode: 'number' }).notNull().default(0),
   deferredReversedMinor: bigint('deferred_reversed_minor', { mode: 'number' }).notNull().default(0),
   revenueReversedMinor: bigint('revenue_reversed_minor', { mode: 'number' }).notNull().default(0),
