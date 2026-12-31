@@ -329,13 +329,13 @@ export function createCoreRouter(): Router {
       const actor = req.actor!;
       const [allIntents, allMatches, allIntros, allTasks, allAgents, allNotifs, allPeople] =
         await Promise.all([
-          db.select().from(s.intents).where(eq(s.intents.organizationId, actor.organizationId)).orderBy(desc(s.intents.createdAt)),
+          db.select().from(s.intents).where(eq(s.intents.organizationId, actor.organizationId)).orderBy(desc(s.intents.createdAt)).limit(500),
           db.select().from(s.matchCandidates).where(eq(s.matchCandidates.organizationId, actor.organizationId)).orderBy(desc(s.matchCandidates.compositeScore)).limit(6),
-          db.select().from(s.introductionProposals).where(eq(s.introductionProposals.organizationId, actor.organizationId)).orderBy(desc(s.introductionProposals.updatedAt)),
+          db.select().from(s.introductionProposals).where(eq(s.introductionProposals.organizationId, actor.organizationId)).orderBy(desc(s.introductionProposals.updatedAt)).limit(500),
           db.select().from(s.agentTasks).where(eq(s.agentTasks.organizationId, actor.organizationId)).orderBy(desc(s.agentTasks.createdAt)).limit(6),
-          db.select().from(s.agents).where(eq(s.agents.organizationId, actor.organizationId)),
+          db.select().from(s.agents).where(eq(s.agents.organizationId, actor.organizationId)).limit(200),
           db.select().from(s.notifications).where(eq(s.notifications.userId, actor.userId)).orderBy(desc(s.notifications.createdAt)).limit(5),
-          db.select({ id: s.people.id, industry: s.people.industry, visibilityScope: s.people.visibilityScope }).from(s.people).where(eq(s.people.organizationId, actor.organizationId)),
+          db.select({ id: s.people.id, industry: s.people.industry, visibilityScope: s.people.visibilityScope }).from(s.people).where(eq(s.people.organizationId, actor.organizationId)).limit(1000),
         ]);
 
       const activeIntents = allIntents.filter((i) => i.status === 'active');
@@ -894,7 +894,7 @@ export function createCoreRouter(): Router {
       const actor = req.actor!;
       const [rels, ppl, cos] = await Promise.all([
         db.select().from(s.relationships).where(eq(s.relationships.organizationId, actor.organizationId)),
-        db.select().from(s.people).where(eq(s.people.organizationId, actor.organizationId)),
+        db.select().from(s.people).where(eq(s.people.organizationId, actor.organizationId)).limit(1000),
         db.select().from(s.companies).where(eq(s.companies.organizationId, actor.organizationId)),
       ]);
       const pMap = new Map(ppl.map((p) => [p.id, p]));
@@ -1021,7 +1021,7 @@ export function createCoreRouter(): Router {
         db.select().from(s.agentTasks).where(eq(s.agentTasks.organizationId, actor.organizationId)),
         db.select().from(s.intents).where(eq(s.intents.organizationId, actor.organizationId)),
         db.select().from(s.consentRecords).where(eq(s.consentRecords.organizationId, actor.organizationId)),
-        db.select().from(s.people).where(eq(s.people.organizationId, actor.organizationId)),
+        db.select().from(s.people).where(eq(s.people.organizationId, actor.organizationId)).limit(1000),
       ]);
 
       const completed = intros.filter((i) => ['introduction_active', 'meeting_scheduled', 'completed'].includes(i.state)).length;

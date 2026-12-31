@@ -130,6 +130,7 @@ export function createWorkspaceRouter(): Router {
         .set({ ...parsed.data, updatedAt: new Date() })
         .where(and(eq(s.introTemplates.id, parsedParams.data.id), eq(s.introTemplates.organizationId, actor.organizationId)))
         .returning();
+      if (!updated) { res.status(404).json({ error: 'Template not found.' }); return; }
       res.json({ template: updated });
     } catch {
       res.status(500).json({ error: 'Unable to update template.' });
@@ -181,9 +182,11 @@ export function createWorkspaceRouter(): Router {
         res.status(400).json({ error: firstFieldMessage(parsedParams.error, 'Invalid template.') });
         return;
       }
-      await db
+      const deleted = await db
         .delete(s.introTemplates)
-        .where(and(eq(s.introTemplates.id, parsedParams.data.id), eq(s.introTemplates.organizationId, req.actor!.organizationId)));
+        .where(and(eq(s.introTemplates.id, parsedParams.data.id), eq(s.introTemplates.organizationId, req.actor!.organizationId)))
+        .returning({ id: s.introTemplates.id });
+      if (deleted.length === 0) { res.status(404).json({ error: 'Template not found.' }); return; }
       res.json({ ok: true });
     } catch {
       res.status(500).json({ error: 'Unable to delete template.' });
@@ -268,6 +271,7 @@ export function createWorkspaceRouter(): Router {
         .set(parsed.data)
         .where(and(eq(s.meetings.id, parsedParams.data.id), eq(s.meetings.organizationId, req.actor!.organizationId)))
         .returning();
+      if (!updated) { res.status(404).json({ error: 'Meeting not found.' }); return; }
       res.json({ meeting: updated });
     } catch {
       res.status(500).json({ error: 'Unable to update meeting.' });
@@ -282,9 +286,11 @@ export function createWorkspaceRouter(): Router {
         res.status(400).json({ error: firstFieldMessage(parsedParams.error, 'Invalid meeting.') });
         return;
       }
-      await db
+      const deleted = await db
         .delete(s.meetings)
-        .where(and(eq(s.meetings.id, parsedParams.data.id), eq(s.meetings.organizationId, req.actor!.organizationId)));
+        .where(and(eq(s.meetings.id, parsedParams.data.id), eq(s.meetings.organizationId, req.actor!.organizationId)))
+        .returning({ id: s.meetings.id });
+      if (deleted.length === 0) { res.status(404).json({ error: 'Meeting not found.' }); return; }
       res.json({ ok: true });
     } catch {
       res.status(500).json({ error: 'Unable to delete meeting.' });
@@ -404,6 +410,7 @@ export function createWorkspaceRouter(): Router {
           ),
         )
         .returning();
+      if (!updated) { res.status(404).json({ error: 'Task not found.' }); return; }
       res.json({ task: updated });
     } catch {
       res.status(500).json({ error: 'Unable to update task.' });
@@ -419,7 +426,7 @@ export function createWorkspaceRouter(): Router {
         res.status(400).json({ error: firstFieldMessage(parsedParams.error, 'Invalid task.') });
         return;
       }
-      await db
+      const deleted = await db
         .delete(s.followUpTasks)
         .where(
           and(
@@ -427,7 +434,9 @@ export function createWorkspaceRouter(): Router {
             eq(s.followUpTasks.organizationId, actor.organizationId),
             eq(s.followUpTasks.ownerUserId, actor.userId),
           ),
-        );
+        )
+        .returning({ id: s.followUpTasks.id });
+      if (deleted.length === 0) { res.status(404).json({ error: 'Task not found.' }); return; }
       res.json({ ok: true });
     } catch {
       res.status(500).json({ error: 'Unable to delete task.' });

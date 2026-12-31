@@ -35,7 +35,6 @@ import { createResendWebhookHandler } from './src/server/routes/resendWebhook.ts
 import { createEnterpriseRouter, createScimRouter } from './src/server/routes/enterprise.ts';
 import { createWorkspaceRouter } from './src/server/routes/workspace.ts';
 import { createExtensionsRouter } from './src/server/routes/extensions.ts';
-import { createCollaborationRouter } from './src/server/routes/collaboration.ts';
 import { createMfaRouter } from './src/server/routes/mfa.ts';
 import { createPasskeysRouter } from './src/server/routes/passkeys.ts';
 import { mfaEncryptionConfigured } from './src/server/services/mfaSecrets.ts';
@@ -599,7 +598,6 @@ async function start() {
   app.use('/api/v1', createEnterpriseRouter());
   app.use('/api/v1', createWorkspaceRouter());
   app.use('/api/v1', createExtensionsRouter());
-  app.use('/api/v1', createCollaborationRouter());
   app.use('/api/v1', createMfaRouter());
 
   // JSON 404 for unknown API paths
