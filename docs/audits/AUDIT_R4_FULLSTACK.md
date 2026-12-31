@@ -1,7 +1,7 @@
 # R4 Full-Stack Audit — SSR/CSR, Billing, Auth, and Production Operations
 
 **Date:** 2026-12-31  
-**Baseline deployed:** `da7c93e` (Render `tessera`, Frankfurt, `https://tessera.aiazimara.com`)  
+**Baseline deployed:** `da7c93e`; final audit deploy `c608c98` (Render `tessera`, Frankfurt, deploy `dep-dcqrvgr7oqqc7398i55g`, `https://tessera.aiazimara.com`)  
 **Audit scope:** public SSR/CSR surface, auth/session, RBAC/tenant isolation, billing, introductions/consent, discovery/matching, agents/A2A/MCP/webhooks, workspace/org/platform features, operations/deploy.
 
 ## Gate results
@@ -23,6 +23,7 @@
 | Production `smoke:prod` | PASS | health, status, OpenAPI, webhook/SCIM/platform auth, headers |
 | Production `smoke-views --prod` | PASS | 1192 checks, 0 failures |
 | Production `verify-rls` | PASS | 129 tables, 0 failures (admin baseline: table owner `portfolio`; runtime: `tessera_app`) |
+| Final Render deploy `c608c98` | PASS | `dep-dcqrvgr7oqqc7398i55g`; pre-deploy migrations/RLS passed; production logs free of rate-limit/webhook SQL errors |
 
 ## Critical production findings fixed
 

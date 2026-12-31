@@ -1,7 +1,7 @@
 # R4 Edge-Case Audit — Concurrency, Time, State, Input, Authz, Dependency, Fallback
 
 **Date:** 2026-12-31  
-**Baseline:** `da7c93e` deployed to Render; audit fixes committed on top.  
+**Baseline:** `da7c93e` deployed to Render; final audit deploy `c608c98` (`dep-dcqrvgr7oqqc7398i55g`).  
 **Method:** re-run the eight R3 edge-case probe groups against the current tree with local Postgres on `55432` (`tessera_app` runtime role for RLS proof), live local production-mode server on `3301`, and production smoke checks.
 
 ## Probe matrix
@@ -57,3 +57,5 @@
 - Live Paystack money movement, external IdP/SCIM directory, offsite disaster recovery, independent penetration test, and SOC 2 evidence remain external verification items.
 - GitHub Actions CI is blocked by the repository account's billing lock (not a code failure); local CI-equivalent gates pass.
 - `E-06` DB-down health shape remains a static-code verification in this pass.
+- Final local verification: 169/169 DB tests, `verify-ssr` 46/46, `smoke-views --prod` 1469/0, `smoke-prod` 7/7, DSAR 12/12, commercial sandbox E2E pass, RLS 129 tables/0 failures.
+- Final production verification (`c608c98`): `verify-ssr` 47/47, `smoke-prod` 7/7, `smoke-views --prod` 1192/0, RLS 129 tables/0 failures.
