@@ -7,7 +7,7 @@ import { AppFrame, AppProviders } from './App';
  * Render a public route to an HTML string. Only PUBLIC_ROUTES are sent here;
  * authenticated app/auth/checkout routes remain CSR.
  */
-export async function render(url: string): Promise<string> {
+export async function render(url: string, initialPublicCatalog?: unknown): Promise<string> {
   return new Promise((resolve, reject) => {
     let settled = false;
     let html = '';
@@ -31,7 +31,7 @@ export async function render(url: string): Promise<string> {
     const { pipe } = renderToPipeableStream(
       <AppProviders>
         <StaticRouter location={url}>
-          <AppFrame />
+          <AppFrame initialPublicCatalog={initialPublicCatalog} />
         </StaticRouter>
       </AppProviders>,
       {

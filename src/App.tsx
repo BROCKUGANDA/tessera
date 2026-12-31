@@ -19,6 +19,7 @@ import { PublicShell } from './components/layout/PublicShell';
 import { SeoManager } from './components/layout/SeoManager';
 import { CookieNotice } from './components/layout/CookieNotice';
 import { HomePage } from './pages/public/HomePage';
+import { PublicCatalogProvider, readInjectedPublicCatalog } from './lib/publicCatalog';
 const AboutPage = lazy(() => import('./pages/public/SubPages').then((m) => ({ default: m.AboutPage })));
 const AudiencePage = lazy(() => import('./pages/public/SubPages').then((m) => ({ default: m.AudiencePage })));
 const CookiePolicyPage = lazy(() => import('./pages/public/SubPages').then((m) => ({ default: m.CookiePolicyPage })));
@@ -448,24 +449,25 @@ export function AppRoutes() {
  * server markup (AutostartHandler and CookieNotice render nothing until their
  * effects run, so they are safe — and required — on both sides).
  */
-export function AppFrame() {
+export function AppFrame({ initialPublicCatalog }: { initialPublicCatalog?: unknown } = {}) {
   return (
-    <>
+    <PublicCatalogProvider value={initialPublicCatalog ?? null}>
       <SeoManager />
       <AutostartHandler />
-      <Suspense fallback={<LoadingScreen label="Loading room…" />}>
+      <Suspense fallback={<LoadingScreen label="Loading room..." />}>
         <AppRoutes />
       </Suspense>
       <CookieNotice />
-    </>
+    </PublicCatalogProvider>
   );
 }
 
 export default function App() {
+  const initialPublicCatalog = readInjectedPublicCatalog();
   return (
     <AppProviders>
       <BrowserRouter>
-        <AppFrame />
+        <AppFrame initialPublicCatalog={initialPublicCatalog} />
       </BrowserRouter>
     </AppProviders>
   );

@@ -21,6 +21,7 @@ import {
   type PlanKey,
 } from '../../domain/billingAndTools';
 import { founderContactEmail } from '../../seo/site';
+import { useInitialPublicCatalog } from '../../lib/publicCatalog';
 import {
   PlanValueList,
   buildComparisonGroups,
@@ -672,14 +673,16 @@ function RefundPolicyNote() {
 }
 
 export function PricingPage() {
+  const initialCatalog = useInitialPublicCatalog<PublicCatalog>();
   const [billingCycle, setBillingCycle] = useState<BillingCycle>('annual');
   const [currency, setCurrency] = useState<CurrencyCode>('USD');
-  const [catalog, setCatalog] = useState<PublicCatalog | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [catalog, setCatalog] = useState<PublicCatalog | null>(initialCatalog);
+  const [loading, setLoading] = useState(!initialCatalog);
   const [error, setError] = useState<string | null>(null);
   const [mobilePlanKey, setMobilePlanKey] = useState<PlanKey | null>(null);
 
   useEffect(() => {
+    if (initialCatalog) return;
     let cancelled = false;
     (async () => {
       try {
@@ -696,7 +699,7 @@ export function PricingPage() {
       }
     })();
     return () => { cancelled = true; };
-  }, []);
+  }, [initialCatalog]);
 
   const plans = catalog?.plans ?? [];
   const currencies = catalog?.currencies ?? [];

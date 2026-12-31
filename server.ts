@@ -81,7 +81,20 @@ const requireAuthScoped = (req: AuthedRequest, res: Response, next: NextFunction
 };
 const IS_PROD = process.env['NODE_ENV'] === 'production';
 
-type SsrRenderer = (url: string) => Promise<string>;
+type SsrRenderer = (url: string, initialPublicCatalog?: unknown) => Promise<string>;
+
+/**
+ * Adds the pricing catalog as a non-executable JSON data block so the client
+ * hydrates the pricing page with the same plans the server rendered. This
+ * removes the loading-placeholder-to-content layout shift without any inline
+ * executable script (and remains compatible with the strict script CSP).
+ */
+function injectPublicCatalogData(html: string, catalog: unknown): string {
+  const json = JSON.stringify(catalog).replace(/</g, '\\u003c');
+  const tag = `<script id="__TESSERA_PUBLIC_CATALOG__" type="application/json">${json}</script>`;
+  const index = html.toLowerCase().lastIndexOf('</body>');
+  return index >= 0 ? `${html.slice(0, index)}${tag}${html.slice(index)}` : `${html}${tag}`;
+}
 let productionSsrRendererPromise: Promise<SsrRenderer | null> | null = null;
 
 /** Lazy-load the built SSR bundle from dist/server (never exposed as static files). */
@@ -865,19 +878,27 @@ async function start() {
         return;
       }
       let appHtml = '';
+      const publicCatalog = req.path === '/pricing' && pricingPlans
+        ? {
+            plans: pricingPlans,
+            currencies: await listCurrencyRates().catch(() => []),
+            addons: await getAddonCatalog().catch(() => []),
+          }
+        : undefined;
       if (isPublicSsrRoute(req.path)) {
         try {
-          const mod = (await vite.ssrLoadModule('/src/entry-server.tsx')) as { render?: (url: string) => Promise<string> };
-          if (typeof mod.render === 'function') appHtml = await mod.render(req.originalUrl);
+          const mod = (await vite.ssrLoadModule('/src/entry-server.tsx')) as { render?: (url: string, initialPublicCatalog?: unknown) => Promise<string> };
+          if (typeof mod.render === 'function') appHtml = await mod.render(req.originalUrl, publicCatalog);
         } catch (err) {
           const corr = (req as { correlationId?: string }).correlationId || 'no-corr';
           console.error(`[${corr}] SSR render failed for ${req.path}; serving CSR shell:`, err instanceof Error ? err.message : err);
         }
       }
+      const html = injectAppHtml(injectSeoIntoHtml(transformed, req.path, pricingPlans), appHtml);
       res
         .status(200)
         .set({ 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' })
-        .end(injectAppHtml(injectSeoIntoHtml(transformed, req.path, pricingPlans), appHtml));
+        .end(publicCatalog ? injectPublicCatalogData(html, publicCatalog) : html);
     });
     app.use(vite.middlewares);
   } else {
@@ -911,20 +932,28 @@ async function start() {
     app.use(missingStaticAssetMiddleware());
     app.get('*', async (req, res) => {
       const pricingPlans = req.path === '/' || req.path === '/pricing' ? await listPublicPlans().catch(() => undefined) : undefined;
+      const publicCatalog = req.path === '/pricing' && pricingPlans
+        ? {
+            plans: pricingPlans,
+            currencies: await listCurrencyRates().catch(() => []),
+            addons: await getAddonCatalog().catch(() => []),
+          }
+        : undefined;
       let appHtml = '';
       if (isPublicSsrRoute(req.path)) {
         try {
           const render = await loadProductionSsrRenderer();
-          if (render) appHtml = await render(req.originalUrl);
+          if (render) appHtml = await render(req.originalUrl, publicCatalog);
         } catch (err) {
           const corr = (req as { correlationId?: string }).correlationId || 'no-corr';
           console.error(`[${corr}] SSR render failed for ${req.path}; serving CSR shell:`, err instanceof Error ? err.message : err);
         }
       }
+      const html = injectAppHtml(injectSeoIntoHtml(indexTemplate, req.path, pricingPlans), appHtml);
       res
         .status(200)
         .set({ 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache, must-revalidate' })
-        .send(injectAppHtml(injectSeoIntoHtml(indexTemplate, req.path, pricingPlans), appHtml));
+        .send(publicCatalog ? injectPublicCatalogData(html, publicCatalog) : html);
     });
   }
 
