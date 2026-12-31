@@ -67,6 +67,25 @@ lock, which is external to this repository.
    The `actions-runner` registration token expires quickly; it is only needed
    for `config.sh` and is not the same as a GitHub PAT.
 
+### Adding more runners (scale-out)
+
+Jobs queue on a single runner (observed queue waits of 10+ minutes behind
+`commercial-db`). To add instances `tessera-upcloud-2` … `-5` on this host:
+
+```bash
+sudo bash scripts/add-runners.sh          # defaults to 4 extra runners
+sudo COUNT=2 bash scripts/add-runners.sh  # start with two, then add more
+```
+
+The script loops the parameterized `setup-self-hosted-runner.sh` with a fresh
+registration token per runner (minted via `gh` when available, else
+`RUNNER_TOKEN`), each in its own `/opt/actions-runner-<n>` directory with the
+same `upcloud,tessera` labels and its own systemd service. **Capacity
+warning:** the host has 4 vCPU / 8 GB shared with the staging services;
+five concurrent `commercial-db` jobs (each an `initdb` cluster + full suite)
+will contend heavily and can OOM. Add runners incrementally and watch
+`free -h`, load, and per-runner busy states before scaling to five.
+
 ## CI workflow
 
 `.github/workflows/ci.yml` targets:
