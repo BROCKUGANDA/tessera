@@ -51,6 +51,7 @@ import { founderOpsRoutingAmbiguous, parseTrustProxy, validateNumericEnv, valida
 import { createLocalAuthRouter } from './src/server/routes/localAuth.ts';
 import { fireAndForget, isEmailConfigured, sendComplianceRequestConfirmationEmail, sendContactConfirmationEmail, sendContactInquiryEmail, sendOpsNotificationEmail, supportOpsEmail } from './src/server/services/email.ts';
 import { getSitemapXml, injectAppHtml, injectSeoIntoHtml, isPublicSsrRoute } from './src/seo/site.ts';
+import { missingStaticAssetMiddleware } from './src/server/staticAssets.ts';
 import { startRetryConsumer } from './src/server/services/agentTaskRetry.ts';
 import { ensureEmailOutboxPoller } from './src/server/services/emailOutbox.ts';
 import { startLifecycleScheduler } from './src/server/services/lifecycle.ts';
@@ -856,6 +857,10 @@ async function start() {
         },
       }),
     );
+    // Never answer a missing asset with the SPA shell: a 200 text/html response
+    // for a deleted hashed chunk surfaces as "Failed to fetch dynamically
+    // imported module" in the browser. Return a non-cacheable 404 instead.
+    app.use(missingStaticAssetMiddleware());
     app.get('*', async (req, res) => {
       const pricingPlans = req.path === '/' || req.path === '/pricing' ? await listPublicPlans().catch(() => undefined) : undefined;
       let appHtml = '';

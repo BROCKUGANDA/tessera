@@ -23,6 +23,7 @@ import {
   X,
 } from 'lucide-react';
 import { getInitials } from '../../lib/format';
+import { isChunkLoadError } from '../../lib/chunkLoadRecovery';
 
 // ---------------------------------------------------------------------------
 // Button
@@ -745,12 +746,16 @@ export function Stepper({ steps, current, className }: { steps: string[]; curren
 
 export class ErrorBoundary extends Component<
   { children: ReactNode },
-  { hasError: boolean; message: string }
+  { hasError: boolean; message: string; staleChunk: boolean }
 > {
-  state = { hasError: false, message: '' };
+  state = { hasError: false, message: '', staleChunk: false };
 
   static getDerivedStateFromError(error: Error) {
-    return { hasError: true, message: error.message || 'An unexpected interface error occurred.' };
+    return {
+      hasError: true,
+      message: error.message || 'An unexpected interface error occurred.',
+      staleChunk: isChunkLoadError(error),
+    };
   }
 
   componentDidCatch(error: Error, info: ErrorInfo) {
@@ -766,8 +771,14 @@ export class ErrorBoundary extends Component<
       return (
         <div className="flex min-h-screen items-center justify-center bg-canvas p-6">
           <Surface className="max-w-md space-y-4">
-            <h1 className="font-display text-2xl text-ink">Unable to render this view</h1>
-            <p className="text-sm leading-relaxed text-ink-muted">{this.state.message}</p>
+            <h1 className="font-display text-2xl text-ink">
+              {this.state.staleChunk ? 'A new version of Tessera is available' : 'Unable to render this view'}
+            </h1>
+            <p className="text-sm leading-relaxed text-ink-muted">
+              {this.state.staleChunk
+                ? 'This tab is running an earlier build. Reload to load the current workspace.'
+                : this.state.message}
+            </p>
             <Button onClick={() => window.location.reload()}>Reload workspace</Button>
           </Surface>
         </div>
