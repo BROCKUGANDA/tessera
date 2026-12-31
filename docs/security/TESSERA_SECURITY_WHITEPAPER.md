@@ -114,7 +114,7 @@ Authorization is enforced in three layers:
 
 ### 4.3 Encryption and secret handling
 
-- **In transit:** Public traffic is HTTPS-only (Cloudflare HTTP→HTTPS 301 and HSTS `max-age=31536000; includeSubDomains`; CSP includes `upgrade-insecure-requests`). Production configuration requires an encrypted PostgreSQL connection (`SQL_SSL` must be `require`, `verify-ca` or `verify-full`; the app refuses to boot with `false`/missing). Render's internal Postgres endpoint uses TLS 1.3 with a self-signed certificate, so production runs `require` (encrypted on the private network, no CA chain verification); environments with a verifiable CA/hostname should use `verify-full` with `SQL_SSL_CA`. Node TLS clients are pinned to TLS 1.2 minimum. Outbound webhooks, A2A requests and OAuth traffic are HTTPS-only with certificate verification, DNS-pinned SSRF guards and timeouts; OAuth callbacks refuse redirects.
+- **In transit:** Public traffic is HTTPS-only (Cloudflare HTTP→HTTPS 301 and HSTS `max-age=63072000; includeSubDomains; preload`, eligible for browser preload-list submission; CSP includes `upgrade-insecure-requests`). Production configuration requires an encrypted PostgreSQL connection (`SQL_SSL` must be `require`, `verify-ca` or `verify-full`; the app refuses to boot with `false`/missing). Render's internal Postgres endpoint uses TLS 1.3 with a self-signed certificate, so production runs `require` (encrypted on the private network, no CA chain verification); environments with a verifiable CA/hostname should use `verify-full` with `SQL_SSL_CA`. Node TLS clients are pinned to TLS 1.2 minimum. Outbound webhooks, A2A requests and OAuth traffic are HTTPS-only with certificate verification, DNS-pinned SSRF guards and timeouts; OAuth callbacks refuse redirects.
 - **At rest:** Render-managed PostgreSQL storage encryption (provider contract/retention to be evidenced separately). Application-level **AES-256-GCM** (v2 envelopes use HKDF-SHA256 per-purpose keys and AAD binding) protects: TOTP seeds (`users.mfa_secret`, `mfa_pending_secret`); outbound webhook signing secrets (`webhook_endpoints.signing_secret`, `previous_signing_secret`); remote-agent OAuth client secrets (`remote_agents.oauth_client_secret`); email-outbox bodies (`email_outbox.html_body`/`text_body`, with row+part AAD and bodies cleared on send/dead-letter); and saved Paystack credentials (`payment_methods.provider_method_ref_enc`, `subscriptions.paystack_email_token_enc`, with non-reversible SHA-256 lookup hashes so equality lookups keep working). Password and high-entropy bearer tokens (API keys, SCIM tokens, invitations) are hashed, not encrypted. Legacy v1/raw envelopes are dual-read during upgrade and migrated by rotation/backfill scripts.
 - **Secrets:** provider secrets are injected through environment variables, not committed to source. Production requires distinct MFA/webhook encryption keys at boot; optional `DATA_ENCRYPTION_KEY` separates general data-at-rest keys from webhook keys, falling back to the webhook key when unset. Secret scanning runs as a CI/local gate.
 - **Payment data:** Tessera stores provider references and billing metadata; raw card data is not stored. Reusable card authorization references are encrypted at rest, and payment confirmation is verified server-side. No PAN or CVV is stored.
@@ -241,13 +241,7 @@ These controls are covered by domain and adversarial privacy tests, including co
 
 ### 9.3 Release evidence
 
-Current audit evidence is stored in:
-
-- `docs/audits/AUDIT_R4_FULLSTACK.md`
-- `docs/audits/AUDIT_R4_EDGE_CASES.md`
-- `docs/SECURITY_THREAT_MODEL.md`
-- `docs/commercial-readiness/evidence/`
-- `.sisyphus/audit/r3-consolidated.md` (remediation register and fix log)
+Current audit reports, the threat model, commercial-readiness evidence and the remediation register are maintained privately and are available to reviewers and enterprise customers on request (see section 12). Public verification gates live in `scripts/` and `.github/workflows/ci.yml`.
 
 ---
 
@@ -292,7 +286,7 @@ Current audit evidence is stored in:
 | Incident response | Documented policy and contact path; no 24/7 SOC or certification claimed. |
 | Certifications | None claimed. SOC 2, ISO 27001, penetration test, and legal compliance review are external open items. |
 | Data export/deletion | Privacy Center JSON export, consent revocation, block rules, deletion-request workflow (DSAR E2E verified). |
-| Subprocessors | Listed in `docs/commercial-readiness/legal/subprocessor_list.md`; customer-specific review available on request. |
+| Subprocessors | List maintained privately and available to customers on request (`founder@aiazimara.com`). |
 
 ---
 
@@ -311,13 +305,9 @@ Please include the questionnaire, scope, and any customer-specific residency or 
 
 | Evidence | Location |
 |---|---|
-| R4 full-stack audit report | `docs/audits/AUDIT_R4_FULLSTACK.md` |
-| R4 edge-case audit report | `docs/audits/AUDIT_R4_EDGE_CASES.md` |
-| Threat model | `docs/SECURITY_THREAT_MODEL.md` |
-| R3 remediation register | `.sisyphus/audit/r3-consolidated.md` |
-| Legal and policy drafts | `docs/commercial-readiness/legal/` |
-| Privacy gap analysis | `docs/commercial-readiness/PRIVACY_GAP_ANALYSIS.md` |
-| Security gap analysis | `docs/commercial-readiness/SECURITY_GAP_ANALYSIS.md` |
+| Full-stack and edge-case audit reports | Maintained privately; available to reviewers on request |
+| Threat model and remediation register | Maintained privately; available to reviewers on request |
+| Legal/policy drafts and gap analyses | Maintained privately; available to reviewers and enterprise customers on request |
 | Production smoke gate | `scripts/smoke-prod.mjs` |
 | Public view/API smoke gate | `scripts/smoke-views.mjs` |
 | SSR/CSR gate | `scripts/verify-ssr.mjs` |

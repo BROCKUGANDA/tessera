@@ -33,3 +33,14 @@ docs/SECURITY_THREAT_MODEL.md
 docs/IMPLEMENTATION_ROADMAP.md
 docs/EXPANSION_V2_ROADMAP.md
 docs/PRODUCT_REQUIREMENTS.md
+
+# Internal operational tooling (root-run runners, env push, load probes, audit rewrites)
+scripts/add-runners.sh
+scripts/setup-self-hosted-runner.sh
+scripts/push-env-to-render.sh
+scripts/load-test.mjs
+scripts/paystack-probe.mjs
+scripts/rehash-audit-chain.ts
+/AUDIT_*.md
+docs/security/*
+!docs/security/TESSERA_SECURITY_WHITEPAPER.md

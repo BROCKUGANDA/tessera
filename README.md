@@ -41,11 +41,11 @@ npm run db:apply-rls            # apply tenant RLS policies + platform_admin/tes
 npm run db:verify-rls           # prove tenant isolation as the runtime role
 ```
 
-On Render, `preDeployCommand: node scripts/db-pre-deploy.mjs` runs migrations and RLS before every deploy. Production runtime uses the least-privilege `tessera_app` role (non-superuser, no BYPASSRLS); tenant policies scope by `app.tenant_id` and `platform_admin` bypass is wrapper-only (`SET ROLE platform_admin`, always reset). Documented RLS exceptions are in `docs/commercial-readiness/evidence/security/RLS_EXCEPTIONS_DISCLOSURE.md`.
+On Render, `preDeployCommand: node scripts/db-pre-deploy.mjs` runs migrations and RLS before every deploy. Production runtime uses the least-privilege `tessera_app` role (non-superuser, no BYPASSRLS); tenant policies scope by `app.tenant_id` and `platform_admin` bypass is wrapper-only (`SET ROLE platform_admin`, always reset). The documented RLS exceptions disclosure is available privately to reviewers on request.
 
 ### Secret rotation
 
-Encryption keys and `SESSION_SECRET` support overlap rotation via `MFA_SECRET_ENCRYPTION_KEY_PREVIOUS`, `WEBHOOK_SECRET_ENCRYPTION_KEY_PREVIOUS` and `SESSION_SECRET_PREVIOUS`; re-encrypt stored envelopes with `npm run secrets:reencrypt -- --apply`. Full procedure: `docs/commercial-readiness/evidence/operations/secret_rotation_runbook.md`.
+Encryption keys and `SESSION_SECRET` support overlap rotation via `MFA_SECRET_ENCRYPTION_KEY_PREVIOUS`, `WEBHOOK_SECRET_ENCRYPTION_KEY_PREVIOUS` and `SESSION_SECRET_PREVIOUS`; re-encrypt stored envelopes with `npm run secrets:reencrypt -- --apply` (and `backfill-at-rest-encryption.ts --apply` for general data fields). The full rotation runbook is available privately to reviewers on request.
 
 ## Scripts
 
