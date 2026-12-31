@@ -8,6 +8,7 @@ import express from 'express';
 import { pool, withSystemDb } from '../../../db/index.ts';
 import { tenantScope } from '../../../db/tenant.ts';
 import { issueCreditNote, issueInvoice, recordPayment, createInvoice } from './invoicing.ts';
+import { decideFinanceResolution, requestFinanceResolution } from './billingCorrections.ts';
 import { createBillingRouter, createPaystackWebhookHandler } from '../../routes/billing.ts';
 
 const dbTestsEnabled = process.env['TESSERA_DB_TESTS'] === '1';
@@ -393,5 +394,168 @@ test('partial dispute losses are credited once per dispute and only full recover
     else process.env['PAYSTACK_SECRET_KEY'] = previousSecret;
     if (previousWebhookSecret === undefined) delete process.env['PAYSTACK_WEBHOOK_SECRET'];
     else process.env['PAYSTACK_WEBHOOK_SECRET'] = previousWebhookSecret;
+  }
+});
+
+test('finance reconciliation requires another approver and settles only after approval', { skip: !dbTestsEnabled }, async () => {
+  const suffix = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const orgId = `org_test_fin_res_${suffix}`;
+  const subId = `sub_test_fin_res_${suffix}`;
+  const invoiceId = `inv_test_fin_res_${suffix}`;
+  const requesterId = `usr_test_fin_req_${suffix}`;
+  const approverId = `usr_test_fin_apr_${suffix}`;
+  const reference = `TSR-PAY-FINRES${Date.now()}${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+  const adjustmentA = `bad_test_fin_a_${suffix}`;
+  const adjustmentB = `bad_test_fin_b_${suffix}`;
+  const adjustmentC = `bad_test_fin_c_${suffix}`;
+  try {
+    await pool.query(
+      `INSERT INTO users (id, uid, email, display_name) VALUES ($1, $1, $2, 'Requester'), ($3, $3, $4, 'Approver')`,
+      [requesterId, `requester-${suffix}@example.test`, approverId, `approver-${suffix}@example.test`],
+    );
+    await pool.query(`INSERT INTO organizations (id, slug, name, plan_tier) VALUES ($1, $1, $2, 'pro')`, [orgId, `Finance resolution test ${suffix}`]);
+    await pool.query(
+      `INSERT INTO subscriptions (id, organization_id, plan_key, plan_name, billing_cycle, status, monthly_price_usd, currency, seat_limit, seats_used)
+       VALUES ($1, $2, 'pro', 'Pro', 'monthly', 'active', 95, 'USD', 5, 1)`,
+      [subId, orgId],
+    );
+    await pool.query(
+      `INSERT INTO invoices (id, organization_id, invoice_number, amount_usd, currency, amount_minor, plan_name, billing_cycle, status, period_label, subtotal_minor, tax_minor, amount_paid_minor, amount_due_minor, paystack_reference, is_demo)
+       VALUES ($1, $2, $3, 100, 'USD', 10000, 'Pro', 'monthly', 'paid', 'test', 10000, 0, 10000, 0, $4, false)`,
+      [invoiceId, orgId, `INV-TEST-FIN-RES-${suffix}`, reference],
+    );
+    await pool.query(
+      `INSERT INTO paystack_transactions (id, organization_id, reference, plan_key, billing_cycle, currency, amount_minor, amount_usd, addons, status, mode, is_demo)
+       VALUES ($1, $2, $3, 'pro', 'monthly', 'USD', 10000, 100, '[]'::jsonb, 'success', 'live', false)`,
+      [`ptx_test_fin_res_${suffix}`, orgId, reference],
+    );
+    const insertUnknownRefund = (id: string, amount: number, key: string) => pool.query(
+      `INSERT INTO billing_adjustments (id, organization_id, reference, kind, status, amount_minor, currency, paystack_event_id, reason, gateway_response, is_demo)
+       VALUES ($1, $2, $3, 'refund', 'pending', $4, 'USD', $5, 'partial refund', 'Provider refund outcome unknown; reconcile before retrying', false)`,
+      [id, orgId, reference, amount, `refundreq:${key}`],
+    );
+    await insertUnknownRefund(adjustmentA, 3000, `fin-key-${suffix}-a`);
+    const requestA = await withSystemDb(() => requestFinanceResolution({
+      billingAdjustmentId: adjustmentA,
+      action: 'release_reservation',
+      evidenceRef: 'statement-2026-12-A',
+      reason: 'Provider statement shows no refund was captured',
+      idempotencyKey: `finreq-a-${suffix}`,
+      actorUserId: requesterId,
+      actorLabel: 'Requester',
+    }));
+    assert.equal(requestA.status, 'pending');
+    const replayRequestA = await withSystemDb(() => requestFinanceResolution({
+      billingAdjustmentId: adjustmentA,
+      action: 'release_reservation',
+      evidenceRef: 'statement-2026-12-A',
+      reason: 'Provider statement shows no refund was captured',
+      idempotencyKey: `finreq-a-${suffix}`,
+      actorUserId: requesterId,
+      actorLabel: 'Requester',
+    }));
+    assert.equal(replayRequestA.id, requestA.id, 'same request idempotency key must return the original proposal');
+    await assert.rejects(
+      () => withSystemDb(() => requestFinanceResolution({
+        billingAdjustmentId: adjustmentA,
+        action: 'release_reservation',
+        evidenceRef: 'statement-2026-12-A',
+        reason: 'Changed reason under the same idempotency key',
+        idempotencyKey: `finreq-a-${suffix}`,
+        actorUserId: requesterId,
+        actorLabel: 'Requester',
+      })),
+      (err: unknown) => err instanceof Error && 'code' in err && (err as { code: string }).code === 'IDEMPOTENCY_CONFLICT',
+    );
+    const beforeDecision = await pool.query(`SELECT status FROM billing_adjustments WHERE id = $1`, [adjustmentA]);
+    assert.equal(beforeDecision.rows[0]?.status, 'pending', 'creating a request must not settle or release money');
+
+    await assert.rejects(
+      () => withSystemDb(() => decideFinanceResolution({ requestId: requestA.id, decision: 'approve', note: 'Self approval attempt', actorUserId: requesterId, actorLabel: 'Requester' })),
+      (err: unknown) => err instanceof Error && 'code' in err && (err as { code: string }).code === 'SELF_APPROVAL_FORBIDDEN',
+    );
+    const rejected = await withSystemDb(() => decideFinanceResolution({ requestId: requestA.id, decision: 'reject', note: 'Evidence reference incomplete', actorUserId: approverId, actorLabel: 'Approver' }));
+    assert.equal(rejected.request.status, 'rejected');
+    const stillPending = await pool.query(`SELECT status FROM billing_adjustments WHERE id = $1`, [adjustmentA]);
+    assert.equal(stillPending.rows[0]?.status, 'pending');
+
+    const requestA2 = await withSystemDb(() => requestFinanceResolution({
+      billingAdjustmentId: adjustmentA,
+      action: 'release_reservation',
+      evidenceRef: 'statement-2026-12-A2',
+      reason: 'Provider statement confirms no refund',
+      idempotencyKey: `finreq-a2-${suffix}`,
+      actorUserId: requesterId,
+      actorLabel: 'Requester',
+    }));
+    await assert.rejects(
+      () => withSystemDb(() => requestFinanceResolution({
+        billingAdjustmentId: adjustmentA,
+        action: 'release_reservation',
+        evidenceRef: 'other-evidence',
+        reason: 'A second concurrent proposal for the same adjustment',
+        idempotencyKey: `finreq-a3-${suffix}`,
+        actorUserId: requesterId,
+        actorLabel: 'Requester',
+      })),
+      (err: unknown) => err instanceof Error && 'code' in err && (err as { code: string }).code === 'RESOLUTION_ALREADY_PENDING',
+    );
+    const released = await withSystemDb(() => decideFinanceResolution({ requestId: requestA2.id, decision: 'approve', note: 'Statement reference verified', actorUserId: approverId, actorLabel: 'Approver' }));
+    assert.equal(released.request.status, 'approved');
+    assert.equal(released.revokedAfterFullRecovery, false);
+    const afterRelease = await pool.query(`SELECT status, gateway_response FROM billing_adjustments WHERE id = $1`, [adjustmentA]);
+    assert.equal(afterRelease.rows[0]?.status, 'failed');
+    assert.match(afterRelease.rows[0]?.gateway_response || '', /finance:/i);
+    const notesAfterRelease = await pool.query(`SELECT count(*)::text AS count FROM credit_notes WHERE organization_id = $1`, [orgId]);
+    assert.equal(notesAfterRelease.rows[0]?.count, '0');
+
+    await insertUnknownRefund(adjustmentB, 4000, `fin-key-${suffix}-b`);
+    const requestB = await withSystemDb(() => requestFinanceResolution({
+      billingAdjustmentId: adjustmentB,
+      action: 'confirm_refund',
+      providerObjectId: `provider_refund_${suffix}_b`,
+      evidenceRef: 'statement-2026-12-B',
+      reason: 'Provider statement shows the partial refund settled',
+      idempotencyKey: `finreq-b-${suffix}`,
+      actorUserId: requesterId,
+      actorLabel: 'Requester',
+    }));
+    const confirmedB = await withSystemDb(() => decideFinanceResolution({ requestId: requestB.id, decision: 'approve', note: 'Settlement verified', actorUserId: approverId, actorLabel: 'Approver' }));
+    assert.equal(confirmedB.request.status, 'approved');
+    assert.equal(confirmedB.revokedAfterFullRecovery, false);
+    let subState = await pool.query(`SELECT status FROM subscriptions WHERE id = $1`, [subId]);
+    assert.equal(subState.rows[0]?.status, 'active', 'a partially confirmed refund must preserve service');
+    const noteB = await pool.query(`SELECT source_ref, amount_minor::text AS amount FROM credit_notes WHERE organization_id = $1`, [orgId]);
+    assert.deepEqual(noteB.rows, [{ source_ref: `refund:provider_refund_${suffix}_b`, amount: '4000' }]);
+
+    await insertUnknownRefund(adjustmentC, 6000, `fin-key-${suffix}-c`);
+    const requestC = await withSystemDb(() => requestFinanceResolution({
+      billingAdjustmentId: adjustmentC,
+      action: 'confirm_refund',
+      providerObjectId: `provider_refund_${suffix}_c`,
+      evidenceRef: 'statement-2026-12-C',
+      reason: 'Provider statement shows the remaining refund settled',
+      idempotencyKey: `finreq-c-${suffix}`,
+      actorUserId: requesterId,
+      actorLabel: 'Requester',
+    }));
+    const confirmedC = await withSystemDb(() => decideFinanceResolution({ requestId: requestC.id, decision: 'approve', note: 'Settlement verified', actorUserId: approverId, actorLabel: 'Approver' }));
+    assert.equal(confirmedC.revokedAfterFullRecovery, true);
+    subState = await pool.query(`SELECT status, seat_limit FROM subscriptions WHERE id = $1`, [subId]);
+    assert.equal(subState.rows[0]?.status, 'cancelled');
+    assert.equal(subState.rows[0]?.seat_limit, 0);
+    const invoiceState = await pool.query(`SELECT status FROM invoices WHERE id = $1`, [invoiceId]);
+    assert.equal(invoiceState.rows[0]?.status, 'paid', 'finance corrections must not erase the issued invoice');
+    const notes = await pool.query(`SELECT count(*)::text AS notes, sum(amount_minor)::text AS total FROM credit_notes WHERE organization_id = $1`, [orgId]);
+    assert.equal(notes.rows[0]?.notes, '2');
+    assert.equal(notes.rows[0]?.total, '10000');
+    const ledger = await pool.query(`SELECT count(*)::text AS count FROM financial_ledger_entries WHERE organization_id = $1 AND reference_type = 'credit_note'`, [orgId]);
+    assert.equal(ledger.rows[0]?.count, '4');
+    const requests = await pool.query(`SELECT count(*)::text AS count, count(*) FILTER (WHERE status = 'pending')::text AS pending FROM finance_resolution_requests WHERE organization_id = $1`, [orgId]);
+    assert.equal(requests.rows[0]?.count, '4');
+    assert.equal(requests.rows[0]?.pending, '0');
+  } finally {
+    await cleanupOrganization(orgId);
+    await pool.query(`DELETE FROM users WHERE id = ANY($1::text[])`, [[requesterId, approverId]]).catch(() => undefined);
   }
 });

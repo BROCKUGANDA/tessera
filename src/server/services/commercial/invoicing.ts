@@ -200,71 +200,75 @@ export async function recordPayment(input: {
   });
 }
 
-export async function issueCreditNote(input: {
+export interface IssueCreditNoteInput {
   invoiceId: string;
   amountMinor: number;
   reason: string;
   actor?: string | null;
   sourceRef?: string | null;
-}): Promise<typeof s.creditNotes.$inferSelect> {
+}
+
+export async function issueCreditNote(input: IssueCreditNoteInput): Promise<typeof s.creditNotes.$inferSelect> {
+  return db.transaction((tx) => issueCreditNoteInTransaction(tx, input));
+}
+
+export async function issueCreditNoteInTransaction(tx: Parameters<Parameters<typeof db.transaction>[0]>[0], input: IssueCreditNoteInput): Promise<typeof s.creditNotes.$inferSelect> {
   const amount = Math.round(input.amountMinor);
   if (!Number.isFinite(amount) || amount <= 0) throw new Error('Credit note amount must be positive.');
   const sourceRef = input.sourceRef?.trim() || null;
-  return db.transaction(async (tx) => {
-    const [invoice] = await tx.select().from(s.invoices).where(eq(s.invoices.id, input.invoiceId)).limit(1).for('update');
-    if (!invoice) throw new Error('Invoice not found.');
-    if (sourceRef) {
-      const [existing] = await tx
-        .select()
-        .from(s.creditNotes)
-        .where(and(eq(s.creditNotes.organizationId, invoice.organizationId), eq(s.creditNotes.sourceRef, sourceRef)))
-        .limit(1);
-      if (existing) {
-        if (existing.invoiceId !== invoice.id || Number(existing.amountMinor) !== amount) {
-          throw new Error('Credit note source reference was already used for a different correction.');
-        }
-        return existing;
-      }
-    }
-    const priorNotes = await tx
-      .select({ amountMinor: s.creditNotes.amountMinor })
+  const [invoice] = await tx.select().from(s.invoices).where(eq(s.invoices.id, input.invoiceId)).limit(1).for('update');
+  if (!invoice) throw new Error('Invoice not found.');
+  if (sourceRef) {
+    const [existing] = await tx
+      .select()
       .from(s.creditNotes)
-      .where(and(eq(s.creditNotes.organizationId, invoice.organizationId), eq(s.creditNotes.invoiceId, invoice.id)));
-    const credited = priorNotes.reduce((sum, row) => sum + Number(row.amountMinor || 0), 0);
-    const paid = Number(invoice.amountPaidMinor || invoice.amountMinor);
-    const remaining = Math.max(0, paid - credited);
-    if (amount > remaining) {
-      throw new Error(`Credit note amount exceeds remaining creditable balance (${remaining} of ${paid} minor units remaining).`);
+      .where(and(eq(s.creditNotes.organizationId, invoice.organizationId), eq(s.creditNotes.sourceRef, sourceRef)))
+      .limit(1);
+    if (existing) {
+      if (existing.invoiceId !== invoice.id || Number(existing.amountMinor) !== amount) {
+        throw new Error('Credit note source reference was already used for a different correction.');
+      }
+      return existing;
     }
-    const seq = firstSequenceValue(await tx.execute(sql`SELECT nextval('public.credit_note_number_seq')::int AS n`));
-    const [row] = await tx
-      .insert(s.creditNotes)
-      .values({
-        id: `cn_${crypto.randomBytes(8).toString('hex')}`,
-        organizationId: invoice.organizationId,
-        invoiceId: invoice.id,
-        number: `CN-${new Date().getUTCFullYear()}-${String(seq).padStart(6, '0')}`,
-        amountMinor: amount,
-        currency: invoice.currency,
-        reason: input.reason,
-        status: 'issued',
-        createdBy: input.actor ?? null,
-        sourceRef,
-      })
-      .returning();
-    await postLedgerEvent({
+  }
+  const priorNotes = await tx
+    .select({ amountMinor: s.creditNotes.amountMinor })
+    .from(s.creditNotes)
+    .where(and(eq(s.creditNotes.organizationId, invoice.organizationId), eq(s.creditNotes.invoiceId, invoice.id)));
+  const credited = priorNotes.reduce((sum, row) => sum + Number(row.amountMinor || 0), 0);
+  const paid = Number(invoice.amountPaidMinor || invoice.amountMinor);
+  const remaining = Math.max(0, paid - credited);
+  if (amount > remaining) {
+    throw new Error(`Credit note amount exceeds remaining creditable balance (${remaining} of ${paid} minor units remaining).`);
+  }
+  const seq = firstSequenceValue(await tx.execute(sql`SELECT nextval('public.credit_note_number_seq')::int AS n`));
+  const [row] = await tx
+    .insert(s.creditNotes)
+    .values({
+      id: `cn_${crypto.randomBytes(8).toString('hex')}`,
       organizationId: invoice.organizationId,
-      referenceType: 'credit_note',
-      referenceId: row.id,
+      invoiceId: invoice.id,
+      number: `CN-${new Date().getUTCFullYear()}-${String(seq).padStart(6, '0')}`,
+      amountMinor: amount,
       currency: invoice.currency,
-      idempotencyKey: `credit-note:${row.id}`,
-      entries: [
-        { account: 'refunds', debitMinor: amount, description: `Credit note ${row.number}` },
-        { account: 'cash', creditMinor: amount, description: `Refund paid ${row.number}` },
-      ],
-    }, tx);
-    return row;
-  });
+      reason: input.reason,
+      status: 'issued',
+      createdBy: input.actor ?? null,
+      sourceRef,
+    })
+    .returning();
+  await postLedgerEvent({
+    organizationId: invoice.organizationId,
+    referenceType: 'credit_note',
+    referenceId: row.id,
+    currency: invoice.currency,
+    idempotencyKey: `credit-note:${row.id}`,
+    entries: [
+      { account: 'refunds', debitMinor: amount, description: `Credit note ${row.number}` },
+      { account: 'cash', creditMinor: amount, description: `Refund paid ${row.number}` },
+    ],
+  }, tx);
+  return row;
 }
 
 export async function requestRefund(input: {

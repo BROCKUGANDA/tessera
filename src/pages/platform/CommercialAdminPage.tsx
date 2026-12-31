@@ -67,6 +67,24 @@ interface Overview {
   lifecycleCampaigns?: Array<{ id: string; name: string; trigger: string; active: boolean; config: Record<string, unknown> }>;
   referralEvents?: Array<{ id: string; partnerId: string | null; referredOrganizationId: string | null; eventType: string; occurredAt: string }>;
   addOnPurchases?: Array<{ id: string; organizationId: string; addonKey: string; status: string }>;
+  financeResolutions?: Array<{
+    id: string;
+    organizationId: string;
+    billingAdjustmentId: string;
+    action: 'confirm_refund' | 'release_reservation';
+    status: 'pending' | 'approved' | 'rejected';
+    amountMinor: number;
+    currency: string;
+    providerObjectId: string | null;
+    evidenceRef: string;
+    requestReason: string;
+    decisionNote: string | null;
+    requestedByUserId: string | null;
+    requestedByLabel: string;
+    requestedAt: string;
+    decidedByLabel: string | null;
+    decidedAt: string | null;
+  }>;
   provider: { paystackConfigured: boolean; paystackMode: string };
   actor?: { id: string; displayName: string };
 }
@@ -293,6 +311,27 @@ export function CommercialAdminPage() {
   const [refundIdempotencyKey, setRefundIdempotencyKey] = useState('');
   const [refundError, setRefundError] = useState<string | null>(null);
   const [refundBusy, setRefundBusy] = useState(false);
+  const [financeTarget, setFinanceTarget] = useState<{ adjustmentId: string; organizationId: string; amountMinor: number; currency: string } | null>(null);
+  const [financeForm, setFinanceForm] = useState<{
+    action: 'release_reservation' | 'confirm_refund';
+    providerObjectId: string;
+    evidenceRef: string;
+    reason: string;
+    idempotencyKey: string;
+  }>({ action: 'release_reservation', providerObjectId: '', evidenceRef: '', reason: '', idempotencyKey: '' });
+  const [financeError, setFinanceError] = useState<string | null>(null);
+  const [financeBusy, setFinanceBusy] = useState(false);
+  const [resolutionTarget, setResolutionTarget] = useState<{
+    id: string;
+    decision: 'approve' | 'reject';
+    action: 'confirm_refund' | 'release_reservation';
+    organizationId: string;
+    amountMinor: number;
+    currency: string;
+  } | null>(null);
+  const [resolutionNote, setResolutionNote] = useState('');
+  const [resolutionError, setResolutionError] = useState<string | null>(null);
+  const [resolutionBusy, setResolutionBusy] = useState(false);
 
   /**
    * Single entry point for every commercial-admin mutation. It always attaches
@@ -1180,6 +1219,105 @@ export function CommercialAdminPage() {
     }
   };
 
+  const openFinanceRequest = (adjustment: Overview['adjustments'][number]) => {
+    setFinanceTarget({
+      adjustmentId: adjustment.id,
+      organizationId: adjustment.organizationId,
+      amountMinor: adjustment.amountMinor,
+      currency: adjustment.currency,
+    });
+    setFinanceForm({
+      action: 'release_reservation',
+      providerObjectId: '',
+      evidenceRef: '',
+      reason: '',
+      idempotencyKey: `finance-resolution:${adjustment.id}:${crypto.randomUUID()}`,
+    });
+    setFinanceError(null);
+  };
+
+  const updateFinanceIntent = (patch: Partial<Pick<typeof financeForm, 'action' | 'providerObjectId' | 'evidenceRef' | 'reason'>>) => {
+    if (!financeTarget) return;
+    setFinanceForm((previous) => ({
+      ...previous,
+      ...patch,
+      // A changed request is a new intent. MFA/network retries of the same
+      // fields reuse the key and therefore cannot create a second request.
+      idempotencyKey: `finance-resolution:${financeTarget.adjustmentId}:${crypto.randomUUID()}`,
+    }));
+  };
+
+  const submitFinanceRequest = async () => {
+    if (!financeTarget || financeBusy) return;
+    setFinanceError(null);
+    if (financeForm.evidenceRef.trim().length < 3 || financeForm.reason.trim().length < 3) {
+      setFinanceError('Provide the provider evidence reference and the reason for this resolution.');
+      return;
+    }
+    if (financeForm.action === 'confirm_refund' && !financeForm.providerObjectId.trim()) {
+      setFinanceError('Enter the provider refund object id shown in the provider dashboard or settlement statement.');
+      return;
+    }
+    if (!mfaReady) {
+      setFinanceError('Enter the current 6–8 digit authenticator code at the top of the page first.');
+      return;
+    }
+    setFinanceBusy(true);
+    try {
+      await mutate('/api/v1/platform/commercial/finance-resolutions', {
+        method: 'POST',
+        body: JSON.stringify({
+          billingAdjustmentId: financeTarget.adjustmentId,
+          action: financeForm.action,
+          ...(financeForm.action === 'confirm_refund' ? { providerObjectId: financeForm.providerObjectId.trim() } : {}),
+          evidenceRef: financeForm.evidenceRef.trim(),
+          reason: financeForm.reason.trim(),
+          idempotencyKey: financeForm.idempotencyKey,
+        }),
+      }, mfaCode.trim());
+      pushToast('Finance resolution requested. A different platform administrator must decide it.', 'ok');
+      setFinanceTarget(null);
+      await load();
+    } catch (err) {
+      setFinanceError(describeCommercialError(err, 'Unable to request finance resolution.'));
+    } finally {
+      setFinanceBusy(false);
+    }
+  };
+
+  const submitResolutionDecision = async () => {
+    if (!resolutionTarget || resolutionBusy) return;
+    setResolutionError(null);
+    if (resolutionNote.trim().length < 3) {
+      setResolutionError('Record the verification note for this decision.');
+      return;
+    }
+    if (!mfaReady) {
+      setResolutionError('Enter the current 6–8 digit authenticator code at the top of the page first.');
+      return;
+    }
+    setResolutionBusy(true);
+    try {
+      const result = await mutate<{ revokedAfterFullRecovery?: boolean }>(
+        `/api/v1/platform/commercial/finance-resolutions/${encodeURIComponent(resolutionTarget.id)}/decision`,
+        { method: 'POST', body: JSON.stringify({ decision: resolutionTarget.decision, note: resolutionNote.trim() }) },
+        mfaCode.trim(),
+      );
+      pushToast(
+        result.revokedAfterFullRecovery
+          ? 'Resolution approved and the full-recovery access change was applied.'
+          : `Resolution ${resolutionTarget.decision === 'approve' ? 'approved' : 'rejected'}.`,
+        'ok',
+      );
+      setResolutionTarget(null);
+      await load();
+    } catch (err) {
+      setResolutionError(describeCommercialError(err, 'Unable to decide finance resolution.'));
+    } finally {
+      setResolutionBusy(false);
+    }
+  };
+
   if (loading && !data) {
     return (
       <div className="space-y-4">
@@ -1547,7 +1685,7 @@ export function CommercialAdminPage() {
             <h2 className="text-sm font-semibold text-ink">Refunds and adjustments</h2>
             {data.adjustments.some((a) => a.kind === 'refund' && a.status === 'pending' && /outcome unknown/i.test(a.gatewayResponse)) && (
               <Alert tone="warn" title="Refunds awaiting provider reconciliation">
-                A timed-out refund remains reserved and cannot be safely resubmitted with a new request. Verify the provider dashboard or settlement statement before taking further action.
+                A timed-out refund remains reserved and must not be resubmitted with a new request. Verify the provider dashboard or settlement statement, then create a finance resolution below for another administrator to approve.
               </Alert>
             )}
             {data.adjustments.length === 0 ? (
@@ -1562,6 +1700,46 @@ export function CommercialAdminPage() {
                   <p className="break-all text-ink-muted">Reference: {a.reference}</p>
                   {a.gatewayResponse && (
                     <p className="break-words text-ink-muted">{a.gatewayResponse}</p>
+                  )}
+                  {a.kind === 'refund' && a.status === 'pending' && /outcome unknown/i.test(a.gatewayResponse) && (
+                    (data.financeResolutions ?? []).some((r) => r.status === 'pending' && r.billingAdjustmentId === a.id) ? (
+                      <p className="text-ink-muted">Finance resolution pending another administrator.</p>
+                    ) : (
+                      <Button size="sm" variant="secondary" onClick={() => openFinanceRequest(a)}>Create resolution request…</Button>
+                    )
+                  )}
+                </div>
+              ))
+            )}
+          </Surface>
+          <Surface className="space-y-2">
+            <h2 className="text-sm font-semibold text-ink">Finance resolutions</h2>
+            <p className="text-xs text-ink-muted">
+              Requires two different platform administrators and MFA step-up. Creating a request does not change money or access; approval settles the adjustment and, for a full confirmed refund, revokes access.
+            </p>
+            {(data.financeResolutions ?? []).length === 0 ? (
+              <p className="text-xs text-ink-muted">No finance resolution requests yet.</p>
+            ) : (
+              [...(data.financeResolutions ?? [])].sort((a, b) => Number(b.status === 'pending') - Number(a.status === 'pending')).map((r) => (
+                <div key={r.id} className="space-y-1 border-b border-line py-2 text-xs last:border-0">
+                  <div className="flex flex-wrap justify-between gap-2">
+                    <span className="min-w-0 break-words">{r.action} · {r.organizationId}</span>
+                    <span>{formatCurrencyMinor(r.amountMinor, r.currency)} · {r.status}</span>
+                  </div>
+                  <p className="break-all text-ink-muted">Evidence: {r.evidenceRef}{r.providerObjectId ? ` · provider object ${r.providerObjectId}` : ''}</p>
+                  <p className="break-words text-ink-muted">Requested by {r.requestedByLabel}: {r.requestReason}</p>
+                  {r.decisionNote && (
+                    <p className="break-words text-ink-muted">Decision {r.decidedByLabel ? `by ${r.decidedByLabel}` : ''}: {r.decisionNote}</p>
+                  )}
+                  {r.status === 'pending' && (
+                    currentActorId === r.requestedByUserId ? (
+                      <p className="text-ink-muted">Awaiting a different platform administrator.</p>
+                    ) : (
+                      <div className="flex flex-wrap gap-2">
+                        <Button size="sm" variant="secondary" onClick={() => { setResolutionTarget({ id: r.id, decision: 'approve', action: r.action, organizationId: r.organizationId, amountMinor: r.amountMinor, currency: r.currency }); setResolutionNote(''); setResolutionError(null); }}>Approve…</Button>
+                        <Button size="sm" variant="ghost" onClick={() => { setResolutionTarget({ id: r.id, decision: 'reject', action: r.action, organizationId: r.organizationId, amountMinor: r.amountMinor, currency: r.currency }); setResolutionNote(''); setResolutionError(null); }}>Reject…</Button>
+                      </div>
+                    )
                   )}
                 </div>
               ))
@@ -2184,6 +2362,84 @@ export function CommercialAdminPage() {
           ))}
         </Surface>
       )}
+
+      {/* Finance resolution request — proposal only; another admin must decide. */}
+      <Dialog
+        open={Boolean(financeTarget)}
+        onClose={() => { if (!financeBusy) setFinanceTarget(null); }}
+        title="Finance resolution request"
+        description="Propose how to settle an unresolved refund reservation using evidence from the provider. This creates no credit note, cash movement, or access change until a different administrator approves it."
+        footer={
+          <>
+            <Button variant="ghost" disabled={financeBusy} onClick={() => setFinanceTarget(null)}>Cancel</Button>
+            <Button variant="secondary" loading={financeBusy} onClick={() => void submitFinanceRequest()}>Submit request</Button>
+          </>
+        }
+      >
+        {financeTarget && (
+          <div className="space-y-3">
+            <Alert tone="warn" title="Provider evidence required">
+              {formatCurrencyMinor(financeTarget.amountMinor, financeTarget.currency)} for {financeTarget.organizationId}. Confirm only what the provider dashboard or settlement statement verifies. If the provider confirms no refund exists, release the reservation instead.
+            </Alert>
+            <Field label="Proposed resolution">
+              <Select value={financeForm.action} onChange={(e) => updateFinanceIntent({ action: e.target.value as typeof financeForm.action, providerObjectId: e.target.value === 'confirm_refund' ? financeForm.providerObjectId : '' })}>
+                <option value="release_reservation">Provider confirms no refund — release the reservation</option>
+                <option value="confirm_refund">Provider confirms refund processed — credit the invoice</option>
+              </Select>
+            </Field>
+            {financeForm.action === 'confirm_refund' ? (
+              <Field label="Provider refund object id (required)" hint="Use the provider refund identifier, not the local request id. It becomes the idempotent credit-note source.">
+                <Input value={financeForm.providerObjectId} onChange={(e) => updateFinanceIntent({ providerObjectId: e.target.value })} maxLength={200} placeholder="Provider refund id" />
+              </Field>
+            ) : (
+              <p className="text-xs text-ink-muted">Releasing the reservation makes the remaining refundable capacity available again. A later authoritative provider refund webhook can still record the refund and credit the invoice.</p>
+            )}
+            <Field label="Evidence reference (required)" hint="Settlement statement, provider dashboard case, or payout report reference.">
+              <Input value={financeForm.evidenceRef} onChange={(e) => updateFinanceIntent({ evidenceRef: e.target.value })} maxLength={400} placeholder="e.g. Paystack settlement 2026-12-31" />
+            </Field>
+            <Field label="Reason (required)">
+              <Input value={financeForm.reason} onChange={(e) => updateFinanceIntent({ reason: e.target.value })} maxLength={400} placeholder="What the evidence shows" />
+            </Field>
+            <p className="text-xs text-ink-muted">Uses the current MFA step-up code entered at the top of the page. A second administrator must approve or reject the request.</p>
+            {financeError && <p role="alert" className="text-xs leading-relaxed text-tone-danger">{financeError}</p>}
+          </div>
+        )}
+      </Dialog>
+
+      {/* Finance decision — independent approver, MFA step-up, audited. */}
+      <Dialog
+        open={Boolean(resolutionTarget)}
+        onClose={() => { if (!resolutionBusy) setResolutionTarget(null); }}
+        title={resolutionTarget ? (resolutionTarget.decision === 'approve' ? 'Approve finance resolution' : 'Reject finance resolution') : 'Finance resolution decision'}
+        description={resolutionTarget?.action === 'confirm_refund'
+          ? (resolutionTarget.decision === 'approve'
+            ? 'Approval marks the refund processed, issues the credit note and ledger entry, and revokes service only when the full paid amount is recovered.'
+            : 'Rejection leaves the refund reservation unresolved; no credit note or access change is made.')
+          : (resolutionTarget?.decision === 'approve'
+            ? 'Approval releases the reserved refundable capacity without creating a credit note or changing the invoice. A later provider refund can still be recorded.'
+            : 'Rejection keeps the reservation in place; no credit note or access change is made.')}
+        footer={
+          <>
+            <Button variant="ghost" disabled={resolutionBusy} onClick={() => setResolutionTarget(null)}>Cancel</Button>
+            <Button variant={resolutionTarget?.decision === 'approve' ? 'danger' : 'secondary'} loading={resolutionBusy} onClick={() => void submitResolutionDecision()}>
+              {resolutionTarget?.decision === 'approve' ? 'Approve resolution' : 'Reject resolution'}
+            </Button>
+          </>
+        }
+      >
+        {resolutionTarget && (
+          <div className="space-y-3">
+            <Alert tone={resolutionTarget.decision === 'approve' ? 'warn' : 'info'} title="Decision affects the customer workspace">
+              {resolutionTarget.action} · {formatCurrencyMinor(resolutionTarget.amountMinor, resolutionTarget.currency)} · {resolutionTarget.organizationId}
+            </Alert>
+            <Field label="Verification note (required)">
+              <Textarea rows={3} value={resolutionNote} onChange={(e) => setResolutionNote(e.target.value)} maxLength={400} placeholder="What you verified and why this decision is correct" />
+            </Field>
+            <p className="text-xs text-ink-muted">Uses the current MFA step-up code entered at the top of the page. The requester cannot decide their own request.</p>
+            {resolutionError && <p role="alert" className="text-xs leading-relaxed text-tone-danger">{resolutionError}</p>}
+          </div>
+        )}
+      </Dialog>
 
       {/* Refund dialog — destructive, MFA-authorized, idempotent */}
       <Dialog

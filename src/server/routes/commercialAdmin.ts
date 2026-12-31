@@ -12,6 +12,7 @@ import { verifyMfaStepUpCode } from '../services/mfaStepUp.ts';
 import { createPlanVersion, listPublicPlans } from '../services/commercial/catalog.ts';
 import { grantCredits } from '../services/commercial/credits.ts';
 import { requestRefund } from '../services/commercial/invoicing.ts';
+import { decideFinanceResolution, FinanceResolutionError, requestFinanceResolution } from '../services/commercial/billingCorrections.ts';
 import { getPaystackMode, isPaystackConfigured } from '../services/paystack.ts';
 import { getCancellationAnalytics, getCommercialAnalytics } from '../services/commercial/analytics.ts';
 import { computeCustomerHealthScores } from '../services/commercial/health.ts';
@@ -301,7 +302,7 @@ export function createCommercialAdminRouter(): Router {
           enterpriseContracts, partners, marketplaceListings, partnerCommissions, partnerPayouts, marketplacePurchases,
           addons, paymentMethods, subscriptionItems, promotionRedemptions, creditAllocations, purchaseOrders,
           costCenters, spendingApprovals, workspaceLicenses, whiteLabelLicenses, acquisitionCosts, pricingRules,
-          currencies, cancellationEvents, lifecycleCampaigns, referralEvents, addOnPurchases,
+          currencies, cancellationEvents, lifecycleCampaigns, referralEvents, addOnPurchases, financeResolutions,
         ] = await Promise.all([
           db.select().from(s.plans).orderBy(s.plans.sortOrder),
           db.select().from(s.planVersions).orderBy(desc(s.planVersions.createdAt)),
@@ -349,6 +350,7 @@ export function createCommercialAdminRouter(): Router {
           db.select().from(s.lifecycleCampaigns).orderBy(desc(s.lifecycleCampaigns.createdAt)).limit(page.limit).offset(page.offset),
           db.select().from(s.referralEvents).orderBy(desc(s.referralEvents.occurredAt)).limit(page.limit).offset(page.offset),
           db.select().from(s.addOnPurchases).orderBy(desc(s.addOnPurchases.startsAt)).limit(page.limit).offset(page.offset),
+          db.select().from(s.financeResolutionRequests).orderBy(desc(s.financeResolutionRequests.requestedAt)).limit(page.limit).offset(page.offset),
         ]);
         const publicPlans = await listPublicPlans();
         res.json({
@@ -365,6 +367,7 @@ export function createCommercialAdminRouter(): Router {
           taxConfigurations: taxes,
           coupons,
           adjustments,
+          financeResolutions,
           enterpriseContracts,
           partners,
           marketplaceListings,
@@ -611,6 +614,108 @@ export function createCommercialAdminRouter(): Router {
       } catch (err) {
         console.error('POST /platform/commercial/invoices/:id/refund failed:', err instanceof Error ? err.message : err);
         res.status(400).json({ error: 'Unable to request refund.' });
+      }
+    });
+  });
+
+  router.post('/platform/commercial/finance-resolutions', requireRole('platform_admin'), async (req: AuthedRequest, res) => {
+    await platformQuery(async () => {
+      try {
+        if (!(await requireStepUp(req, res))) return;
+        if (!rejectSandboxPlatformWrite(req, res)) return;
+        const actor = req.actor!;
+        if (!actor.userId) {
+          res.status(403).json({ error: 'A signed-in platform administrator account is required.', code: 'ACTOR_REQUIRED' });
+          return;
+        }
+        const parsed = z.object({
+          billingAdjustmentId: z.string().min(1).max(256),
+          action: z.enum(['confirm_refund', 'release_reservation']),
+          providerObjectId: z.string().max(200).optional(),
+          evidenceRef: z.string().trim().min(3).max(400),
+          reason: z.string().trim().min(3).max(400),
+          idempotencyKey: z.string().min(8).max(120),
+        }).safeParse(req.body);
+        if (!parsed.success) {
+          res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid finance resolution request.' });
+          return;
+        }
+        const request = await requestFinanceResolution({
+          billingAdjustmentId: parsed.data.billingAdjustmentId,
+          action: parsed.data.action,
+          providerObjectId: parsed.data.providerObjectId,
+          evidenceRef: parsed.data.evidenceRef,
+          reason: parsed.data.reason,
+          idempotencyKey: parsed.data.idempotencyKey,
+          actorUserId: actor.userId,
+          actorLabel: actor.displayName,
+        });
+        await appendAuditEvent({
+          organizationId: request.organizationId,
+          actorUserId: actor.userId,
+          actorLabel: actor.displayName,
+          action: 'commercial.finance_resolution_requested',
+          resourceType: 'finance_resolution',
+          resourceId: request.id,
+          summary: `Requested finance resolution (${request.action}) for adjustment ${request.billingAdjustmentId}; evidence ${request.evidenceRef}.`,
+          correlationId: req.correlationId,
+        });
+        res.status(201).json({ request });
+      } catch (err) {
+        if (err instanceof FinanceResolutionError) {
+          res.status(err.status).json({ error: err.message, code: err.code });
+          return;
+        }
+        console.error('POST /platform/commercial/finance-resolutions failed:', err instanceof Error ? err.message : err);
+        res.status(500).json({ error: 'Unable to create finance resolution request.' });
+      }
+    });
+  });
+
+  router.post('/platform/commercial/finance-resolutions/:id/decision', requireRole('platform_admin'), async (req: AuthedRequest, res) => {
+    await platformQuery(async () => {
+      try {
+        if (!(await requireStepUp(req, res))) return;
+        if (!rejectSandboxPlatformWrite(req, res)) return;
+        const actor = req.actor!;
+        if (!actor.userId) {
+          res.status(403).json({ error: 'A signed-in platform administrator account is required.', code: 'ACTOR_REQUIRED' });
+          return;
+        }
+        const requestId = String(req.params.id || '').trim();
+        const parsed = z.object({
+          decision: z.enum(['approve', 'reject']),
+          note: z.string().trim().min(3).max(400),
+        }).safeParse(req.body);
+        if (!requestId || requestId.length > 256 || !parsed.success) {
+          res.status(400).json({ error: parsed.success ? 'Invalid finance resolution identifier.' : (parsed.error.issues[0]?.message || 'Invalid decision.') });
+          return;
+        }
+        const result = await decideFinanceResolution({
+          requestId,
+          decision: parsed.data.decision,
+          note: parsed.data.note,
+          actorUserId: actor.userId,
+          actorLabel: actor.displayName,
+        });
+        await appendAuditEvent({
+          organizationId: result.request.organizationId,
+          actorUserId: actor.userId,
+          actorLabel: actor.displayName,
+          action: `commercial.finance_resolution_${result.request.status}`,
+          resourceType: 'finance_resolution',
+          resourceId: result.request.id,
+          summary: `${result.request.status === 'approved' ? 'Approved' : 'Rejected'} finance resolution for adjustment ${result.request.billingAdjustmentId}; note: ${parsed.data.note}`,
+          correlationId: req.correlationId,
+        });
+        res.json({ request: result.request, revokedAfterFullRecovery: result.revokedAfterFullRecovery });
+      } catch (err) {
+        if (err instanceof FinanceResolutionError) {
+          res.status(err.status).json({ error: err.message, code: err.code });
+          return;
+        }
+        console.error('POST /platform/commercial/finance-resolutions/:id/decision failed:', err instanceof Error ? err.message : err);
+        res.status(500).json({ error: 'Unable to decide finance resolution request.' });
       }
     });
   });

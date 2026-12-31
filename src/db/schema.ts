@@ -12,6 +12,7 @@ import {
   uniqueIndex,
   primaryKey,
 } from 'drizzle-orm/pg-core';
+import { sql } from 'drizzle-orm';
 
 // ============================================================================
 // 1. IDENTITY, TENANCY & ACCESS CONTROL (8 core tables)
@@ -2146,6 +2147,35 @@ export const creditNotes = pgTable('credit_notes', {
   issuedAt: timestamp('issued_at').notNull().defaultNow(),
   createdBy: text('created_by'),
 });
+
+export const financeResolutionRequests = pgTable(
+  'finance_resolution_requests',
+  {
+    id: text('id').primaryKey(),
+    organizationId: text('organization_id').notNull().references(() => organizations.id, { onDelete: 'cascade' }),
+    billingAdjustmentId: text('billing_adjustment_id').notNull().references(() => billingAdjustments.id, { onDelete: 'cascade' }),
+    action: text('action').notNull(), // confirm_refund | release_reservation
+    status: text('status').notNull().default('pending'), // pending | approved | rejected
+    amountMinor: bigint('amount_minor', { mode: 'number' }).notNull(),
+    currency: text('currency').notNull().default('USD'),
+    providerObjectId: text('provider_object_id'),
+    evidenceRef: text('evidence_ref').notNull(),
+    requestReason: text('request_reason').notNull(),
+    decisionNote: text('decision_note'),
+    requestedByUserId: text('requested_by_user_id').references(() => users.id, { onDelete: 'set null' }),
+    requestedByLabel: text('requested_by_label').notNull(),
+    requestedAt: timestamp('requested_at').notNull().defaultNow(),
+    decidedByUserId: text('decided_by_user_id').references(() => users.id, { onDelete: 'set null' }),
+    decidedByLabel: text('decided_by_label'),
+    decidedAt: timestamp('decided_at'),
+    idempotencyKey: text('idempotency_key').notNull(),
+  },
+  (t) => [
+    uniqueIndex('uq_finance_resolution_org_idempotency').on(t.organizationId, t.idempotencyKey),
+    uniqueIndex('uq_finance_resolution_pending_adjustment').on(t.billingAdjustmentId).where(sql`status = 'pending'`),
+    index('idx_finance_resolution_status').on(t.status, t.requestedAt),
+  ],
+);
 
 export const financialLedgerEntries = pgTable(
   'financial_ledger_entries',

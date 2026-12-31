@@ -23,7 +23,8 @@ import { calculateTax, type TaxConfiguration } from '../../domain/commercial/tax
 import { requireBillingAccess, requireRole, type AuthedRequest } from '../middleware/auth.ts';
 import { appendAuditEvent, recordSecurityEvent } from '../services/audit.ts';
 import { fireAndForget, sendFounderBillingEventEmail, sendOpsNotificationEmail, sendPaymentFailedEmail, sendSubscriptionChangedEmail, supportOpsEmail } from '../services/email.ts';
-import { listUsage, loadEntitlement, syncSeatsUsed } from '../services/entitlements.ts';
+import { listUsage, loadEntitlement } from '../services/entitlements.ts';
+import { disputeResolutionLost, recoveredAmountForReference, revokeSubscriptionAfterFullRecovery } from '../services/commercial/billingCorrections.ts';
 import { activateSubscriptionFromTransaction, chargedUsdFromMinor, disablePaystackSubscription, enablePaystackSubscription, ensurePaystackPlan, expectedRenewalCharge, getPaystackMode, getPaystackSecret, getPaystackWebhookSecret, isPaystackConfigured, livePaystackInitializationAllowed, parsePaystackPlanName, paystackPlanName, periodEndAligned, settleSeatPurchaseTransaction, splitPaystackSubscriptionCode, verifyPaystackTransaction } from '../services/paystack.ts';
 import { getPaymentProvider } from '../services/commercial/paystackProvider.ts';
 import { billingPlanFromVersion, getActivePlanVersion, getAddonCatalog, getPlanVersionById, getPricingRule, listCurrencyRates, listPublicPlans, resolveCurrency } from '../services/commercial/catalog.ts';
@@ -816,7 +817,7 @@ export function createPaystackWebhookHandler() {
                       : { gatewayResponse: `Partial refund processed (${currency} ${(amountMinor / 100).toFixed(2)})` })
                     .where(eq(s.paystackTransactions.id, tx.id));
                   if (fullyRefunded && !tx.isDemo && amountMinor > 0) {
-                    await revokeSubscriptionAfterRefund(tx.organizationId, `Full refund processed for ${reference}`, reference);
+                    await revokeSubscriptionAfterFullRecovery(tx.organizationId, `Full refund processed for ${reference}`, reference);
                   }
                 } else {
                   // No local invoice to correct: retain the payment record and
@@ -884,7 +885,7 @@ export function createPaystackWebhookHandler() {
                       : { gatewayResponse: `Partial dispute loss: ${resolution}` })
                     .where(eq(s.paystackTransactions.id, tx.id));
                   if (fullyRecovered && !tx.isDemo && amountMinor > 0) {
-                    await revokeSubscriptionAfterRefund(tx.organizationId, `Merchant-lost dispute resolved ${resolution} for ${reference}`, reference);
+                    await revokeSubscriptionAfterFullRecovery(tx.organizationId, `Merchant-lost dispute resolved ${resolution} for ${reference}`, reference);
                   }
                 } else {
                   await db.update(s.paystackTransactions).set({ gatewayResponse: `Dispute resolved: ${resolution}; no linked invoice` }).where(eq(s.paystackTransactions.id, tx.id));
@@ -973,86 +974,6 @@ export function createPaystackWebhookHandler() {
     })();
     res.status(result.status).json(result.body);
   };
-}
-
-function disputeResolutionLost(resolution: string): boolean {
-  const normalized = (resolution || '').trim().toLowerCase();
-  if (!normalized) return false;
-  const lostOutcomes = new Set(['refunded', 'lost', 'chargeback', 'accepted', 'accept', 'refund', 'merchant_lost', 'dispute_lost']);
-  // Exact outcome match only: substring matches such as "chargeback_won" or
-  // "refund_declined" (merchant won) must keep revenue.
-  return lostOutcomes.has(normalized);
-}
-
-/**
- * Amount already taken back from a captured payment. A provider may repeat a
- * dispute resolution event, so only the largest lost-dispute amount is counted
- * for that reference; processed refund events are individually authoritative
- * and are de-duplicated when resubmitted with the same provider event id.
- */
-async function recoveredAmountForReference(organizationId: string, reference: string): Promise<number> {
-  const rows = await db
-    .select({
-      id: s.billingAdjustments.id,
-      kind: s.billingAdjustments.kind,
-      status: s.billingAdjustments.status,
-      amountMinor: s.billingAdjustments.amountMinor,
-      createdAt: s.billingAdjustments.createdAt,
-      providerObjectId: s.billingAdjustments.providerObjectId,
-    })
-    .from(s.billingAdjustments)
-    .where(and(eq(s.billingAdjustments.organizationId, organizationId), eq(s.billingAdjustments.reference, reference)));
-  const refunds = new Map<string, number>();
-  const disputes = new Map<string, { status: string; amountMinor: number; createdAt: Date; id: string }>();
-  let legacyLostDispute = 0;
-  for (const row of rows) {
-    const amount = Math.max(0, Number(row.amountMinor || 0));
-    if (row.kind === 'refund' && row.status === 'processed') {
-      const key = row.providerObjectId || `legacy-refund:${row.id}`;
-      refunds.set(key, Math.max(refunds.get(key) ?? 0, amount));
-    } else if (row.kind === 'dispute') {
-      if (row.providerObjectId) {
-        const current = disputes.get(row.providerObjectId);
-        const next = { status: row.status, amountMinor: amount, createdAt: row.createdAt, id: row.id };
-        // A resolution is terminal even when its row is written in the same
-        // millisecond as the creation event. Between two resolutions, use the
-        // later recorded event (tie-broken by its id).
-        const nextRank = next.status.startsWith('resolved:') ? 2 : 1;
-        const currentRank = current && current.status.startsWith('resolved:') ? 2 : 1;
-        if (!current || nextRank > currentRank || (nextRank === currentRank && (next.createdAt > current.createdAt || (next.createdAt.getTime() === current.createdAt.getTime() && next.id > current.id)))) {
-          disputes.set(row.providerObjectId, next);
-        }
-      } else if (row.status.startsWith('resolved:') && disputeResolutionLost(row.status.slice('resolved:'.length))) {
-        legacyLostDispute = Math.max(legacyLostDispute, amount);
-      }
-    }
-  }
-  const refunded = [...refunds.values()].reduce((sum, amount) => sum + amount, 0);
-  const lostDisputes = [...disputes.values()]
-    .filter((row) => row.status.startsWith('resolved:') && disputeResolutionLost(row.status.slice('resolved:'.length)))
-    .reduce((sum, row) => sum + row.amountMinor, 0);
-  return refunded + lostDisputes + legacyLostDispute;
-}
-
-async function revokeSubscriptionAfterRefund(organizationId: string, reason: string, reference?: string): Promise<void> {
-  try {
-    const [sub] = await db.select({ paystackSubscriptionCode: s.subscriptions.paystackSubscriptionCode }).from(s.subscriptions).where(eq(s.subscriptions.organizationId, organizationId)).limit(1);
-    if (sub?.paystackSubscriptionCode) {
-      const parsed = splitPaystackSubscriptionCode(sub.paystackSubscriptionCode);
-      if (parsed) {
-        await disablePaystackSubscription({ code: parsed.code, emailToken: parsed.token }).catch(() => undefined);
-      }
-    }
-    // A refund revokes prepaid time now: push renewsAt into the past so the
-    // subscription gate blocks access immediately instead of keeping the tenant
-    // inside until the old period end (W-01). cancelAtPeriodEnd is cleared too so
-    // no cancelled-with-period shape survives the revocation.
-    await db.update(s.subscriptions).set({ status: 'cancelled', cancelAtPeriodEnd: false, cancelledReason: reason.slice(0, 400), seatLimit: 0, extraSeats: 0, addons: [], seatsUsed: 0, renewsAt: new Date(0), updatedAt: new Date() }).where(eq(s.subscriptions.organizationId, organizationId));
-    await syncSeatsUsed(organizationId).catch((e) => console.error('Seat re-sync after refund revocation failed:', e instanceof Error ? e.message : e));
-    await appendAuditEvent({ organizationId, actorUserId: null, actorLabel: 'Paystack Webhook', action: 'billing.subscription_revoked_refund', resourceType: 'subscription', resourceId: organizationId, summary: `Access revoked after refund${reference ? ` (${reference})` : ''}: ${reason}; seats and entitlements re-synced to cancelled state.`, isDemo: false });
-  } catch (err) {
-    console.error('Refund revocation failed:', err instanceof Error ? err.message : err);
-  }
 }
 
 const idParamSchema = z.object({
