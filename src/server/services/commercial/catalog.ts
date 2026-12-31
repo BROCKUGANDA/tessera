@@ -5,12 +5,26 @@ import {
   BILLING_ADDONS,
   BILLING_PLANS,
   CURRENCIES,
+  PLAN_COMMERCIAL_TERMS,
   type BillingAddonDef,
   type BillingPlanDef,
   type CurrencyCode,
   type CurrencyDef,
+  type PlanEntitlement,
+  type PlanEntitlementCategory,
   type PlanKey,
 } from '../../../domain/billingAndTools.ts';
+import {
+  PLAN_ACTIVE_STANDING_INTENTS,
+  PLAN_FEATURE_MIN_PLAN,
+  PLAN_RETENTION_DAY_CAPS,
+  PLAN_USAGE_LIMITS,
+  USAGE_METRIC_KEYS,
+  USAGE_METRIC_LABELS,
+  planFeatureAvailable,
+  type PlanFeature,
+  type UsageMetricKey,
+} from '../../../domain/entitlements.ts';
 
 export interface PlanFeatureValue {
   enabled: boolean;
@@ -38,6 +52,14 @@ export interface PublicPlan extends BillingPlanDef {
   trialDays: number;
   features: Record<string, PlanFeatureValue>;
   usageLimits: Record<string, number | null>;
+  /**
+   * Normalized values for every enforced limit/feature gate plus the shared
+   * all-plan baseline. Derived from the active plan version (`features`) with
+   * the same fallbacks enforcement uses; additive to `features`/`usageLimits`.
+   */
+  entitlements: PlanEntitlement[];
+  /** Non-gated commercial/support terms (kept out of enforced entitlements). */
+  commercialTerms: string[];
 }
 
 export function defaultPlanName(planKey: string): string {
@@ -63,6 +85,7 @@ function planDefFromVersion(version: PlanVersionWithFeatures, name?: string): Bi
     key: version.planKey,
     name: name ?? defaultPlanName(version.planKey),
     tagline: free ? 'A private discovery workspace for evaluating Tessera.' : '',
+    bestFor: BILLING_PLANS[version.planKey]?.bestFor ?? '',
     monthlyUsd: version.monthlyPriceUsd,
     includedSeats: version.includedSeats,
     extraSeatMonthlyUsd: version.extraSeatMonthlyUsd,
@@ -80,26 +103,340 @@ async function loadFeatures(planVersionId: string): Promise<Record<string, PlanF
   );
 }
 
-function highlightsForVersion(version: PlanVersionWithFeatures): string[] {
-  const f = version.features;
-  const has = (key: string) => Boolean(f[key]?.enabled);
-  const out: string[] = [];
-  if (version.planKey === 'free') {
-    out.push('Private relationship workspace', 'Limited discovery and AI tasks', 'Basic insights');
-  } else if (version.planKey === 'professional') {
-    out.push('Blind mutual-consent rooms', '7-signal explainable matching', 'Templates, meetings & .ics export');
+// ---------------------------------------------------------------------------
+// Public plan entitlements (derived from enforced plan_features + shared baseline)
+// ---------------------------------------------------------------------------
+
+/** Input needed to derive public entitlements; satisfied by `PlanVersionWithFeatures`. */
+export interface PlanEntitlementSource {
+  planKey: PlanKey;
+  monthlyPriceUsd: number | null;
+  annualDiscountPercent: number;
+  includedSeats: number;
+  extraSeatMonthlyUsd: number;
+  maxExtraSeats: number;
+  features: Record<string, PlanFeatureValue>;
+}
+
+const PLAN_FEATURE_META: Record<PlanFeature, { label: string; category: PlanEntitlementCategory }> = {
+  oidcSso: { label: 'OIDC SSO readiness', category: 'governance' },
+  samlScim: { label: 'SAML 2.0 + SCIM 2.0 provisioning', category: 'governance' },
+  complianceWorkbench: { label: 'Compliance readiness workbench', category: 'governance' },
+  csvVcardImport: { label: 'Shared org graph & CSV/vCard import', category: 'integrations' },
+  apiKeysWebhooks: { label: 'API keys & signed webhooks', category: 'integrations' },
+  a2aGatewayAllowlist: { label: 'Allowlisted A2A gateway', category: 'integrations' },
+  curatedSalonsReferrals: { label: 'Curated salons, referrals & endorsements', category: 'integrations' },
+};
+
+/** Preferred display order for gated features; any future gate is appended automatically. */
+const PLAN_FEATURE_DISPLAY_ORDER: readonly PlanFeature[] = [
+  'oidcSso',
+  'samlScim',
+  'complianceWorkbench',
+  'csvVcardImport',
+  'apiKeysWebhooks',
+  'a2aGatewayAllowlist',
+  'curatedSalonsReferrals',
+];
+
+/**
+ * Platform rights every public plan includes. They are never feature-gated and
+ * are surfaced on each plan so the UI cannot present them as paid-only extras.
+ */
+export const PLAN_SHARED_BASELINE: ReadonlyArray<{ key: string; label: string; value: string }> = [
+  { key: 'mutual_consent_rooms', label: 'Mutual-consent rooms', value: 'Included' },
+  { key: 'templates_meetings_ics', label: 'Templates, meetings & .ics export', value: 'Included' },
+  { key: 'autonomy_levels', label: 'Agent autonomy ceiling', value: 'Levels 0–3' },
+  { key: 'no_paid_introduction_priority', label: 'Paid introduction priority', value: 'Never' },
+];
+
+const USAGE_UNITS: Record<UsageMetricKey, string> = {
+  active_agents: 'agents',
+  discovery_runs: 'runs/month',
+  mutual_intros: 'intros/month',
+  a2a_requests: 'requests/month',
+  ai_tasks: 'tasks/month',
+};
+
+export function orderedPlanFeatureKeys(): PlanFeature[] {
+  const all = Object.keys(PLAN_FEATURE_MIN_PLAN) as PlanFeature[];
+  const known = PLAN_FEATURE_DISPLAY_ORDER.filter((key) => all.includes(key));
+  const extra = all.filter((key) => !known.includes(key)).sort();
+  return [...known, ...extra];
+}
+
+function finiteLimit(value: number | null | undefined): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+function formatCount(value: number): string {
+  return Math.max(0, Math.floor(value)).toLocaleString('en-US');
+}
+
+/** Mirrors resolvedUsageLimit(): present rows with a null limit are unlimited; missing rows fall back to static enforcement. */
+function resolveUsageLimit(version: PlanEntitlementSource, metric: UsageMetricKey): number {
+  const feature = version.features[metric];
+  if (feature) {
+    if (feature.limitValue == null) return Infinity;
+    const finite = finiteLimit(feature.limitValue);
+    return finite == null ? Infinity : Math.max(0, Math.floor(finite));
   }
-  if (has('samlScim')) out.push('SAML 2.0 + SCIM 2.0 provisioning');
-  if (has('oidcSso')) out.push('OIDC SSO readiness');
-  if (has('complianceWorkbench')) out.push('Compliance readiness workbench');
-  if (has('curatedSalonsReferrals')) out.push('Curated salons & referral links');
-  if (has('csvVcardImport')) out.push('Shared org graph & CSV/vCard import');
-  if (has('a2aGatewayAllowlist')) out.push('Allowlisted A2A gateway');
-  if (has('apiKeysWebhooks')) out.push('API keys & signed webhooks');
-  if (out.length === 0) {
-    return [...(BILLING_PLANS[version.planKey]?.highlights ?? [])];
+  return PLAN_USAGE_LIMITS[version.planKey]?.[metric] ?? 0;
+}
+
+/** Mirrors requireIntentRoom(): finite value wins, null/missing falls back to the static plan limit. */
+function resolveIntentLimit(version: PlanEntitlementSource): number {
+  const raw = version.features['active_standing_intents']?.limitValue;
+  if (typeof raw === 'number') {
+    if (raw === Infinity) return Infinity;
+    if (Number.isFinite(raw)) return Math.max(0, Math.floor(raw));
   }
-  return out.slice(0, 4);
+  return PLAN_ACTIVE_STANDING_INTENTS[version.planKey] ?? Infinity;
+}
+
+/** Mirrors plan activation/downgrade retention: positive feature value wins, otherwise static plan cap. */
+function resolveRetentionDays(version: PlanEntitlementSource): number {
+  const raw = finiteLimit(version.features['retention_days']?.limitValue);
+  if (raw != null && raw > 0) return Math.floor(raw);
+  return PLAN_RETENTION_DAY_CAPS[version.planKey] ?? 365;
+}
+
+/** Mirrors requireEntitlement(): a present row wins; a missing row falls back to the static tier gate. */
+function resolveFeatureEnabled(version: PlanEntitlementSource, feature: PlanFeature): boolean {
+  const row = version.features[feature];
+  if (row) return Boolean(row.enabled);
+  return planFeatureAvailable(version.planKey, feature);
+}
+
+function resolveMaxSeats(version: PlanEntitlementSource): number {
+  const included = Math.max(0, Math.floor(version.includedSeats));
+  const raw = finiteLimit(version.features['max_seats']?.limitValue);
+  if (raw != null && raw > 0) return Math.max(included, Math.floor(raw));
+  return included + Math.max(0, Math.floor(version.maxExtraSeats));
+}
+
+/**
+ * Extra seats purchasable within both the quoted `maxExtraSeats` cap and the
+ * enforced `max_seats` ceiling. Subscription seatLimit is also clamped to
+ * `max_seats`, so the smaller of the two is what a customer can actually use.
+ */
+function resolveExtraSeatCap(version: PlanEntitlementSource): number {
+  const included = Math.max(0, Math.floor(version.includedSeats));
+  const maxSeats = resolveMaxSeats(version);
+  return Math.max(0, Math.min(Math.max(0, Math.floor(version.maxExtraSeats)), maxSeats - included));
+}
+
+function retentionDisplay(planKey: PlanKey, days: number): { value: string; custom: boolean } {
+  const custom = planKey === 'enterprise' || days >= 3650;
+  if (!custom) return { value: `${days} days`, custom: false };
+  if (days >= 3650) return { value: 'Custom retention — up to 10 years', custom: true };
+  const years = Math.floor(days / 365);
+  if (years >= 1) return { value: `Custom retention — up to ${years} ${years === 1 ? 'year' : 'years'}`, custom: true };
+  return { value: `Custom retention — up to ${days} days`, custom: true };
+}
+
+function usageEntitlement(metric: UsageMetricKey, limit: number): PlanEntitlement {
+  const unlimited = !Number.isFinite(limit);
+  const included = unlimited || limit > 0;
+  let value: string;
+  if (unlimited) value = 'Unlimited';
+  else if (limit <= 0) value = 'Not included';
+  else if (metric === 'active_agents') value = `${formatCount(limit)} active ${limit === 1 ? 'agent' : 'agents'}`;
+  else value = `${formatCount(limit)} / month`;
+  return {
+    key: metric,
+    label: USAGE_METRIC_LABELS[metric]?.label ?? metric,
+    value,
+    category: 'discovery',
+    kind: 'limit',
+    featureKey: metric,
+    included,
+    limit: unlimited ? null : Math.floor(limit),
+    unlimited,
+    shared: false,
+    unit: USAGE_UNITS[metric],
+  };
+}
+
+/**
+ * Build the normalized public entitlement list for one plan version.
+ * Every `limit`/`feature` entry points at an enforced `plan_features` key;
+ * `baseline` entries are the all-plan rights from PLAN_SHARED_BASELINE.
+ */
+export function buildPlanEntitlements(version: PlanEntitlementSource): PlanEntitlement[] {
+  const includedSeats = Math.max(0, Math.floor(version.includedSeats));
+  const extraSeats = resolveExtraSeatCap(version);
+  const entries: PlanEntitlement[] = [];
+
+  entries.push({
+    key: 'seats',
+    label: 'Included seats',
+    value: `${formatCount(includedSeats)} ${includedSeats === 1 ? 'seat' : 'seats'}`,
+    category: 'capacity',
+    kind: 'limit',
+    featureKey: 'max_seats',
+    included: true,
+    limit: includedSeats,
+    unlimited: false,
+    shared: false,
+    unit: 'seats',
+  });
+  entries.push({
+    key: 'extra_seats',
+    label: 'Extra seats',
+    value: extraSeats > 0 ? `Up to ${formatCount(extraSeats)} extra seats` : 'Not available',
+    category: 'capacity',
+    kind: 'limit',
+    featureKey: 'max_seats',
+    included: extraSeats > 0,
+    limit: extraSeats,
+    unlimited: false,
+    shared: false,
+    unit: 'seats',
+  });
+
+  const intentLimit = resolveIntentLimit(version);
+  const intentUnlimited = !Number.isFinite(intentLimit);
+  entries.push({
+    key: 'active_standing_intents',
+    label: 'Active standing intentions',
+    value: intentUnlimited ? 'Unlimited' : intentLimit > 0 ? `${formatCount(intentLimit)} active` : 'None',
+    category: 'capacity',
+    kind: 'limit',
+    featureKey: 'active_standing_intents',
+    included: intentUnlimited || intentLimit > 0,
+    limit: intentUnlimited ? null : Math.floor(intentLimit),
+    unlimited: intentUnlimited,
+    shared: false,
+    unit: 'intents',
+  });
+
+  for (const metric of USAGE_METRIC_KEYS) entries.push(usageEntitlement(metric, resolveUsageLimit(version, metric)));
+
+  const retentionDays = resolveRetentionDays(version);
+  const retention = retentionDisplay(version.planKey, retentionDays);
+  entries.push({
+    key: 'retention_days',
+    label: 'Audit log retention',
+    value: retention.value,
+    category: 'governance',
+    kind: 'limit',
+    featureKey: 'retention_days',
+    included: true,
+    limit: retentionDays,
+    unlimited: false,
+    shared: false,
+    unit: 'days',
+  });
+
+  for (const key of orderedPlanFeatureKeys()) {
+    const meta = PLAN_FEATURE_META[key] ?? { label: key, category: 'integrations' as const };
+    const enabled = resolveFeatureEnabled(version, key);
+    entries.push({
+      key,
+      label: meta.label,
+      value: enabled ? 'Included' : 'Not included',
+      category: meta.category,
+      kind: 'feature',
+      featureKey: key,
+      included: enabled,
+      limit: null,
+      unlimited: false,
+      shared: false,
+      unit: '',
+    });
+  }
+
+  for (const baseline of PLAN_SHARED_BASELINE) {
+    entries.push({
+      ...baseline,
+      category: 'baseline',
+      kind: 'baseline',
+      featureKey: null,
+      included: true,
+      limit: null,
+      unlimited: false,
+      shared: true,
+      unit: '',
+    });
+  }
+
+  return entries;
+}
+
+/** Concise card/checkout highlights derived from live entitlements (fallback for `entitlements`). */
+export function buildPlanHighlights(version: PlanEntitlementSource, entitlements: PlanEntitlement[]): string[] {
+  const byKey = new Map(entitlements.map((entry) => [entry.key, entry]));
+  const entry = (key: string) => byKey.get(key);
+  const count = (key: string): string => {
+    const item = entry(key);
+    if (!item) return '';
+    if (item.unlimited) return 'Unlimited';
+    return item.included ? formatCount(item.limit ?? 0) : '0';
+  };
+  const enabledLabels = (keys: PlanFeature[]): string[] =>
+    keys.filter((key) => entry(key)?.included).map((key) => entry(key)?.label ?? key);
+  const intents = (): string => {
+    const item = entry('active_standing_intents');
+    if (!item) return '';
+    if (item.unlimited) return 'Unlimited standing intentions';
+    const n = item.limit ?? 0;
+    return `${formatCount(n)} active standing ${n === 1 ? 'intention' : 'intentions'}`;
+  };
+  const agents = (): string => {
+    const item = entry('active_agents');
+    if (!item) return '';
+    if (item.unlimited) return 'Unlimited active agents';
+    if (!item.included) return 'No active agents';
+    const n = item.limit ?? 0;
+    return `${formatCount(n)} active ${n === 1 ? 'agent' : 'agents'}`;
+  };
+  const retentionPhrase = (): string => {
+    const item = entry('retention_days');
+    if (!item) return '';
+    return item.value.startsWith('Custom retention') ? item.value : `${item.value} audit retention`;
+  };
+
+  switch (version.planKey) {
+    case 'free':
+      return [
+        `${entry('seats')?.value ?? ''} · ${intents()}`,
+        `${count('discovery_runs')} discovery runs/mo · ${count('mutual_intros')} introductions/mo · ${count('ai_tasks')} AI tasks/mo`,
+        'Mutual-consent rooms, templates/meetings/.ics export included',
+      ];
+    case 'professional':
+      return [
+        `${agents()} · ${intents()}`,
+        `${count('discovery_runs')} discovery runs/mo · ${count('mutual_intros')} introductions/mo · ${count('ai_tasks')} AI tasks/mo`,
+        `${retentionPhrase()} · ${entry('extra_seats')?.value ?? ''}`,
+      ];
+    case 'team': {
+      const features = [...enabledLabels(['csvVcardImport']), ...enabledLabels(['apiKeysWebhooks', 'a2aGatewayAllowlist'])];
+      return [
+        `${entry('seats')?.value ?? ''} · ${agents()} · ${intents()}`,
+        `${count('discovery_runs')} discovery runs/mo · ${count('a2a_requests')} A2A requests/mo · ${count('ai_tasks')} AI tasks/mo`,
+        features.join(' · ') || 'Team collaboration features',
+      ];
+    }
+    case 'network': {
+      const features = [...enabledLabels(['oidcSso', 'complianceWorkbench']), ...enabledLabels(['curatedSalonsReferrals'])];
+      return [
+        `${entry('seats')?.value ?? ''} · ${agents()} · ${intents()}`,
+        `${count('discovery_runs')} discovery runs/mo · ${count('a2a_requests')} A2A requests/mo · ${count('ai_tasks')} AI tasks/mo`,
+        features.join(' · ') || 'Network governance features',
+      ];
+    }
+    case 'enterprise': {
+      const commercial = PLAN_COMMERCIAL_TERMS.enterprise?.[0];
+      return [
+        `${entry('seats')?.value ?? ''} · ${intents()}`,
+        `${agents()} · ${count('discovery_runs')} discovery runs/mo · ${count('ai_tasks')} AI tasks/mo`,
+        [...enabledLabels(['samlScim']), retentionPhrase(), ...(commercial ? [commercial] : [])].filter(Boolean).join(' · '),
+      ];
+    }
+    default:
+      return [...(BILLING_PLANS[version.planKey as PlanKey]?.highlights ?? [])];
+  }
 }
 
 export async function getPlanVersionById(id: string): Promise<PlanVersionWithFeatures | null> {
@@ -156,24 +493,32 @@ export async function listPublicPlans(): Promise<PublicPlan[]> {
     const version = await getActivePlanVersion(row.key);
     if (!version) continue;
     const base = planDefFromVersion(version, row.name);
+    const entitlements = buildPlanEntitlements(version);
     const usageLimits = Object.fromEntries(
       Object.entries(version.features)
         .filter(([, f]) => f.unit.endsWith('/month') || f.unit === 'agents')
         .map(([k, f]) => [k, f.limitValue]),
     );
-    const maxSeats = version.features['max_seats']?.limitValue ?? version.includedSeats;
-    const intents = version.features['active_standing_intents']?.limitValue;
-    const retention = version.features['retention_days']?.limitValue;
+    const maxSeats = resolveMaxSeats(version);
+    const intents = entitlements.find((entry) => entry.key === 'active_standing_intents');
+    const retention = entitlements.find((entry) => entry.key === 'retention_days');
     out.push({
       ...base,
       description: row.description,
       tagline: row.description || base.tagline,
       activeIntentsLimit:
-        intents == null
+        intents?.unlimited
           ? 'Unlimited standing intentions'
-          : `${intents} active standing ${intents === 1 ? 'intention' : 'intentions'}`,
-      retentionLabel: retention == null ? 'Custom retention' : `${retention}-day audit retention`,
-      highlights: highlightsForVersion(version),
+          : `${formatCount(intents?.limit ?? 0)} active standing ${intents?.limit === 1 ? 'intention' : 'intentions'}`,
+      retentionLabel:
+        retention == null
+          ? 'Custom retention'
+          : retention.value.startsWith('Custom retention')
+            ? retention.value
+            : `${retention.limit}-day audit retention`,
+      highlights: buildPlanHighlights(version, entitlements),
+      entitlements,
+      commercialTerms: [...(PLAN_COMMERCIAL_TERMS[version.planKey] ?? [])],
       annualDiscountPercent: version.annualDiscountPercent,
       trialDays: version.trialDays,
       features: version.features,

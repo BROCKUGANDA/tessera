@@ -17,6 +17,7 @@ const validProductionConfig = {
   WEBAUTHN_ORIGIN: 'https://tessera.aiazimara.com',
   MFA_SECRET_ENCRYPTION_KEY: 'test-mfa-key-with-at-least-32-characters-2026',
   WEBHOOK_SECRET_ENCRYPTION_KEY: 'test-webhook-key-with-at-least-32-characters',
+  BETTER_AUTH_IDENTIFY_URL: 'https://kv.better-auth.com/api/v1/projects/test_project_123',
 };
 
 test('production configuration accepts complete HTTPS origins and a matching WebAuthn RP ID', () => {
@@ -45,6 +46,17 @@ test('production configuration rejects insecure or non-origin URL settings', () 
   assert.ok(errors.includes('APP_URL'));
   assert.ok(errors.includes('CORS_ORIGIN'));
   assert.ok(errors.includes('WEBAUTHN_ORIGIN'));
+});
+
+test('production configuration requires the project-scoped Sentinel identify URL', () => {
+  for (const identifyUrl of [undefined, '', 'https://kv.better-auth.com/api/v1', 'https://attacker.example/api/v1/projects/x', 'http://kv.better-auth.com/api/v1/projects/x']) {
+    const errors = validateProductionConfig({
+      ...validProductionConfig,
+      ...(identifyUrl === undefined ? { BETTER_AUTH_IDENTIFY_URL: undefined } : { BETTER_AUTH_IDENTIFY_URL: identifyUrl }),
+    }).join('\n');
+    assert.ok(errors.includes('BETTER_AUTH_IDENTIFY_URL'), `identify URL ${String(identifyUrl)} should be rejected`);
+  }
+  assert.deepEqual(validateProductionConfig({ ...validProductionConfig, BETTER_AUTH_IDENTIFY_URL: 'https://kv.better-auth.com/api/v1/projects/abc123' }), []);
 });
 
 test('production configuration rejects a WebAuthn origin outside the relying-party domain', () => {

@@ -763,6 +763,9 @@ async function start() {
       '/@react-refresh',
       '/@id/',
       '/node_modules/.vite/',
+      // Vite 8 imports its browser client/env module from this path via /@vite/client.
+      // Only the Vite client runtime is exposed; the rest of node_modules stays blocked.
+      '/node_modules/vite/dist/client/',
       '/src/assets/',
       '/src/components/',
       '/src/pages/',

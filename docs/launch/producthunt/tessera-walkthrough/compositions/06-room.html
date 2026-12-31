@@ -1,0 +1,122 @@
+<template>
+  <style>
+    #root {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+      background: #25161F;
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    }
+    .screen {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+      z-index: 1;
+    }
+    .shot {
+      position: absolute;
+      left: 0;
+      top: -330px;
+      width: 1920px;
+      transform-origin: 58% 50%;
+    }
+    .shot img {
+      display: block;
+      width: 1920px;
+      height: auto;
+      max-width: none;
+    }
+    .focus {
+      position: absolute;
+      left: 882px;
+      top: 584px;
+      width: 946px;
+      height: 142px;
+      border: 3px solid #C69B73;
+      border-radius: 16px;
+      box-shadow: 0 0 0 5px rgba(198, 155, 115, 0.14);
+      opacity: 0;
+      z-index: 3;
+    }
+    .band {
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      height: 180px;
+      padding: 0 192px;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      background: #25161F;
+      z-index: 2;
+    }
+    .band-rule {
+      position: absolute;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: 1px;
+      background: linear-gradient(90deg, #C69B73 0%, rgba(198, 155, 115, 0.55) 55%, rgba(198, 155, 115, 0) 100%);
+    }
+    .eyebrow {
+      margin-bottom: 4px;
+      font-size: 28px;
+      line-height: 1.2;
+      font-weight: 700;
+      letter-spacing: 0.12em;
+      color: #C69B73;
+    }
+    .headline {
+      font-family: 'Playfair Display', Georgia, 'Times New Roman', serif;
+      font-size: 56px;
+      line-height: 1.06;
+      font-weight: 500;
+      letter-spacing: -0.015em;
+      color: #F7F1EA;
+    }
+    .subline {
+      margin-top: 4px;
+      font-size: 28px;
+      line-height: 1.35;
+      font-weight: 400;
+      color: #CBB7A8;
+    }
+  </style>
+
+  <div id="root" data-composition-id="scene-room" data-width="1920" data-height="1080">
+    <div id="room-ui" class="clip" data-start="0" data-duration="7.4" data-track-index="1">
+      <div class="screen" data-layout-allow-overflow>
+        <div class="shot">
+          <img src="assets/screens/room-open.png" alt="Tessera East Africa introduction room after Elena approved version 1: Introduction active, Mutual consent verified, direct email hidden" />
+          <div id="room-focus" class="focus" data-layout-ignore></div>
+        </div>
+      </div>
+    </div>
+
+    <div id="room-band" class="clip" data-start="0" data-duration="7.4" data-track-index="2">
+      <div class="band">
+        <div class="band-rule"></div>
+        <div id="room-eyebrow" class="eyebrow">THE INTRODUCTION ROOM</div>
+        <div id="room-headline" class="headline">Everyone agrees. Then the room opens.</div>
+        <div id="room-subline" class="subline">Atomic reveal. Direct contact stays private until separately shared.</div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const tl = gsap.timeline({ paused: true });
+    tl.fromTo(
+      "#room-ui .shot",
+      { scale: 1.0, x: 0, y: 0 },
+      { scale: 1.028, x: -8, y: 0, duration: 7.0, ease: "power1.inOut" },
+      0
+    );
+    tl.fromTo("#room-focus", { opacity: 0, scale: 0.985 }, { opacity: 1, scale: 1, duration: 0.32, ease: "power4.out" }, 2.68);
+    tl.fromTo("#room-eyebrow", { opacity: 0, x: -18 }, { opacity: 1, x: 0, duration: 0.45, ease: "expo.out" }, 0.25);
+    tl.fromTo("#room-headline", { opacity: 0, filter: "blur(8px)" }, { opacity: 1, filter: "blur(0px)", duration: 0.55, ease: "power4.out" }, 0.35);
+    tl.fromTo("#room-subline", { opacity: 0, y: 10 }, { opacity: 1, y: 0, duration: 0.55, ease: "power4.out" }, 0.75);
+    window.__timelines["scene-room"] = tl;
+    tl.seek(0);
+  </script>
+</template>

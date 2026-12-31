@@ -13,7 +13,15 @@ import {
   usageLimitForPlan,
   usageOverLimit,
 } from './entitlements.ts';
-import { BILLING_PLANS, PUBLIC_PLAN_KEYS } from './billingAndTools.ts';
+import {
+  BILLING_PLANS,
+  PLAN_COMMERCIAL_TERMS,
+  PUBLIC_PLAN_KEYS,
+  calculateBillingQuote,
+  cycleEquivalentMonthlyUsd,
+  perSeatMonthlyUsd,
+  planPriceMath,
+} from './billingAndTools.ts';
 
 test('usage allowances are defined for every metric on every plan and rise with plan tier', () => {
   const tiers = ['free', 'professional', 'team', 'network', 'enterprise'] as const;
@@ -108,4 +116,55 @@ test('enterprise retention cap handles leap-day starts and non-finite input (R3-
   assert.ok(cap <= 3652, `leap-day 10-year cap should not add a day (got ${cap})`);
   assert.equal(clampRetentionDays('enterprise', Number.NaN), 30);
   assert.equal(clampRetentionDays('enterprise', Number.POSITIVE_INFINITY), 30);
+});
+
+test('plan display price math mirrors the server quote for base plans and annual discounts', () => {
+  for (const key of ['professional', 'team', 'network'] as const) {
+    const plan = BILLING_PLANS[key];
+    for (const cycle of ['monthly', 'annual'] as const) {
+      const math = planPriceMath(plan.monthlyUsd!, 20, cycle);
+      const quote = calculateBillingQuote({
+        planKey: key,
+        billingCycle: cycle,
+        currency: 'USD',
+        addonsCatalog: [],
+        annualDiscountPercent: 20,
+      });
+      assert.equal(math.effectiveMonthlyUsd, quote.effectiveMonthlyUsd, `${key} ${cycle} effective monthly`);
+      if (cycle === 'annual') {
+        assert.equal(math.annualTotalUsd, quote.totalUsd, `${key} annual total matches the quote`);
+      } else {
+        assert.equal(quote.totalUsd, math.listMonthlyUsd, `${key} monthly total matches the list price`);
+        assert.equal(math.annualTotalUsd, math.listMonthlyUsd * 12 - math.annualSavingsUsd);
+      }
+    }
+  }
+  const pro = planPriceMath(95, 20, 'annual');
+  assert.equal(pro.effectiveMonthlyUsd, 76);
+  assert.equal(pro.annualTotalUsd, 912);
+  assert.equal(pro.annualSavingsUsd, 228);
+  assert.equal(planPriceMath(490, 20, 'annual').effectiveMonthlyUsd, 392);
+  assert.equal(planPriceMath(1400, 20, 'annual').effectiveMonthlyUsd, 1120);
+  assert.equal(planPriceMath(95, 20, 'monthly').effectiveMonthlyUsd, 95);
+  assert.equal(planPriceMath(95, 20, 'annual').annualDiscountPercent, 20);
+
+  assert.equal(cycleEquivalentMonthlyUsd(65, 20, 'annual'), 52);
+  assert.equal(cycleEquivalentMonthlyUsd(28, 20, 'annual'), 22.4);
+  assert.equal(cycleEquivalentMonthlyUsd(35, 20, 'monthly'), 35);
+  assert.equal(cycleEquivalentMonthlyUsd(35, 200, 'annual'), 3.5);
+  assert.ok(Math.abs((perSeatMonthlyUsd(392, 15) ?? 0) - 26.1333333333) < 0.0001);
+  assert.equal(perSeatMonthlyUsd(76, 0), null);
+});
+
+test('every plan exposes best-for guidance and commercial terms remain non-gated Enterprise context', () => {
+  for (const key of PUBLIC_PLAN_KEYS) {
+    assert.ok(BILLING_PLANS[key].bestFor.length > 10, `${key} bestFor`);
+    assert.ok(BILLING_PLANS[key].highlights.length >= 3, `${key} highlights`);
+  }
+  assert.ok(PLAN_COMMERCIAL_TERMS.enterprise.some((term) => /DPA/i.test(term)));
+  assert.ok(PLAN_COMMERCIAL_TERMS.enterprise.some((term) => /contract/i.test(term)));
+  for (const key of ['free', 'professional', 'team', 'network'] as const) {
+    assert.deepEqual([...PLAN_COMMERCIAL_TERMS[key]], [], `${key} has no gated commercial terms`);
+  }
+  assert.ok(BILLING_PLANS.enterprise.highlights.some((highlight) => /DPA/i.test(highlight)));
 });

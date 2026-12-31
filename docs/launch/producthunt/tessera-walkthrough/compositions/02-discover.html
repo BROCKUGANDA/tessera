@@ -1,0 +1,108 @@
+<template>
+  <style>
+    #root {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+      background: #25161F;
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    }
+    .screen {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+      z-index: 1;
+    }
+    .shot {
+      position: absolute;
+      left: 0;
+      top: 0;
+      width: 1920px;
+      transform-origin: 50% 32%;
+    }
+    .shot img {
+      display: block;
+      width: 1920px;
+      height: auto;
+      max-width: none;
+    }
+    .band {
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      height: 180px;
+      padding: 0 192px;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      background: #25161F;
+      z-index: 2;
+    }
+    .band-rule {
+      position: absolute;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: 1px;
+      background: linear-gradient(90deg, #C69B73 0%, rgba(198, 155, 115, 0.55) 55%, rgba(198, 155, 115, 0) 100%);
+    }
+    .eyebrow {
+      margin-bottom: 4px;
+      font-size: 28px;
+      line-height: 1.2;
+      font-weight: 700;
+      letter-spacing: 0.12em;
+      color: #C69B73;
+    }
+    .headline {
+      font-family: 'Playfair Display', Georgia, 'Times New Roman', serif;
+      font-size: 56px;
+      line-height: 1.06;
+      font-weight: 500;
+      letter-spacing: -0.015em;
+      color: #F7F1EA;
+    }
+    .subline {
+      margin-top: 4px;
+      font-size: 28px;
+      line-height: 1.35;
+      font-weight: 400;
+      color: #CBB7A8;
+    }
+  </style>
+
+  <div id="root" data-composition-id="scene-discover" data-width="1920" data-height="1080">
+    <div id="discover-ui" class="clip" data-start="0" data-duration="5.6" data-track-index="1">
+      <div class="screen" data-layout-allow-overflow>
+        <div class="shot">
+          <img src="assets/screens/discover.png" alt="Tessera Discover screen showing seven discovery lenses and anonymized candidates" />
+        </div>
+      </div>
+    </div>
+
+    <div id="discover-band" class="clip" data-start="0" data-duration="5.6" data-track-index="2">
+      <div class="band">
+        <div class="band-rule"></div>
+        <div id="discover-eyebrow" class="eyebrow">PRIVATE DISCOVERY</div>
+        <div id="discover-headline" class="headline">Discover across seven lenses.</div>
+        <div id="discover-subline" class="subline">External candidates stay anonymized until mutual approval.</div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const tl = gsap.timeline({ paused: true });
+    tl.fromTo(
+      "#discover-ui .shot",
+      { scale: 1.0, x: 0, y: 0 },
+      { scale: 1.045, x: -18, y: -8, duration: 5.4, ease: "power1.inOut" },
+      0
+    );
+    tl.fromTo("#discover-eyebrow", { opacity: 0, x: -18 }, { opacity: 1, x: 0, duration: 0.45, ease: "expo.out" }, 0.25);
+    tl.fromTo("#discover-headline", { opacity: 0, clipPath: "inset(0 100% 0 0)" }, { opacity: 1, clipPath: "inset(0 0% 0 0)", duration: 0.65, ease: "power3.out" }, 0.35);
+    tl.fromTo("#discover-subline", { opacity: 0, y: 10 }, { opacity: 1, y: 0, duration: 0.55, ease: "power4.out" }, 0.8);
+    window.__timelines["scene-discover"] = tl;
+    tl.seek(0);
+  </script>
+</template>

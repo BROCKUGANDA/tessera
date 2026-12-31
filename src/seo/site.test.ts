@@ -1,7 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { PUBLIC_ROUTES, getHomeFaqs, getSeoDocument, getSitemapXml, injectAppHtml, injectSeoIntoHtml, isPublicSsrRoute, renderSeoHead } from './site.ts';
+import {
+  PUBLIC_ROUTES,
+  getHomeFaqs,
+  getSeoDocument,
+  getSitemapXml,
+  injectAppHtml,
+  injectSeoIntoHtml,
+  isPublicSsrRoute,
+  renderSeoHead,
+  type SeoPricingPlan,
+} from './site.ts';
+import { BILLING_PLANS } from '../domain/billingAndTools.ts';
+import { PLAN_USAGE_LIMITS } from '../domain/entitlements.ts';
 
 test('home SEO includes canonical, social image, structured data and FAQ answers', () => {
   const seo = getSeoDocument('/');
@@ -50,6 +62,124 @@ test('structured offers contain numeric prices and omit the custom-quote Enterpr
       [0, 95, 490, 1400],
     );
   }
+});
+
+test('structured offers describe the enforced allowances, never stale or Enterprise-only limits', () => {
+  type Offer = { name: string; description: string };
+  const pricing = getSeoDocument('/pricing');
+  const product = pricing.jsonLd.find((entry) => (entry as { '@type': string })['@type'] === 'Product') as {
+    offers: Offer[];
+  };
+  const home = getSeoDocument('/');
+  const software = home.jsonLd.find((entry) => (entry as { '@type': string })['@type'] === 'SoftwareApplication') as {
+    offers: Offer[];
+  };
+  for (const offers of [product.offers, software.offers]) {
+    const byPlan = new Map(
+      offers.map((offer) => [offer.name.replace(/ plan$/, '').split(' — ')[0], offer.description]),
+    );
+    const expect = (planKey: keyof typeof BILLING_PLANS, fragment: string) => {
+      const description = byPlan.get(BILLING_PLANS[planKey].name) ?? '';
+      assert.ok(description.includes(fragment), `${planKey} offer description must include "${fragment}": ${description}`);
+    };
+
+    expect('free', '1 seat');
+    expect('free', '1 active standing intention');
+    expect('free', '0 active agents');
+    expect('free', '10 discovery runs/month');
+    expect('free', '2 mutual introductions/month');
+    expect('free', '0 A2A requests');
+    expect('free', '10 AI tasks/month');
+    expect('free', '30-day audit retention');
+
+    expect('professional', '1 active agent');
+    expect('professional', '5 active standing intentions');
+    expect('professional', '50 discovery runs/month');
+    expect('professional', '10 mutual introductions/month');
+    expect('professional', '100 AI tasks/month');
+    expect('professional', '90-day audit retention');
+    expect('professional', '0 A2A requests');
+
+    expect('team', '15 seats');
+    expect('team', '5 active agents');
+    expect('team', '40 active standing intentions');
+    expect('team', '250 discovery runs/month');
+    expect('team', '50 mutual introductions/month');
+    expect('team', '250 A2A requests/month');
+    expect('team', '500 AI tasks/month');
+    expect('team', '365-day audit retention');
+    expect('team', 'shared org graph and CSV/vCard import');
+    expect('team', 'API keys and signed webhooks');
+    expect('team', 'allowlisted A2A gateway');
+
+    expect('network', '50 seats');
+    expect('network', '25 active agents');
+    expect('network', '150 active standing intentions');
+    expect('network', '1,000 discovery runs/month');
+    expect('network', '200 mutual introductions/month');
+    expect('network', '1,000 A2A requests/month');
+    expect('network', '2,000 AI tasks/month');
+    expect('network', '730-day audit retention');
+    expect('network', 'OIDC SSO readiness');
+    expect('network', 'compliance readiness workbench');
+    expect('network', 'curated salons, referrals and endorsements');
+
+    for (const offer of offers) {
+      assert.ok(!/enterprise/i.test(offer.name), 'Enterprise stays out of numeric Offer.price');
+      assert.ok(!offer.description.includes('unlimited'), `${offer.name} should not inherit Enterprise unlimited limits`);
+      assert.ok(!/dedicated a2a/i.test(offer.description), 'marketing-only dedicated A2A review is not an enforced entitlement');
+    }
+  }
+});
+
+test('structured offers follow live catalog entitlements when provided', () => {
+  const livePlans: SeoPricingPlan[] = [
+    {
+      ...BILLING_PLANS.team,
+      key: 'team',
+      entitlements: [
+        {
+          key: 'discovery_runs',
+          label: 'Discovery runs',
+          value: '333 / month',
+          category: 'discovery',
+          kind: 'limit',
+          featureKey: 'discovery_runs',
+          included: true,
+          limit: 333,
+          unlimited: false,
+          shared: false,
+          unit: 'runs/month',
+        },
+      ],
+    },
+  ];
+  const seo = getSeoDocument('/pricing', livePlans);
+  const product = seo.jsonLd.find((entry) => (entry as { '@type': string })['@type'] === 'Product') as {
+    offers: Array<{ description: string }>;
+  };
+  assert.equal(product.offers.length, 1);
+  assert.ok(product.offers[0].description.includes('333 discovery runs/month'));
+  assert.ok(!product.offers[0].description.includes('250 discovery runs/month'));
+});
+
+test('homepage cost FAQ states the enforced allowances for every tier', () => {
+  const answer = getHomeFaqs().find((item) => item.q === 'How much does Tessera cost?')?.a ?? '';
+  assert.ok(answer.includes('Free is $0'));
+  assert.ok(answer.includes('10 discovery runs/month'));
+  assert.ok(answer.includes('2 mutual introductions/month'));
+  assert.ok(answer.includes('50 discovery runs/month'));
+  assert.ok(answer.includes('Business is $490/month'));
+  assert.ok(answer.includes('250 A2A requests/month'));
+  assert.ok(answer.includes('Network is $1,400/month'));
+  assert.ok(answer.includes('1,000 discovery runs/month'));
+  assert.ok(answer.includes('Enterprise is custom-quote only'));
+  assert.ok(answer.includes('SAML 2.0 + SCIM 2.0 provisioning'));
+  assert.ok(answer.includes('Annual billing saves 20%'));
+  assert.ok(answer.includes('no paid introduction priority') || answer.includes('never sells introduction priority'));
+  // The published numbers are tied to the static enforcement constants.
+  assert.ok(answer.includes(`${PLAN_USAGE_LIMITS.team.discovery_runs.toLocaleString('en-US')} discovery runs/month`));
+  assert.ok(answer.includes(`${PLAN_USAGE_LIMITS.network.ai_tasks.toLocaleString('en-US')} AI tasks/month`));
 });
 
 test('private workspace and auth routes are noindex with no canonical', () => {
@@ -171,10 +301,24 @@ test('web manifest exposes install metadata, icons, screenshots and shortcuts', 
 test('public llms.txt carries current pricing nomenclature and crawl boundaries', () => {
   const llms = readFileSync(new URL('../../public/llms.txt', import.meta.url), 'utf8');
   assert.ok(llms.includes('Free — $0'));
+  assert.ok(llms.includes('Pro — $95/month'));
   assert.ok(llms.includes('Business — $490/month'));
+  assert.ok(llms.includes('Network — $1,400/month'));
   assert.ok(llms.includes('Enterprise — custom quote only'));
   assert.ok(!llms.includes('Team — $490'));
   assert.ok(!llms.includes('$4,200/month'));
+  assert.ok(llms.includes('Every plan includes mutual-consent rooms'));
+  assert.ok(llms.includes('no paid introduction priority'));
+  assert.ok(llms.includes('10 discovery runs/month'));
+  assert.ok(llms.includes('250 A2A requests/month'));
+  assert.ok(llms.includes('2,000 AI tasks/month'));
+  assert.ok(llms.includes('5,000 discovery runs/month'));
+  assert.ok(llms.includes('SAML 2.0 + SCIM 2.0 provisioning'));
+  assert.ok(llms.includes('DPA support'));
+  assert.ok(llms.includes('A2A Relay Pack $180/month'));
+  assert.ok(llms.includes('7-Year Extended Audit Archive $240/month'));
+  assert.ok(!llms.includes('dedicated A2A trust review'));
+  assert.ok(llms.includes('A2A requests/month') || llms.includes('A2A request allowances'));
   assert.ok(llms.includes('/dashboard'));
   assert.ok(llms.includes('/checkout'));
 });

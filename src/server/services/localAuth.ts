@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { isSafeInternalNext } from '../../domain/signupIntent.ts';
 
 const SCRYPT_KEYLEN = 64;
 const SCRYPT_OPTIONS: crypto.ScryptOptions = { N: 16384, r: 8, p: 1 };
@@ -46,6 +47,8 @@ interface VerifyClaims {
   email: string;
   purpose: 'email_verification';
   exp: number;
+  /** Validated internal continuation (e.g. paid checkout) preserved across the link fallback. */
+  next?: string;
 }
 
 function resetSecret(): string {
@@ -62,11 +65,15 @@ export function mintPasswordResetToken(userId: string, email: string, ttlSeconds
   return `${payload}.${sig}`;
 }
 
-export function mintEmailVerificationToken(userId: string, email: string, ttlSeconds = 60 * 60 * 24): string | null {
+export function mintEmailVerificationToken(userId: string, email: string, ttlSeconds = 60 * 60 * 24, next?: string): string | null {
   const secret = resetSecret();
   if (!secret) return null;
+  const claims: VerifyClaims = { sub: userId, email, purpose: 'email_verification', exp: Math.floor(Date.now() / 1000) + ttlSeconds };
+  // Only a same-origin internal path may ride inside the signed link; invalid
+  // values are dropped rather than rejecting the whole verification link.
+  if (isSafeInternalNext(next)) claims.next = next;
   const payload = Buffer.from(
-    JSON.stringify({ sub: userId, email, purpose: 'email_verification', exp: Math.floor(Date.now() / 1000) + ttlSeconds } satisfies VerifyClaims),
+    JSON.stringify(claims),
   ).toString('base64url');
   const sig = crypto.createHmac('sha256', secret).update(`emailverify.${payload}`).digest('base64url');
   return `${payload}.${sig}`;
@@ -85,6 +92,7 @@ export function verifyEmailVerificationToken(token: string): VerifyClaims | null
     const claims = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as VerifyClaims;
     if (claims.purpose !== 'email_verification' || !claims.sub || !claims.email) return null;
     if (typeof claims.exp !== 'number' || claims.exp * 1000 < Date.now()) return null;
+    if (claims.next !== undefined && !isSafeInternalNext(claims.next)) delete claims.next;
     return claims;
   } catch {
     return null;

@@ -70,6 +70,7 @@ See [`.env.example`](./.env.example) for the full annotated list. Minimum for a 
 - `SQL_HOST`, `SQL_PORT`, `SQL_USER`, `SQL_PASSWORD`, `SQL_DB_NAME`, `SQL_SSL`
 - `SESSION_SECRET` (32+ random characters) — signs session and password-reset tokens (required)
 - `BETTER_AUTH_API_KEY` — Better Auth Infrastructure key for the `dash()` / `sentinelClient()` integration (stored in ignored `.env`; also set on the Render service)
+- `BETTER_AUTH_IDENTIFY_URL` — project-scoped Sentinel ingestion URL from the Better Auth Infrastructure dashboard (`https://kv.better-auth.com/api/v1/projects/<id>`). Required in production; compiled into the browser bundle by Vite and never carries the API key.
 - `GEMINI_API_KEY`, `RESEND_API_KEY`, `PAYSTACK_*` — optional feature modules
 
 ## Project layout

@@ -1,6 +1,6 @@
 import { friendlyReason } from './introductions.ts';
 import crypto from 'node:crypto';
-import { Router } from 'express';
+import { Router, type Response } from 'express';
 import { createSafeRouter } from '../middleware/safeRouter.ts';
 import { and, asc, eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
@@ -13,15 +13,56 @@ import { shouldBootstrapPlatformAdmin } from '../services/adminBootstrap.ts';
 import { appendAuditEvent, recordSecurityEvent } from '../services/audit.ts';
 import { fireAndForget, sendAccountExistsEmail, sendFounderAccountEventEmail, sendOpsNotificationEmail, sendPasswordChangedEmail, sendPasswordResetEmail, sendVerificationEmail, sendWelcomeEmail, supportOpsEmail } from '../services/email.ts';
 import { hashPassword, mintEmailVerificationToken, mintPasswordResetToken, timingEqualizer, verifyEmailVerificationToken, verifyPassword, verifyPasswordResetToken } from '../services/localAuth.ts';
+import { emailVerificationCodeService, verifyEmailVerificationCodeHash, type VerifyEmailVerificationCodeResult } from '../services/emailVerificationCodes.ts';
 import { encodeBetterAuthPassword } from '../services/betterAuthPassword.ts';
 import { isLocked, recordFailure, resetFailures } from '../services/lockout.ts';
 import { verifyMfaStepUpCode } from '../services/mfaStepUp.ts';
-import { rateLimit } from '../middleware/rateLimit.ts';
+import { getDefaultRateLimitStore, rateLimit, type RateLimitStore } from '../middleware/rateLimit.ts';
 import { mintBoundSessionJwt } from '../services/sessionJwt.ts';
 import { creditReferralSignup } from '../services/referral.ts';
 import { buildCsrfCookie, buildSessionCookie, issueCsrfToken } from '../cookies.ts';
+import { buildSignupCheckoutNext } from '../../domain/signupIntent.ts';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+// Sign-up / resend / code-verification responses are deliberately identical for
+// new, existing-unverified, existing-verified and unknown addresses (B-11).
+const GENERIC_SIGNUP_ACCEPTED = { accepted: true, message: 'Check your inbox to continue.' } as const;
+const GENERIC_VERIFY_CODE_FAILURE = {
+  error: 'That verification code is incorrect or has expired. Request a new code.',
+  code: 'INVALID_VERIFICATION_CODE',
+} as const;
+const GENERIC_EMAIL_RATE_LIMIT = 'Too many attempts. Please wait a moment and try again.';
+
+// Per-email budgets complement the per-IP route middleware. Emails are hashed
+// before they become bucket keys so the shared store never holds addresses.
+const SIGNUP_EMAIL_RATE_LIMIT = { capacity: 3, refillPerSecond: 0.05 };
+const VERIFY_CODE_EMAIL_RATE_LIMIT = { capacity: 10, refillPerSecond: 0.1 };
+const RESEND_EMAIL_RATE_LIMIT = { capacity: 3, refillPerSecond: 1 / 30 };
+
+async function enforceEmailRateLimit(
+  res: Response,
+  store: RateLimitStore,
+  scope: string,
+  email: string,
+  policy: { capacity: number; refillPerSecond: number },
+): Promise<boolean> {
+  const emailHash = crypto.createHash('sha256').update(`${scope}\0${email.trim().toLowerCase()}`).digest('hex');
+  let decision: { allowed: boolean; retryAfterSeconds: number };
+  try {
+    decision = await store.consume(`${scope}\0email:${emailHash}`, policy);
+  } catch (err) {
+    console.error('Email rate limit store failed:', err instanceof Error ? err.message : err);
+    if (!res.headersSent) res.status(503).json({ error: 'Service temporarily unavailable.' });
+    return false;
+  }
+  if (decision.allowed) return true;
+  res.setHeader('Retry-After', String(Math.max(1, Math.ceil(decision.retryAfterSeconds))));
+  res.setHeader('X-RateLimit-Limit', String(policy.capacity));
+  res.setHeader('X-RateLimit-Remaining', '0');
+  res.status(429).json({ error: GENERIC_EMAIL_RATE_LIMIT });
+  return false;
+}
 
 const linkHeaderSchema = z.object({
   host: z.preprocess((v) => (Array.isArray(v) ? v[0] : v), z.string().max(256).optional()),
@@ -54,8 +95,11 @@ async function auditSignInFailure(user: { id?: string; activeOrganizationId?: st
   }
 }
 
-function verificationLink(userId: string, email: string, req?: { headers?: unknown; protocol?: unknown }): string {
-  const token = mintEmailVerificationToken(userId, email);
+function verificationLink(userId: string, email: string, req?: { headers?: unknown; protocol?: unknown }, next?: string | null): string {
+  // Sign-up/resend fallback links expire after one hour. The continuation path
+  // (paid checkout) is validated and signed inside the token, so the verify
+  // page never has to trust a raw `next` query parameter from the email link.
+  const token = mintEmailVerificationToken(userId, email, 60 * 60, next || undefined);
   if (!token) return '';
   const configured = (process.env['APP_URL'] || 'https://tessera.aiazimara.com').replace(/\/$/, '');
   const base = req ? localDevOrigin(req) ?? configured : configured;
@@ -80,8 +124,84 @@ async function findUserByEmail(email: string) {
   return row ?? null;
 }
 
+/**
+ * Issues a fresh code (replacing any previous one) and emails it together with
+ * the signed fallback link. Never throws into the caller: a code-issue failure
+ * still lets the link fallback go out, and delivery is fire-and-forget.
+ */
+async function sendSignupVerificationEmail(params: {
+  userId: string;
+  email: string;
+  req: { headers?: unknown; protocol?: unknown };
+  checkoutNext: string | null;
+}): Promise<void> {
+  let verificationCode: string | undefined;
+  try {
+    const issued = await emailVerificationCodeService.issue(params.userId, params.email);
+    verificationCode = issued?.code;
+  } catch (err) {
+    console.error('Email verification code issue failed:', err instanceof Error ? err.message : err);
+  }
+  const link = verificationLink(params.userId, params.email, params.req, params.checkoutNext);
+  if (!verificationCode && !link) return;
+  fireAndForget('verify-email', () => sendVerificationEmail(params.email, link, verificationCode));
+}
+
+/**
+ * Marks an active account's email verified exactly once: applies the existing
+ * first-admin bootstrap rule, invalidates any outstanding emailed code, and
+ * writes the existing audit event. Shared by the link and inline-code paths.
+ */
+async function markEmailVerified(
+  userRow: typeof s.users.$inferSelect,
+  req: unknown,
+  source: 'link' | 'code',
+): Promise<{ promoted: boolean; alreadyVerified: boolean }> {
+  if (userRow.emailVerified) {
+    await emailVerificationCodeService.invalidate(userRow.id).catch(() => undefined);
+    return { promoted: false, alreadyVerified: true };
+  }
+  await db.update(s.users).set({ emailVerified: true, updatedAt: new Date() }).where(eq(s.users.id, userRow.id));
+  // Verified email granted platform-admin only when creating the first admin
+  // account; once any platform admin exists, a matching email is never
+  // silently promoted (R3-B-09).
+  const [existingAdmin] = await db
+    .select({ id: s.users.id })
+    .from(s.users)
+    .where(eq(s.users.platformRole, 'platform_admin'))
+    .limit(1);
+  const promoted =
+    shouldBootstrapPlatformAdmin(userRow.email, true, process.env['PLATFORM_ADMIN_EMAIL'], !existingAdmin) &&
+    userRow.platformRole === 'user';
+  if (promoted) {
+    await db.update(s.users).set({ platformRole: 'platform_admin' }).where(eq(s.users.id, userRow.id));
+  }
+  // The address is now verified; no outstanding code may remain redeemable.
+  await emailVerificationCodeService.invalidate(userRow.id).catch(() => undefined);
+  await appendAuditEvent({
+    organizationId: userRow.activeOrganizationId ?? `org_${userRow.id}`,
+    actorUserId: userRow.id,
+    actorLabel: userRow.displayName,
+    action: promoted ? 'auth.email_verified_platform_bootstrap' : 'auth.email_verified',
+    resourceType: 'user',
+    resourceId: userRow.id,
+    outcome: 'allowed',
+    summary: promoted
+      ? 'Email verified; platform-admin bootstrap granted.'
+      : source === 'code'
+        ? 'Email verified with the emailed one-time code.'
+        : 'Email verified.',
+    correlationId: (req as { correlationId?: string }).correlationId,
+    isDemo: Boolean(userRow.isDemo),
+  }).catch(() => undefined);
+  return { promoted: Boolean(promoted), alreadyVerified: false };
+}
+
 export function createLocalAuthRouter(): Router {
   const router = createSafeRouter();
+  // One store per router keeps in-memory test/dev buckets consistent across the
+  // sign-up, resend and verify-code email policies; production uses Postgres.
+  const emailRateLimitStore = getDefaultRateLimitStore();
 
   // POST /api/public/auth/sign-up
   router.post('/sign-up', rateLimit({ name: 'auth.signup', capacity: 10, refillPerSecond: 0.2 }), async (req, res) => {
@@ -92,6 +212,11 @@ export function createLocalAuthRouter(): Router {
         password: z.string().min(8, 'Password must be at least 8 characters.').max(200),
         role: z.enum(['member', 'relationship_manager', 'org_admin']).default('member'),
         ref: z.string().max(40).optional().default(''),
+        // UX-only pricing hints. The server validates them against allowlists
+        // and never accepts a client price or amount.
+        plan: z.string().max(32).optional(),
+        cycle: z.string().max(16).optional(),
+        currency: z.string().max(8).optional(),
       });
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) {
@@ -105,13 +230,27 @@ export function createLocalAuthRouter(): Router {
       }
       const email = parsed.data.email.trim().toLowerCase();
       const fullName = parsed.data.fullName.trim();
+      if (!(await enforceEmailRateLimit(res, emailRateLimitStore, 'auth.signup.email', email, SIGNUP_EMAIL_RATE_LIMIT))) return;
+      // Paid intent is UX-only: validated plan/cycle/currency become a signed,
+      // same-origin continuation for the email-link fallback. Free → null.
+      const checkoutNext = buildSignupCheckoutNext({
+        plan: parsed.data.plan,
+        cycle: parsed.data.cycle,
+        currency: parsed.data.currency,
+      });
       const existing = await findUserByEmail(email);
       if (existing) {
         // B-11: never reveal whether an email is registered. The same accepted
-        // response is returned for new and existing addresses; the existing
-        // account holder gets a sign-in reminder instead.
-        fireAndForget('account-exists', () => sendAccountExistsEmail(email));
-        res.status(202).json({ accepted: true, message: 'Check your inbox to continue.' });
+        // response is returned for new and existing addresses. A verified
+        // existing account gets a sign-in reminder and never a new code; an
+        // unverified existing account gets a fresh code/link with no duplicate
+        // user or workspace.
+        if (existing.emailVerified || existing.status !== 'active') {
+          fireAndForget('account-exists', () => sendAccountExistsEmail(email));
+        } else {
+          await sendSignupVerificationEmail({ userId: existing.id, email: existing.email, req, checkoutNext });
+        }
+        res.status(202).json(GENERIC_SIGNUP_ACCEPTED);
         return;
       }
 
@@ -162,7 +301,7 @@ export function createLocalAuthRouter(): Router {
       await db.update(s.users).set({ activeOrganizationId: orgId, updatedAt: new Date() }).where(eq(s.users.id, userId));
       void creditReferralSignup(parsed.data.ref || undefined, orgId);
       fireAndForget('welcome', () => sendWelcomeEmail(email, fullName));
-      fireAndForget('verify-email', () => sendVerificationEmail(email, verificationLink(userId, email, req)));
+      await sendSignupVerificationEmail({ userId, email, req, checkoutNext });
       fireAndForget('founder-signup', () => sendFounderAccountEventEmail('New account created', email, fullName, 'Email & password'));
       await appendAuditEvent({
         organizationId: orgId,
@@ -178,7 +317,7 @@ export function createLocalAuthRouter(): Router {
 
       // B-11: no session is issued before email ownership is verified. The
       // response is deliberately identical to the existing-address branch.
-      res.status(202).json({ accepted: true, message: 'Check your inbox to continue.' });
+      res.status(202).json(GENERIC_SIGNUP_ACCEPTED);
     } catch (err) {
       console.error('Local sign-up failed:', err instanceof Error ? err.message : err);
       res.status(500).json({ error: 'Unable to create your account right now.' });
@@ -337,40 +476,105 @@ export function createLocalAuthRouter(): Router {
         return;
       }
       if (userRow.emailVerified) {
-        res.json({ ok: true, alreadyVerified: true });
+        await markEmailVerified(userRow, req, 'link');
+        res.json({ ok: true, alreadyVerified: true, ...(claims.next ? { next: claims.next } : {}) });
         return;
       }
-      await db.update(s.users).set({ emailVerified: true, updatedAt: new Date() }).where(eq(s.users.id, userRow.id));
-      // Verified email granted platform-admin only when creating the first admin
-      // account; once any platform admin exists, a matching email is never
-      // silently promoted (R3-B-09).
-      const [existingAdmin] = await db
-        .select({ id: s.users.id })
-        .from(s.users)
-        .where(eq(s.users.platformRole, 'platform_admin'))
-        .limit(1);
-      const promoted =
-        shouldBootstrapPlatformAdmin(userRow.email, true, process.env['PLATFORM_ADMIN_EMAIL'], !existingAdmin) &&
-        userRow.platformRole === 'user';
-      if (promoted) {
-        await db.update(s.users).set({ platformRole: 'platform_admin' }).where(eq(s.users.id, userRow.id));
-      }
-      await appendAuditEvent({
-        organizationId: userRow.activeOrganizationId ?? `org_${userRow.id}`,
-        actorUserId: userRow.id,
-        actorLabel: userRow.displayName,
-        action: promoted ? 'auth.email_verified_platform_bootstrap' : 'auth.email_verified',
-        resourceType: 'user',
-        resourceId: userRow.id,
-        outcome: 'allowed',
-        summary: promoted ? 'Email verified; platform-admin bootstrap granted.' : 'Email verified.',
-        correlationId: (req as { correlationId?: string }).correlationId,
-        isDemo: Boolean(userRow.isDemo),
-      }).catch(() => undefined);
-      res.json({ ok: true, promoted: Boolean(promoted) });
+      const verified = await markEmailVerified(userRow, req, 'link');
+      res.json({ ok: true, promoted: verified.promoted, ...(claims.next ? { next: claims.next } : {}) });
     } catch (err) {
       console.error('Email verification failed:', err instanceof Error ? err.message : err);
       res.status(500).json({ error: 'Unable to verify your email right now.' });
+    }
+  });
+
+  // POST /api/public/auth/verify-email/code — inline emailed OTP verification.
+  // Generic failure for unknown emails, wrong/expired/locked codes and already
+  // verified accounts so this endpoint never reveals whether an account exists.
+  router.post('/verify-email/code', rateLimit({ name: 'auth.verify_email_code', capacity: 12, refillPerSecond: 0.2 }), async (req, res) => {
+    try {
+      const schema = z.object({
+        email: z.string().max(160).regex(EMAIL_RE),
+        code: z.string().max(8),
+      });
+      const parsed = schema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json(GENERIC_VERIFY_CODE_FAILURE);
+        return;
+      }
+      const email = parsed.data.email.trim().toLowerCase();
+      if (!(await enforceEmailRateLimit(res, emailRateLimitStore, 'auth.verify_email_code.email', email, VERIFY_CODE_EMAIL_RATE_LIMIT))) return;
+      const user = await findUserByEmail(email);
+      if (!user || user.status !== 'active' || user.emailVerified) {
+        // Clean up a stale outstanding code if the address was verified through
+        // the fallback link meanwhile; the request still gets the generic reply.
+        if (user?.emailVerified) {
+          await emailVerificationCodeService.invalidate(user.id).catch(() => undefined);
+        }
+        // Uniform crypto work for unknown/inactive/already-verified accounts.
+        verifyEmailVerificationCodeHash({ userId: 'usr_unknown', email, code: parsed.data.code, codeHash: '0'.repeat(64) });
+        res.status(400).json(GENERIC_VERIFY_CODE_FAILURE);
+        return;
+      }
+      const result: VerifyEmailVerificationCodeResult = await emailVerificationCodeService.verify(user.id, user.email, parsed.data.code);
+      if (!result.ok) {
+        if (result.reason === 'unavailable') {
+          res.status(503).json({ error: 'Email verification is temporarily unavailable. Request a new code shortly.' });
+          return;
+        }
+        res.status(400).json(GENERIC_VERIFY_CODE_FAILURE);
+        return;
+      }
+      await markEmailVerified(user, req, 'code');
+      res.json({ ok: true, verified: true });
+    } catch (err) {
+      console.error('Email code verification failed:', err instanceof Error ? err.message : err);
+      res.status(500).json({ error: 'Unable to verify your email right now.' });
+    }
+  });
+
+  // POST /api/public/auth/verify-email/resend — public resend for the sign-up
+  // verification step. The response is always the same generic 202 whether the
+  // address is new, unverified, verified or unknown; verified accounts receive
+  // the account-exists/sign-in email and never a code.
+  router.post('/verify-email/resend', rateLimit({ name: 'auth.resend_verification', capacity: 5, refillPerSecond: 0.1 }), async (req, res) => {
+    try {
+      const schema = z.object({
+        email: z.string().max(160).regex(EMAIL_RE, 'Enter a valid email address.'),
+        plan: z.string().max(32).optional(),
+        cycle: z.string().max(16).optional(),
+        currency: z.string().max(8).optional(),
+      });
+      const parsed = schema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: firstFieldMessage(parsed.error, 'Enter a valid email address.') });
+        return;
+      }
+      const linkHeaders = linkHeaderSchema.safeParse(req.headers);
+      if (!linkHeaders.success) {
+        res.status(400).json({ error: firstFieldMessage(linkHeaders.error, 'Invalid request headers.') });
+        return;
+      }
+      const email = parsed.data.email.trim().toLowerCase();
+      if (!(await enforceEmailRateLimit(res, emailRateLimitStore, 'auth.resend_verification.email', email, RESEND_EMAIL_RATE_LIMIT))) return;
+      const checkoutNext = buildSignupCheckoutNext({
+        plan: parsed.data.plan,
+        cycle: parsed.data.cycle,
+        currency: parsed.data.currency,
+      });
+      const user = await findUserByEmail(email);
+      if (user) {
+        if (user.emailVerified || user.status !== 'active') {
+          fireAndForget('account-exists', () => sendAccountExistsEmail(email));
+        } else {
+          await sendSignupVerificationEmail({ userId: user.id, email: user.email, req, checkoutNext });
+        }
+      }
+      res.status(202).json(GENERIC_SIGNUP_ACCEPTED);
+    } catch {
+      // Never let an internal failure turn the resend endpoint into an account
+      // oracle: unknown and known addresses get the same generic accepted reply.
+      res.status(202).json(GENERIC_SIGNUP_ACCEPTED);
     }
   });
 

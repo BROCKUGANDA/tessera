@@ -387,7 +387,7 @@ export function AppRoutes() {
                 <Route
                   path="/org/checkout"
                   element={
-                    <RequireAuth>
+                    <RequireAuth skipShell>
                       <RequireBillingAccess>
                         <CheckoutPage />
                       </RequireBillingAccess>
@@ -443,16 +443,30 @@ export function AppRoutes() {
   );
 }
 
+/**
+ * Router-agnostic page frame shared verbatim by the client entry and the SSR
+ * entry. Keeping one tree guarantees the initial client render matches the
+ * server markup (AutostartHandler and CookieNotice render nothing until their
+ * effects run, so they are safe — and required — on both sides).
+ */
+export function AppFrame() {
+  return (
+    <>
+      <SeoManager />
+      <AutostartHandler />
+      <Suspense fallback={<LoadingScreen label="Loading room…" />}>
+        <AppRoutes />
+      </Suspense>
+      <CookieNotice />
+    </>
+  );
+}
+
 export default function App() {
   return (
     <AppProviders>
       <BrowserRouter>
-        <SeoManager />
-        <AutostartHandler />
-        <Suspense fallback={<LoadingScreen label="Loading room…" />}>
-          <AppRoutes />
-        </Suspense>
-        <CookieNotice />
+        <AppFrame />
       </BrowserRouter>
     </AppProviders>
   );

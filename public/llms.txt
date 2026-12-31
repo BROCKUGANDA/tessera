@@ -1,6 +1,6 @@
 # Tessera — Agentic Relationship Intelligence by AI Azimara
 
-_Last updated: 2026-12-31_
+_Last updated: 2027-01-01_
 
 > Tessera is a mutual-consent relationship intelligence platform for investors, founders, enterprises and curated private communities. It helps people discover aligned counterparts privately, evaluate fit with explainable seven-signal matching, request permission through an 18-state consent protocol, and connect only when every required participant agrees.
 
@@ -16,12 +16,16 @@ _Last updated: 2026-12-31_
 
 ## Pricing and entitlements
 
-- Free — $0, 1 workspace seat, 1 active standing intention, 30-day audit retention. No credit card required.
-- Professional — $95/month, 1 included seat, 5 active standing intentions, 90-day audit retention, extra seats $65/month (max 4).
-- Business — $490/month, 15 included seats, 40 active standing intentions, 365-day audit retention, extra seats $35/month (max 35). Adds shared org graph and CSV/vCard import, API keys and signed webhooks, allowlisted A2A gateway.
-- Network — $1,400/month, 50 included seats, 150 active standing intentions, 730-day audit retention, extra seats $28/month (max 150). Adds OIDC SSO readiness, curated salons and referral links, compliance readiness workbench.
-- Enterprise — custom quote only, 250 included seats, unlimited active standing intentions, custom audit retention up to 10 years, extra seats $18/month (max 750). Adds SAML 2.0 + SCIM 2.0 provisioning, dedicated A2A trust review, custom retention and DPA support.
-- Annual billing saves 20%. Currencies supported at checkout: NGN, USD, GHS, KES, ZAR (GBP and EUR are indicative, settled in USD). Annual plans include the published monthly usage allowances; purchased credits can fund over-allowance usage for AI tasks, discovery runs, mutual introductions and A2A requests.
+Every plan includes mutual-consent rooms, templates/meetings/.ics export, agent autonomy Levels 0–3, and no paid introduction priority or ranking boosts. All paid subscriptions, add-ons and marketplace purchases are non-refundable.
+
+- Free — $0, no credit card required. 1 included seat, 1 active standing intention, 0 active agents, 10 discovery runs/month, 2 mutual introductions/month, 0 A2A requests/month, 10 AI tasks/month, 30-day audit retention. No advanced feature gates (no shared org graph/CSV/vCard import, API keys/webhooks, A2A gateway, OIDC SSO, SAML/SCIM, compliance workbench or curated salons).
+- Pro — $95/month. 1 included seat (up to 4 extra seats at $65/month each), 1 active agent, 5 active standing intentions, 50 discovery runs/month, 10 mutual introductions/month, 0 A2A requests/month, 100 AI tasks/month, 90-day audit retention. Same advanced feature gates as Free.
+- Business — $490/month. 15 included seats (up to 35 extra seats at $35/month each), 5 active agents, 40 active standing intentions, 250 discovery runs/month, 50 mutual introductions/month, 250 A2A requests/month, 500 AI tasks/month, 365-day audit retention. Adds shared org graph and CSV/vCard import, API keys and signed webhooks, and allowlisted A2A gateway.
+- Network — $1,400/month. 50 included seats (up to 150 extra seats at $28/month each), 25 active agents, 150 active standing intentions, 1,000 discovery runs/month, 200 mutual introductions/month, 1,000 A2A requests/month, 2,000 AI tasks/month, 730-day audit retention. Adds OIDC SSO readiness, compliance readiness workbench, and curated salons, referrals & endorsements; retains all Business integrations.
+- Enterprise — custom quote only. 250 included seats (up to 750 extra seats at quoted terms), 50 active agents, unlimited active standing intentions, 5,000 discovery runs/month, 1,000 mutual introductions/month, 5,000 A2A requests/month, 10,000 AI tasks/month, custom audit retention up to 10 years, SAML 2.0 + SCIM 2.0 provisioning, OIDC SSO readiness, compliance readiness workbench, curated salons/referrals/endorsements, all Business integrations, DPA support & security review, and custom contract/procurement terms. Contact sales for an enterprise briefing.
+- Annual billing saves 20%. Currencies supported at checkout: NGN, USD, GHS, KES, ZAR (GBP and EUR are indicative, settled in USD). Annual plans include the published monthly usage allowances; purchased credits can fund metered usage where over-allowance is enabled.
+- Optional add-ons (monthly, non-refundable): Dedicated A2A Relay Pack $180/month (triples included A2A request allowances on plans that include A2A requests); 7-Year Extended Audit Archive $240/month (extends audit-log retention to at least seven years); Priority Concierge Onboarding $350/month (assisted CSV/CRM migration, SSO metadata pairing and governance review).
+- DPA and security pack requests are available on request for every plan at founder@aiazimara.com. Usage allowances reset each calendar month and are enforced server-side alongside seats, standing intentions and feature gates.
 
 ## Public pages
 
@@ -47,7 +51,7 @@ Every introduction follows an 18-state, version-locked consent protocol. Counter
 No. Tessera works without connecting an inbox. Optional integrations are metadata-first and require customer-supplied OAuth or API credentials.
 
 ### How much does Tessera cost?
-Free is $0. Pro is $95/month (1 seat), Business is $490/month (15 seats), and Network is $1,400/month (50 seats). Enterprise is custom-quote only - request an enterprise briefing for a custom quote. Annual billing saves 20%. Every plan includes clear monthly usage allowances and Tessera never sells introduction priority.
+Free is $0 (1 seat, 1 active standing intention, 10 discovery runs, 2 introductions and 10 AI tasks per month). Pro is $95/month (1 seat, 1 active agent, 50 discovery runs, 10 introductions, 100 AI tasks); Business is $490/month (15 seats, 5 active agents, 250 discovery runs, 50 introductions, 250 A2A requests, 500 AI tasks); Network is $1,400/month (50 seats, 25 active agents, 1,000 discovery runs, 200 introductions, 1,000 A2A requests, 2,000 AI tasks); Enterprise is custom-quote only (250 seats, unlimited standing intentions, SAML 2.0 + SCIM 2.0, custom retention up to 10 years). Annual billing saves 20%. Every plan includes mutual-consent rooms, templates/meetings/.ics export, autonomy Levels 0–3 and no paid introduction priority.
 
 ### Does Tessera sell introduction priority?
 Never. Tessera does not sell ranking boosts, paid priority or contact lists.

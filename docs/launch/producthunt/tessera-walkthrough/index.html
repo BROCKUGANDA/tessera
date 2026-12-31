@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="en" data-resolution="landscape">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=1920, height=1080" />
+    <title>Tessera — from intention to introduction</title>
+    <script src="https://cdn.jsdelivr.net/npm/gsap@3.15.0/dist/gsap.min.js"></script>
+    <style>
+      * { margin: 0; padding: 0; box-sizing: border-box; }
+      html, body {
+        margin: 0;
+        width: 1920px;
+        height: 1080px;
+        overflow: hidden;
+        background: #25161F;
+      }
+      #root {
+        position: relative;
+        width: 1920px;
+        height: 1080px;
+        overflow: hidden;
+        background: #25161F;
+      }
+      #base {
+        position: absolute;
+        inset: 0;
+        background: #25161F;
+        z-index: 0;
+      }
+      #root > .scene-host {
+        position: absolute;
+        inset: 0;
+        width: 1920px;
+        height: 1080px;
+        z-index: 1;
+      }
+    </style>
+  </head>
+  <body>
+    <div
+      id="root"
+      data-composition-id="main"
+      data-start="0"
+      data-duration="43.2"
+      data-width="1920"
+      data-height="1080"
+    >
+      <div id="base"></div>
+
+      <!-- 01 · Intentions · 0.0–5.4 s -->
+      <div
+        id="scene-intention"
+        class="scene-host"
+        data-composition-id="scene-intention"
+        data-composition-src="compositions/01-intention.html"
+        data-start="0"
+        data-duration="5.4"
+        data-track-index="1"
+        data-track-kind="graphics"
+        data-width="1920"
+        data-height="1080"
+      ></div>
+
+      <!-- 02 · Discover · 5.4–11.0 s -->
+      <div
+        id="scene-discover"
+        class="scene-host"
+        data-composition-id="scene-discover"
+        data-composition-src="compositions/02-discover.html"
+        data-start="5.4"
+        data-duration="5.6"
+        data-track-index="2"
+        data-track-kind="graphics"
+        data-width="1920"
+        data-height="1080"
+      ></div>
+
+      <!-- 03 · Explainable Matches · 11.0–15.6 s -->
+      <div
+        id="scene-matches"
+        class="scene-host"
+        data-composition-id="scene-matches"
+        data-composition-src="compositions/03-matches.html"
+        data-start="11.0"
+        data-duration="4.6"
+        data-track-index="3"
+        data-track-kind="graphics"
+        data-width="1920"
+        data-height="1080"
+      ></div>
+
+      <!-- 04 · Seven-signal breakdown · 15.6–21.8 s -->
+      <div
+        id="scene-signals"
+        class="scene-host"
+        data-composition-id="scene-signals"
+        data-composition-src="compositions/04-signals.html"
+        data-start="15.6"
+        data-duration="6.2"
+        data-track-index="4"
+        data-track-kind="graphics"
+        data-width="1920"
+        data-height="1080"
+      ></div>
+
+      <!-- 05 · Blind mutual approval · 21.8–28.8 s -->
+      <div
+        id="scene-consent"
+        class="scene-host"
+        data-composition-id="scene-consent"
+        data-composition-src="compositions/05-consent.html"
+        data-start="21.8"
+        data-duration="7.0"
+        data-track-index="5"
+        data-track-kind="graphics"
+        data-width="1920"
+        data-height="1080"
+      ></div>
+
+      <!-- 06 · Room opens after approval · 28.8–36.2 s -->
+      <div
+        id="scene-room"
+        class="scene-host"
+        data-composition-id="scene-room"
+        data-composition-src="compositions/06-room.html"
+        data-start="28.8"
+        data-duration="7.4"
+        data-track-index="6"
+        data-track-kind="graphics"
+        data-width="1920"
+        data-height="1080"
+      ></div>
+
+      <!-- 07 · Brand close · 36.2–43.2 s -->
+      <div
+        id="scene-end"
+        class="scene-host"
+        data-composition-id="scene-end"
+        data-composition-src="compositions/07-end.html"
+        data-start="36.2"
+        data-duration="7.0"
+        data-track-index="7"
+        data-track-kind="graphics"
+        data-width="1920"
+        data-height="1080"
+      ></div>
+
+      <!-- Music: "Unpretentious Reveal (no drums)" by Drakensson, CC0 1.0.
+           Freesound 529381 via Openverse. Source enters at 14.3 s; the strong
+           onset lands on Discover and the track peak lands on room verification. -->
+      <audio
+        id="music-bed"
+        class="clip"
+        src="assets/audio/unpretentious-reveal-no-drums.mp3"
+        data-start="0"
+        data-duration="43.2"
+        data-media-start="14.3"
+        data-volume="1.35"
+        data-fade-in="0.25"
+        data-fade-out="1.6"
+        data-track-index="8"
+      ></audio>
+
+      <!-- Real visible approval cut: soft click at 28.85 s, then quiet pop at 31.49 s. -->
+      <audio
+        id="sfx-click"
+        class="clip"
+        src="assets/sfx/quiet-click.mp3"
+        data-start="28.85"
+        data-duration="0.4"
+        data-volume="0.4"
+        data-track-index="9"
+      ></audio>
+      <audio
+        id="sfx-pop"
+        class="clip"
+        src="assets/sfx/quick-pop.mp3"
+        data-start="31.49"
+        data-duration="0.7"
+        data-volume="0.32"
+        data-track-index="10"
+      ></audio>
+    </div>
+    <script>
+      window.__timelines = window.__timelines || {};
+      const mainTl = gsap.timeline({ paused: true });
+      window.__timelines["main"] = mainTl;
+      mainTl.seek(0);
+    </script>
+  </body>
+</html>

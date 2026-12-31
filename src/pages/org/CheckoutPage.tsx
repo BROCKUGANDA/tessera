@@ -1,185 +1,326 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
+  AlertCircle,
   ArrowLeft,
-  Check,
   CheckCircle2,
-  CreditCard,
+  ChevronUp,
+  Clock,
   ExternalLink,
-  Landmark,
+  FlaskConical,
   Lock,
-  Minus,
-  Plus,
-  Printer,
+  Mail,
+  ReceiptText,
   RefreshCw,
   ShieldCheck,
-  Smartphone,
-  Tag,
 } from 'lucide-react';
+import clsx from 'clsx';
 import { apiJson } from '../../lib/firebase';
 import { useAuth } from '../../lib/auth';
 import { founderContactEmail } from '../../seo/site';
 import {
   formatCurrencyMinor,
-  type BillingAddonDef,
   type BillingCycle,
-  type BillingPlanDef,
   type BillingQuote,
   type CurrencyCode,
-  type CurrencyDef,
   type PaystackChannel,
   type PlanKey,
 } from '../../domain/billingAndTools';
+import { Dialog, useToast } from '../../components/ui';
+import { TesseraMark } from '../../components/brand/TesseraMark';
+import { CheckoutDetailsStep } from '../../components/billing/CheckoutDetailsStep';
+import { CheckoutOrderSummary } from '../../components/billing/CheckoutOrderSummary';
+import { CheckoutPlanStep } from '../../components/billing/CheckoutPlanStep';
 import {
-  Alert,
-  Button,
-  Dialog,
-  Field,
-  Input,
-  MetaLine,
-  PageHeader,
-  SegmentedControl,
-  Select,
-  Skeleton,
-  StatusLine,
-  Surface,
-  useToast,
-} from '../../components/ui';
+  CHECKOUT_STEPS,
+  CHANNEL_LABELS,
+  type BillingOverview,
+  type CheckoutStep,
+  type DetailsErrors,
+  type DetailsValues,
+  type LiveSessionState,
+  type ReceiptState,
+  type SettlementInfo,
+} from '../../components/billing/CheckoutTypes';
+import { CheckoutReceipt } from '../../components/billing/CheckoutReceipt';
+import { CheckoutReviewStep } from '../../components/billing/CheckoutReviewStep';
+import { CheckoutStepper } from '../../components/billing/CheckoutStepper';
+import {
+  buildConfigKey,
+  clearSavedLiveSession,
+  customerFacingPaymentError,
+  readOnboardingReference,
+  readSavedLiveSession,
+  PAYSTACK_HANDOFF_DELAY_MS,
+  safePaystackCheckoutUrl,
+  saveLiveSession,
+  type SavedLiveSession,
+} from '../../components/billing/CheckoutSession';
+import { CheckoutField, QuoteRecovery, Spinner } from '../../components/billing/CheckoutPrimitives';
+import '../../components/billing/checkout.css';
 
-interface BillingOverview {
-  paystackConfigured: boolean;
-  paystackMode: 'live' | 'test' | 'sandbox' | 'unconfigured';
-  isSandbox: boolean;
-  subscription: {
-    planKey: string;
-    planName: string;
-    billingCycle: string;
-    seatLimit: number;
-    monthlyPriceUsd: number;
-    status: string;
-    extraSeats?: number;
-    addons?: string[];
-    currency?: string;
-  } | null;
-  billingProfile: {
-    legalName: string;
-    billingEmail: string;
-    addressLine: string;
-    city: string;
-    country: string;
-    taxId: string;
-    preferredCurrency: string;
-    lastCardBrand?: string | null;
-    lastCardLast4?: string | null;
-  } | null;
-  availablePromos: Array<{ code: string; description: string; discountPercent: number }>;
-  plans: Array<BillingPlanDef & { annualDiscountPercent: number }>;
-  addons: BillingAddonDef[];
-  currencies: CurrencyDef[];
+function hasDetailsErrors(errors: DetailsErrors): boolean {
+  return Boolean(errors.legalName || errors.billingEmail);
 }
 
-const CHANNELS: Array<{ key: PaystackChannel; label: string; desc: string; icon: typeof CreditCard }> = [
-  { key: 'card', label: 'Card', desc: 'Visa, Mastercard, Verve', icon: CreditCard },
-  { key: 'bank_transfer', label: 'Bank Transfer', desc: 'Instant virtual account', icon: Landmark },
-  { key: 'ussd', label: 'USSD', desc: 'Nigerian bank codes', icon: Smartphone },
-  { key: 'mobile_money', label: 'Mobile Money', desc: 'MTN, Vodafone, M-Pesa', icon: Smartphone },
-  { key: 'bank', label: 'Direct Bank', desc: 'Pay with bank account', icon: Landmark },
-];
-
-const LINK_BUTTON_SECONDARY =
-  'inline-flex h-9 shrink-0 cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-[4px] border border-line-strong bg-surface px-3 text-xs font-medium text-ink transition-colors hover:bg-surface-hover';
-const LINK_BUTTON_PRIMARY =
-  'inline-flex h-9 shrink-0 cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-[4px] bg-accent px-3 text-xs font-medium text-accent-ink transition-colors hover:bg-accent-hover';
+function LoadingSkeleton() {
+  return (
+    <div className="co-step-panel" aria-busy="true">
+      <div className="co-skeleton" aria-hidden="true">
+        <div className="co-skel-head">
+          <span className="co-skel co-skel--eyebrow" />
+          <span className="co-skel co-skel--title" />
+          <span className="co-skel co-skel--lede" />
+        </div>
+        <div className="co-skel-cycle">
+          <span className="co-skel co-skel--pill" />
+          <span className="co-skel co-skel--pill" />
+        </div>
+        <div className="co-skel-plans">
+          {[0, 1, 2].map((card) => (
+            <div key={card} className="co-skel-plan">
+              <span className="co-skel co-skel--plan-name" />
+              <span className="co-skel co-skel--plan-line" />
+              <span className="co-skel co-skel--plan-price" />
+              <span className="co-skel co-skel--plan-line co-skel--short" />
+              <span className="co-skel co-skel--plan-line" />
+              <span className="co-skel co-skel--plan-line co-skel--short" />
+            </div>
+          ))}
+        </div>
+        <div className="co-skel-row">
+          <span className="co-skel co-skel--field" />
+          <span className="co-skel co-skel--field" />
+        </div>
+        <div className="co-skel-lines">
+          <span className="co-skel co-skel--line" />
+          <span className="co-skel co-skel--line" />
+          <span className="co-skel co-skel--line co-skel--short" />
+        </div>
+        <div className="co-skel-actions">
+          <span className="co-skel co-skel--button" />
+        </div>
+      </div>
+      <p className="sr-only" role="status">
+        Loading checkout...
+      </p>
+    </div>
+  );
+}
 
 export function CheckoutPage() {
   const [params] = useSearchParams();
   const { pushToast } = useToast();
-  const { refreshMe } = useAuth();
+  const { refreshMe, me } = useAuth();
+  const supportEmail = founderContactEmail();
 
-  // Self-serve checkout tiers come from the database catalog; Free has no
-  // checkout and Enterprise is custom-quote only.
-  const initialPlan = (params.get('plan') || 'team') as PlanKey;
-  const initialCycle = (params.get('cycle') === 'monthly' ? 'monthly' : 'annual') as BillingCycle;
-  const initialCurrency = (params.get('currency')?.toUpperCase() || 'NGN') as CurrencyCode;
   const returnRef = params.get('reference') || params.get('trxref') || '';
+  const urlPlanParam = params.get('plan')?.trim() || null;
+  const urlCycleParam = params.get('cycle');
+  const urlCurrencyParam = params.get('currency')?.toUpperCase() || null;
+  const onboardingParam = params.get('onboarding') === '1';
+
+  // On the hosted-page return, the callback only carries ?reference=. Restore
+  // the pending session/selection saved for that reference so the fallback
+  // Paystack link, the correct plan summary, and onboarding=1 survive the trip.
+  const [restoredSession] = useState<SavedLiveSession | null>(() =>
+    returnRef ? readSavedLiveSession(returnRef) : null,
+  );
+  const restoredConfig = restoredSession?.config ?? null;
+
+  const initialPlan = (urlPlanParam || restoredConfig?.planKey || 'professional') as PlanKey;
+  const initialCycle: BillingCycle =
+    urlCycleParam === 'annual'
+      ? 'annual'
+      : urlCycleParam === 'monthly'
+        ? 'monthly'
+        : restoredConfig?.billingCycle ?? 'monthly';
+  const initialCurrency = (urlCurrencyParam || restoredConfig?.currency || 'USD') as CurrencyCode;
 
   const [overview, setOverview] = useState<BillingOverview | null>(null);
   const [loading, setLoading] = useState(true);
+  const [step, setStep] = useState<CheckoutStep>(1);
   const [planKey, setPlanKey] = useState<PlanKey>(initialPlan);
   const [billingCycle, setBillingCycle] = useState<BillingCycle>(initialCycle);
   const [currency, setCurrency] = useState<CurrencyCode>(initialCurrency);
-  const [extraSeats, setExtraSeats] = useState(0);
-  const [addonKeys, setAddonKeys] = useState<string[]>([]);
-  const [channel, setChannel] = useState<PaystackChannel>('card');
-  const [promoInput, setPromoInput] = useState('');
-  const [appliedPromo, setAppliedPromo] = useState<string | null>(null);
+  const [extraSeats, setExtraSeats] = useState(restoredConfig?.extraSeats ?? 0);
+  const [addonKeys, setAddonKeys] = useState<string[]>(restoredConfig?.addonKeys ?? []);
+  const [channel, setChannel] = useState<PaystackChannel>(restoredConfig?.channel ?? 'card');
+  const [promoInput, setPromoInput] = useState(restoredConfig?.appliedPromo ?? '');
+  const [appliedPromo, setAppliedPromo] = useState<string | null>(
+    restoredConfig?.appliedPromo ?? null,
+  );
   const [promoError, setPromoError] = useState<string | null>(null);
 
   const [quote, setQuote] = useState<BillingQuote | null>(null);
-  const [settlementInfo, setSettlementInfo] = useState<{ currency: string; amountMinor: number; converted: boolean } | null>(null);
+  const [settlementInfo, setSettlementInfo] = useState<SettlementInfo | null>(null);
   const [quoting, setQuoting] = useState(false);
   const [quoteError, setQuoteError] = useState<string | null>(null);
 
-  const [legalName, setLegalName] = useState('');
-  const [billingEmail, setBillingEmail] = useState('');
-  const [addressLine, setAddressLine] = useState('');
-  const [city, setCity] = useState('');
-  const [country, setCountry] = useState('Nigeria');
-  const [taxId, setTaxId] = useState('');
+  const [details, setDetails] = useState<DetailsValues>({
+    legalName: '',
+    billingEmail: '',
+    addressLine: '',
+    city: '',
+    country: 'Nigeria',
+    taxId: '',
+  });
+  const [detailsErrors, setDetailsErrors] = useState<DetailsErrors>({});
+  const [detailsErrorFocusKey, setDetailsErrorFocusKey] = useState(0);
 
   const [submitting, setSubmitting] = useState(false);
   const [checkoutError, setCheckoutError] = useState<string | null>(null);
-  const [sandboxModal, setSandboxModal] = useState<{ reference: string; amountMinor: number; currency: string } | null>(null);
+  const [sandboxModal, setSandboxModal] = useState<{
+    reference: string;
+    amountMinor: number;
+    currency: string;
+  } | null>(null);
+  const [sandboxError, setSandboxError] = useState<string | null>(null);
   const [sandboxCardBrand, setSandboxCardBrand] = useState('Visa');
   const [sandboxCardLast4, setSandboxCardLast4] = useState('4081');
   const [completingSandbox, setCompletingSandbox] = useState(false);
 
-  const [liveSession, setLiveSession] = useState<{ reference: string; authorizationUrl: string } | null>(null);
+  const [liveSession, setLiveSession] = useState<LiveSessionState | null>(
+    restoredSession
+      ? {
+          reference: restoredSession.reference,
+          authorizationUrl: restoredSession.authorizationUrl,
+          configKey: restoredSession.configKey,
+          onboarding: restoredSession.onboarding,
+        }
+      : null,
+  );
+  const [redirecting, setRedirecting] = useState(false);
   const [verifying, setVerifying] = useState(false);
   const [paymentNotice, setPaymentNotice] = useState<string | null>(null);
-  const [receipt, setReceipt] = useState<{
-    invoiceNumber: string;
-    reference: string;
-    planName: string;
-    billingCycle: string;
-    currency: string;
-    amountMinor: number;
-    amountUsd: number;
-    periodLabel: string;
-    issuedAt: string;
-    mode: string;
-  } | null>(null);
+  const [receipt, setReceipt] = useState<ReceiptState | null>(null);
+  const [onboardingFlow, setOnboardingFlow] = useState<boolean>(
+    onboardingParam ||
+      Boolean(restoredSession?.onboarding) ||
+      (Boolean(returnRef) && readOnboardingReference() === returnRef),
+  );
+  const [mobileSummaryOpen, setMobileSummaryOpen] = useState(false);
 
   // Reuse one idempotency key for retries of the same checkout configuration so
   // a lost response or double submit cannot create a second Paystack charge.
   const idempotencyKeyRef = useRef<string | null>(null);
   const quoteRequestSeq = useRef(0);
+  const submittingRef = useRef(false);
+  const completingSandboxRef = useRef(false);
+  const detailsHydratedRef = useRef(false);
+  const autoVerifiedRef = useRef<string | null>(null);
+  const meRef = useRef(me);
+  meRef.current = me;
+
+  const stepHeadingRef = useRef<HTMLHeadingElement>(null);
+  const previousStepRef = useRef<CheckoutStep>(step);
+  const detailsErrorsRef = useRef(detailsErrors);
+  detailsErrorsRef.current = detailsErrors;
+  const quoteErrorRef = useRef(quoteError);
+  quoteErrorRef.current = quoteError;
+  const errorRef = useRef<HTMLDivElement>(null);
+  const dockButtonRef = useRef<HTMLButtonElement>(null);
+
+  const stepMeta = CHECKOUT_STEPS.find((item) => item.id === step) ?? CHECKOUT_STEPS[0];
+  const configKey = buildConfigKey({
+    planKey,
+    billingCycle,
+    currency,
+    extraSeats,
+    addonKeys,
+    appliedPromo,
+    channel,
+  });
+  const staleSession = Boolean(liveSession && liveSession.configKey !== configKey);
+  const paystackUnavailable = Boolean(
+    overview &&
+      !overview.isSandbox &&
+      (!overview.paystackConfigured || overview.paystackMode === 'unconfigured'),
+  );
+  const paystackAvailable = Boolean(
+    overview && (overview.isSandbox || (!paystackUnavailable && overview.paystackConfigured)),
+  );
+  const sessionUrl = liveSession ? safePaystackCheckoutUrl(liveSession.authorizationUrl) : null;
+  const visibleReference = liveSession?.reference || returnRef || '';
+  const supportSubject = visibleReference
+    ? `Tessera checkout support - ${visibleReference}`
+    : 'Tessera checkout support';
+  const supportMailto = `mailto:${supportEmail}?subject=${encodeURIComponent(supportSubject)}`;
+
+  /* ----------------------------------------------------------------------
+     Overview + quote loading (server is the source of truth for all prices)
+     ---------------------------------------------------------------------- */
 
   const loadOverview = useCallback(async () => {
     setLoading(true);
     try {
       const data = await apiJson<BillingOverview>('/api/v1/billing/overview');
-      setOverview(data);
       const selfServe = data.plans.filter((p) => p.monthlyUsd != null && p.monthlyUsd > 0);
-      if (!selfServe.some((p) => p.key === planKey) && selfServe[0]) setPlanKey(selfServe[0].key);
-      if (!data.currencies.some((c) => c.code === currency) && data.currencies[0]) setCurrency(data.currencies[0].code);
-      if (data.billingProfile) {
-        setLegalName(data.billingProfile.legalName);
-        setBillingEmail(data.billingProfile.billingEmail);
-        setAddressLine(data.billingProfile.addressLine);
-        setCity(data.billingProfile.city);
-        setCountry(data.billingProfile.country);
-        setTaxId(data.billingProfile.taxId);
-        if (!params.get('currency') && data.billingProfile && data.currencies.some((c) => c.code === data.billingProfile!.preferredCurrency)) {
-          setCurrency(data.billingProfile.preferredCurrency as CurrencyCode);
-        }
+      setOverview(data);
+
+      setPlanKey((prev) => {
+        if (selfServe.some((p) => p.key === prev)) return prev;
+        const preferred = selfServe.find((p) => p.key === 'professional') ?? selfServe[0];
+        return preferred?.key ?? prev;
+      });
+
+      const restoredCurrency = restoredSession?.config?.currency;
+      const restoredCurrencyValid = Boolean(
+        restoredCurrency && data.currencies.some((c) => c.code === restoredCurrency),
+      );
+      setCurrency((prev) => {
+        if (data.currencies.some((c) => c.code === prev)) return prev;
+        if (restoredCurrencyValid && restoredCurrency) return restoredCurrency;
+        if (data.currencies.some((c) => c.code === 'USD')) return 'USD';
+        return data.currencies[0]?.code ?? prev;
+      });
+
+      // No explicit URL currency: prefer the saved billing profile currency if
+      // the catalog supports it, otherwise USD. On a hosted-page return the
+      // restored session currency wins so the summary matches what was paid.
+      const profileCurrency = data.billingProfile?.preferredCurrency;
+      if (
+        !urlCurrencyParam &&
+        !restoredCurrencyValid &&
+        profileCurrency &&
+        data.currencies.some((c) => c.code === profileCurrency)
+      ) {
+        setCurrency(profileCurrency as CurrencyCode);
+      }
+
+      setAddonKeys((prev) => {
+        if (prev.length === 0) return prev;
+        const next = prev.filter((key) => data.addons.some((addon) => addon.key === key));
+        return next.length === prev.length ? prev : next;
+      });
+
+      // Hydrate the billing form once: saved profile first, then the
+      // authenticated account email/display name for any blank field.
+      if (!detailsHydratedRef.current) {
+        const profile = data.billingProfile;
+        const currentMe = meRef.current;
+        const fallbackName =
+          currentMe?.profile?.fullName?.trim() ||
+          currentMe?.user?.displayName?.trim() ||
+          currentMe?.actor?.displayName?.trim() ||
+          '';
+        const fallbackEmail = currentMe?.user?.email?.trim() || currentMe?.actor?.email?.trim() || '';
+        setDetails({
+          legalName: profile?.legalName?.trim() ? profile.legalName : fallbackName,
+          billingEmail: profile?.billingEmail?.trim() ? profile.billingEmail : fallbackEmail,
+          addressLine: profile?.addressLine ?? '',
+          city: profile?.city ?? '',
+          country: profile?.country?.trim() ? profile.country : 'Nigeria',
+          taxId: profile?.taxId ?? '',
+        });
+        detailsHydratedRef.current = true;
       }
     } catch (err) {
       setCheckoutError(err instanceof Error ? err.message : 'Unable to load billing configuration.');
     } finally {
       setLoading(false);
     }
-  }, [params]);
+  }, [restoredSession, urlCurrencyParam]);
 
   useEffect(() => {
     void loadOverview();
@@ -219,7 +360,7 @@ export function CheckoutPage() {
     } catch (err) {
       if (seq !== quoteRequestSeq.current) return;
       // Keep the last good quote visible for reference, but never let the user
-      // pay against a stale total: checkout is disabled while quoteError is set.
+      // pay against a stale total: payment is disabled while quoteError is set.
       setQuoteError(err instanceof Error ? err.message : 'Unable to calculate the order total.');
     } finally {
       if (seq === quoteRequestSeq.current) setQuoting(false);
@@ -227,15 +368,26 @@ export function CheckoutPage() {
   }, [planKey, billingCycle, currency, extraSeats, addonKeys, appliedPromo]);
 
   useEffect(() => {
-    if (!loading) void fetchQuote();
-  }, [loading, fetchQuote]);
+    if (!loading && overview) void fetchQuote();
+  }, [loading, overview, fetchQuote]);
 
   useEffect(() => {
     idempotencyKeyRef.current = null;
   }, [planKey, billingCycle, currency, extraSeats, addonKeys, appliedPromo, channel]);
 
+  useEffect(() => {
+    if (onboardingParam) setOnboardingFlow(true);
+    else if (!returnRef) setOnboardingFlow(false);
+  }, [onboardingParam, returnRef]);
+
+  /* ----------------------------------------------------------------------
+     Verification + receipt (server-verified; browser return is never proof)
+     ---------------------------------------------------------------------- */
+
   const verifyReference = useCallback(
     async (reference: string) => {
+      if (!reference) return;
+      setRedirecting(false);
       setVerifying(true);
       setCheckoutError(null);
       setPaymentNotice(null);
@@ -243,6 +395,7 @@ export function CheckoutPage() {
         const res = await apiJson<{
           verified: boolean;
           message?: string;
+          error?: string;
           transaction?: { reference: string; mode: string };
           invoice?: {
             invoiceNumber: string;
@@ -265,31 +418,178 @@ export function CheckoutPage() {
             mode: res.transaction?.mode || 'live',
           });
           setLiveSession(null);
+          setRedirecting(false);
+          setMobileSummaryOpen(false);
+          clearSavedLiveSession();
           idempotencyKeyRef.current = null;
           pushToast('Payment verified.', 'ok');
           await loadOverview();
           // G-02: refresh the auth `/me` snapshot so the locked-out banner and
           // upgrade gate clear without a full page reload.
           await refreshMe().catch(() => null);
+        } else if (res.verified) {
+          const message =
+            'Payment verified. Your invoice is still being finalised - check billing history shortly, or contact support with your reference.';
+          setPaymentNotice(message);
+          pushToast(message, 'info');
         } else {
-          const message = res.message || 'Payment is not settled yet. If you just paid, wait a moment and verify again.';
+          const message =
+            res.message ||
+            res.error ||
+            'Payment is not settled yet. If you just paid, wait a moment and verify again.';
           setPaymentNotice(message);
           pushToast(message, 'info');
         }
       } catch (err) {
-        setCheckoutError(err instanceof Error ? err.message : 'Unable to verify payment.');
+        setCheckoutError(customerFacingPaymentError(err, supportEmail, 'verify'));
       } finally {
         setVerifying(false);
       }
     },
-    [loadOverview, pushToast, refreshMe],
+    [loadOverview, pushToast, refreshMe, supportEmail],
   );
 
   useEffect(() => {
-    if (returnRef && !loading) {
-      void verifyReference(returnRef);
-    }
+    if (!returnRef || loading) return;
+    if (autoVerifiedRef.current === returnRef) return;
+    autoVerifiedRef.current = returnRef;
+    void verifyReference(returnRef);
   }, [returnRef, loading, verifyReference]);
+
+  /* ----------------------------------------------------------------------
+     Handoff redirect: validated URL only, same tab, visible fallback
+     ---------------------------------------------------------------------- */
+
+  useEffect(() => {
+    if (!redirecting || !liveSession || verifying || paymentNotice || receipt) return;
+    // Never auto-redirect after the selection changed under a pending session;
+    // Review asks the buyer to verify first or deliberately start over.
+    if (staleSession) {
+      setRedirecting(false);
+      return;
+    }
+    const safeUrl = safePaystackCheckoutUrl(liveSession.authorizationUrl);
+    if (!safeUrl) {
+      setRedirecting(false);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      window.location.assign(safeUrl);
+    }, PAYSTACK_HANDOFF_DELAY_MS);
+    return () => window.clearTimeout(timer);
+  }, [redirecting, liveSession, staleSession, verifying, paymentNotice, receipt]);
+
+  // If the browser blocks or delays the Paystack navigation, switch the
+  // handoff copy from "Opening..." to the ready/fallback state with the link.
+  useEffect(() => {
+    if (!redirecting) return;
+    const fallback = window.setTimeout(() => setRedirecting(false), 5000);
+    return () => window.clearTimeout(fallback);
+  }, [redirecting]);
+
+  // Back/forward cache: returning from Paystack must not leave the handoff
+  // stuck in "Opening..." copy. The fallback link and Verify now stay usable.
+  useEffect(() => {
+    const onPageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) setRedirecting(false);
+    };
+    window.addEventListener('pageshow', onPageShow);
+    return () => window.removeEventListener('pageshow', onPageShow);
+  }, []);
+
+  /* ----------------------------------------------------------------------
+     Details validation + focus management
+     ---------------------------------------------------------------------- */
+
+  const validateDetails = useCallback((): DetailsErrors => {
+    const name = details.legalName.trim();
+    const email = details.billingEmail.trim();
+    const address = details.addressLine.trim();
+    const cityValue = details.city.trim();
+    const tax = details.taxId.trim();
+    const hasProfileInput = Boolean(name || email || address || cityValue || tax);
+    const errors: DetailsErrors = {};
+    if (hasProfileInput) {
+      if (name.length < 2) {
+        errors.legalName =
+          'Enter the legal entity name (at least 2 characters), or clear the billing details.';
+      }
+      if (!/^\S+@\S+\.\S+$/.test(email)) {
+        errors.billingEmail = 'Enter a valid billing email address, or clear the billing details.';
+      }
+    }
+    return errors;
+  }, [details]);
+
+  const handleDetailChange = (field: keyof DetailsValues, value: string) => {
+    setDetails((prev) => ({ ...prev, [field]: value }));
+    if (field === 'legalName' || field === 'billingEmail') {
+      setDetailsErrors((prev) => {
+        if (!prev[field]) return prev;
+        const next = { ...prev };
+        delete next[field];
+        return next;
+      });
+    }
+  };
+
+  const goToStep = (next: CheckoutStep) => {
+    setCheckoutError(null);
+    if (next !== 2) setDetailsErrors({});
+    setStep(next);
+  };
+
+  const handleDetailsContinue = () => {
+    const errors = validateDetails();
+    setDetailsErrors(errors);
+    if (hasDetailsErrors(errors)) {
+      setDetailsErrorFocusKey((key) => key + 1);
+      return;
+    }
+    goToStep(3);
+  };
+
+  useEffect(() => {
+    if (previousStepRef.current === step) return;
+    previousStepRef.current = step;
+    // Details with validation errors focus their own error summary instead.
+    if (step === 2 && hasDetailsErrors(detailsErrorsRef.current)) return;
+    // The review total's inline recovery focuses itself when a quote failed.
+    if (step === 3 && quoteErrorRef.current) return;
+    const raf = window.requestAnimationFrame(() => stepHeadingRef.current?.focus());
+    return () => window.cancelAnimationFrame(raf);
+  }, [step]);
+
+  useEffect(() => {
+    if (checkoutError) errorRef.current?.focus();
+  }, [checkoutError]);
+
+  useEffect(() => {
+    if (!mobileSummaryOpen) return;
+    const timer = window.setTimeout(() => {
+      const dialog = document.querySelector<HTMLElement>(
+        '[role="dialog"][aria-label="Order summary"]',
+      );
+      const closeButton = dialog?.querySelector<HTMLElement>('button[aria-label="Close dialog"]');
+      closeButton?.focus();
+    }, 20);
+    return () => window.clearTimeout(timer);
+  }, [mobileSummaryOpen]);
+
+  useEffect(() => {
+    // A quote failure must surface its focused recovery, never behind an open
+    // mobile summary sheet.
+    if (quoteError) setMobileSummaryOpen(false);
+  }, [quoteError]);
+
+  const closeMobileSummary = useCallback(() => {
+    setMobileSummaryOpen(false);
+    window.setTimeout(() => dockButtonRef.current?.focus(), 0);
+  }, []);
+
+  /* ----------------------------------------------------------------------
+     Plan controls + promo
+     ---------------------------------------------------------------------- */
 
   const handleApplyPromo = (code?: string) => {
     const val = (code ?? promoInput).trim().toUpperCase();
@@ -297,33 +597,57 @@ export function CheckoutPage() {
     setAppliedPromo(val || null);
   };
 
-  const toggleAddon = (key: string) => {
-    setAddonKeys((prev) => (prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]));
+  const handleToggleAddon = (key: string) => {
+    setAddonKeys((prev) =>
+      prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key],
+    );
   };
 
+  const handleSelectPlan = (key: PlanKey) => {
+    const nextPlan = overview?.plans.find((p) => p.key === key);
+    setPlanKey(key);
+    setExtraSeats((seats) => Math.min(seats, nextPlan?.maxExtraSeats ?? seats));
+  };
+
+  /* ----------------------------------------------------------------------
+     Initialize checkout (profile save + idempotent initialize; URL guarded)
+     ---------------------------------------------------------------------- */
+
   const handleInitialize = async () => {
-    if (submitting) return;
-    setSubmitting(true);
+    if (submittingRef.current) return;
     setCheckoutError(null);
     setPaymentNotice(null);
+
+    const errors = validateDetails();
+    if (hasDetailsErrors(errors)) {
+      setDetailsErrors(errors);
+      setDetailsErrorFocusKey((key) => key + 1);
+      setStep(2);
+      return;
+    }
+    if (
+      !overview ||
+      !quote ||
+      quoting ||
+      quoteError ||
+      promoError ||
+      verifying ||
+      !paystackAvailable
+    ) {
+      return;
+    }
+
+    submittingRef.current = true;
+    setSubmitting(true);
     try {
-      const name = legalName.trim();
-      const email = billingEmail.trim();
-      const address = addressLine.trim();
-      const cityValue = city.trim();
-      const tax = taxId.trim();
-      const countryValue = country.trim();
+      const name = details.legalName.trim();
+      const email = details.billingEmail.trim();
+      const address = details.addressLine.trim();
+      const cityValue = details.city.trim();
+      const tax = details.taxId.trim();
+      const countryValue = details.country.trim();
       const hasProfileInput = Boolean(name || email || address || cityValue || tax);
-      if (hasProfileInput) {
-        if (name.length < 2) {
-          setCheckoutError('Enter the legal entity name (at least 2 characters) or clear the billing details.');
-          return;
-        }
-        if (!/^\S+@\S+\.\S+$/.test(email)) {
-          setCheckoutError('Enter a valid billing email or clear the billing details.');
-          return;
-        }
-      }
+
       if (hasProfileInput) {
         // The billing profile drives tax jurisdiction and invoice identity. If it
         // cannot be saved we must stop rather than charge against stale details.
@@ -369,27 +693,79 @@ export function CheckoutPage() {
       });
 
       if (res.mode === 'sandbox') {
+        setSandboxError(null);
         setSandboxModal({
           reference: res.reference,
           amountMinor: res.settlementAmountMinor,
           currency: res.settlementCurrency,
         });
       } else if (res.authorizationUrl) {
-        setLiveSession({ reference: res.reference, authorizationUrl: res.authorizationUrl });
-        pushToast('Paystack checkout session initialized. Continue via the secure link below.', 'info');
+        const safeUrl = safePaystackCheckoutUrl(res.authorizationUrl);
+        if (!safeUrl) {
+          // Never navigate to an unexpected host. This is treated as a failed
+          // handoff, not a payment; the reference is shown for support.
+          setCheckoutError(
+            `Paystack did not return a valid secure payment link, so no payment page was opened. If you were already charged, contact support at ${supportEmail} with reference ${res.reference}.`,
+          );
+          return;
+        }
+        const session: SavedLiveSession = {
+          reference: res.reference,
+          authorizationUrl: safeUrl,
+          configKey,
+          config: {
+            planKey,
+            billingCycle,
+            currency,
+            extraSeats,
+            addonKeys: [...addonKeys],
+            appliedPromo,
+            channel,
+          },
+          onboarding: onboardingFlow,
+        };
+        setLiveSession({
+          reference: session.reference,
+          authorizationUrl: session.authorizationUrl,
+          configKey: session.configKey,
+          onboarding: session.onboarding,
+        });
+        setRedirecting(true);
+        saveLiveSession(session);
+        pushToast(
+          'Paystack secure checkout is opening. Use the fallback link if you are not redirected.',
+          'info',
+        );
       } else {
         setCheckoutError('Paystack did not return a payment link, so no payment was started.');
       }
     } catch (err) {
-      setCheckoutError(err instanceof Error ? err.message : 'Unable to start checkout.');
+      setRedirecting(false);
+      setCheckoutError(customerFacingPaymentError(err, supportEmail, 'initialize'));
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
     }
   };
 
+  const handleStartOver = () => {
+    setRedirecting(false);
+    setLiveSession(null);
+    clearSavedLiveSession();
+    idempotencyKeyRef.current = null;
+    setCheckoutError(null);
+    setPaymentNotice(null);
+  };
+
+  /* ----------------------------------------------------------------------
+     Sandbox completion (explicit synthetic demo only)
+     ---------------------------------------------------------------------- */
+
   const handleCompleteSandbox = async () => {
-    if (!sandboxModal) return;
+    if (!sandboxModal || completingSandboxRef.current) return;
+    completingSandboxRef.current = true;
     setCompletingSandbox(true);
+    setSandboxError(null);
     try {
       const res = await apiJson<{
         ok: boolean;
@@ -414,542 +790,736 @@ export function CheckoutPage() {
         }),
       });
       setSandboxModal(null);
+      setSandboxError(null);
       idempotencyKeyRef.current = null;
       setPaymentNotice(null);
+      setRedirecting(false);
+      setMobileSummaryOpen(false);
       setReceipt({
         ...res.invoice,
         reference: res.transaction.reference,
         mode: res.transaction.mode,
       });
+      clearSavedLiveSession();
       pushToast(`Sandbox invoice ${res.invoice.invoiceNumber} settled.`, 'ok');
       await loadOverview();
       // G-02: same auth refresh after sandbox settlement.
       await refreshMe().catch(() => null);
     } catch (err) {
-      setCheckoutError(err instanceof Error ? err.message : 'Sandbox completion failed.');
+      setSandboxError(customerFacingPaymentError(err, supportEmail, 'initialize'));
     } finally {
+      completingSandboxRef.current = false;
       setCompletingSandbox(false);
     }
   };
 
-  const plan = overview?.plans.find((p) => p.key === planKey) ?? overview?.plans[0];
-  const currencies = overview?.currencies ?? [];
-  const curDef = currencies.find((c) => c.code === currency) ?? currencies[0];
+  const closeSandboxModal = () => {
+    if (completingSandbox) return;
+    setSandboxModal(null);
+    setSandboxError(null);
+  };
+
+  /* ----------------------------------------------------------------------
+     Derived payment availability + announcements
+     ---------------------------------------------------------------------- */
+
+  let payDisabledReason: string | null = null;
+  if (!paystackUnavailable) {
+    if (quoteError) {
+      payDisabledReason =
+        'Payment is disabled until the order total is recalculated. Retry the total before paying.';
+    } else if (promoError) {
+      payDisabledReason =
+        "Your promo code couldn't be applied. Edit or remove it on the Plan step before paying.";
+    } else if (quoting || !quote) {
+      payDisabledReason = 'Payment is disabled while your order total is updating.';
+    } else if (verifying) {
+      payDisabledReason =
+        'A payment is being verified. Wait for the result before starting another payment.';
+    }
+  }
+  const canPay = Boolean(
+    overview &&
+      quote &&
+      !quoting &&
+      !quoteError &&
+      !promoError &&
+      paystackAvailable &&
+      !verifying,
+  );
+
+  const totalAnnouncement = quote
+    ? `Order total: ${formatCurrencyMinor(quote.totalMinor, quote.currency)}${
+        quoteError ? '. Total needs refresh before payment.' : ''
+      }`
+    : quoteError
+      ? 'Order total is unavailable. Retry the total before paying.'
+      : loading || quoting
+        ? 'Calculating order total.'
+        : '';
+  const stepAnnouncement = receipt
+    ? `Payment confirmed. Invoice ${receipt.invoiceNumber}.`
+    : `Step ${step} of 3: ${stepMeta.label}. ${stepMeta.heading}.`;
+  const paymentAnnouncement = verifying
+    ? 'Verifying your payment with the billing service.'
+    : paymentNotice
+      ? `Payment not confirmed yet. ${paymentNotice}`
+      : liveSession
+        ? redirecting
+          ? "Opening Paystack's secure payment page."
+          : 'Paystack payment page is ready.'
+        : receipt
+          ? 'Payment confirmed. Your receipt is ready.'
+          : '';
+
+  const showDock = !receipt && (loading || Boolean(overview));
+  const sandbox = Boolean(overview?.isSandbox);
+  const hasNotices = Boolean(
+    sandbox ||
+      paystackUnavailable ||
+      checkoutError ||
+      verifying ||
+      paymentNotice ||
+      (quoteError && step !== 3),
+  );
+
+  /* ----------------------------------------------------------------------
+     Shared notice pieces
+     ---------------------------------------------------------------------- */
+
+  const errorNotice = checkoutError ? (
+    <div
+      ref={errorRef}
+      tabIndex={-1}
+      role="alert"
+      className="co-notice co-notice--danger co-notice--focusable"
+      aria-labelledby="co-checkout-error-title"
+    >
+      <span className="co-notice-icon" aria-hidden="true">
+        <AlertCircle />
+      </span>
+      <div className="co-notice-body">
+        <p id="co-checkout-error-title" className="co-notice-title">
+          Checkout needs your attention
+        </p>
+        <p className="co-notice-text">{checkoutError}</p>
+        {visibleReference ? (
+          <p className="co-notice-ref">
+            <span>Reference</span>
+            <code>{visibleReference}</code>
+          </p>
+        ) : null}
+        {returnRef || visibleReference ? (
+          <div className="co-notice-actions">
+            {returnRef ? (
+              <button
+                type="button"
+                className="co-btn co-btn--secondary co-btn--sm"
+                onClick={() => void verifyReference(returnRef)}
+                disabled={verifying}
+              >
+                {verifying ? <Spinner /> : <RefreshCw aria-hidden="true" />}
+                <span>{verifying ? 'Verifying...' : 'Verify payment again'}</span>
+              </button>
+            ) : null}
+            <a href={supportMailto} className="co-notice-link">
+              Contact support
+            </a>
+          </div>
+        ) : null}
+      </div>
+    </div>
+  ) : null;
+
+  const verifyingNotice = verifying ? (
+    <div className="co-notice co-notice--info" role="status" aria-live="polite">
+      <span className="co-notice-icon" aria-hidden="true">
+        <Spinner />
+      </span>
+      <div className="co-notice-body">
+        <p className="co-notice-title">Verifying your payment</p>
+        <p className="co-notice-text">
+          Confirming reference <span className="co-mono">{visibleReference || '...'}</span> with the
+          billing service. This can take a few seconds - keep this page open.
+        </p>
+        <p className="co-notice-text">
+          Payment is confirmed by our server, not by the browser returning to this page.
+        </p>
+      </div>
+    </div>
+  ) : null;
+
+  const pendingNotice = paymentNotice ? (
+    <div className="co-notice co-notice--warn" role="status" aria-live="polite">
+      <span className="co-notice-icon" aria-hidden="true">
+        <Clock />
+      </span>
+      <div className="co-notice-body">
+        <p className="co-notice-title">Payment not confirmed yet</p>
+        <p className="co-notice-text">{paymentNotice}</p>
+        <p className="co-notice-text">
+          If you have already been debited, do not pay again - verify first or contact support with
+          your reference.
+        </p>
+        {visibleReference ? (
+          <p className="co-notice-ref">
+            <span>Reference</span>
+            <code>{visibleReference}</code>
+          </p>
+        ) : null}
+        <div className="co-notice-actions">
+          {visibleReference ? (
+            <button
+              type="button"
+              className="co-btn co-btn--secondary co-btn--sm"
+              onClick={() => void verifyReference(visibleReference)}
+              disabled={verifying}
+            >
+              {verifying ? <Spinner /> : <RefreshCw aria-hidden="true" />}
+              <span>{verifying ? 'Verifying...' : 'Verify again'}</span>
+            </button>
+          ) : null}
+          <a href={supportMailto} className="co-notice-link">
+            Contact support
+          </a>
+        </div>
+      </div>
+    </div>
+  ) : null;
+
+  const sessionBar =
+    liveSession && step !== 3 ? (
+      <section className="co-session-bar no-print" aria-labelledby="co-session-bar-title">
+        <span className="co-session-bar-icon" aria-hidden="true">
+          <Lock />
+        </span>
+        <div className="co-session-bar-body">
+          <p className="co-eyebrow">Paystack secure checkout</p>
+          <h2 id="co-session-bar-title" className="co-session-bar-title">
+            {redirecting ? "Taking you to Paystack's secure page..." : 'Your Paystack payment page is ready.'}
+          </h2>
+          <p className="co-session-bar-text">
+            {redirecting
+              ? 'Opening Paystack in this tab. If nothing happens, use the secure link below.'
+              : 'Continue to Paystack in this tab to finish paying. If you already paid, verify now.'}
+          </p>
+          <p className="co-notice-ref">
+            <span>Reference</span>
+            <code>{liveSession.reference}</code>
+          </p>
+        </div>
+        <div className="co-session-bar-actions">
+          {sessionUrl ? (
+            <a
+              href={sessionUrl}
+              className="co-btn co-btn--primary co-btn--md"
+              rel="noopener noreferrer"
+            >
+              <span>Continue to Paystack</span>
+              <ExternalLink aria-hidden="true" />
+            </a>
+          ) : null}
+          <button
+            type="button"
+            className="co-btn co-btn--secondary co-btn--md"
+            onClick={() => void verifyReference(liveSession.reference)}
+            disabled={verifying}
+          >
+            {verifying ? <Spinner /> : <RefreshCw aria-hidden="true" />}
+            <span>{verifying ? 'Verifying...' : 'Verify now'}</span>
+          </button>
+        </div>
+      </section>
+    ) : null;
+
+  const receiveEmptyError = !overview && !loading ? checkoutError : null;
+
+  /* ----------------------------------------------------------------------
+     Render
+     ---------------------------------------------------------------------- */
 
   return (
-    <div className="space-y-6">
-      <div className="no-print">
-        <PageHeader
-          eyebrow="Paystack Billing & Checkout"
-          title="Custom Subscription Checkout"
-          description="Configure your commercial tier, seats, add-ons, and billing currency. Totals are computed and verified strictly on the server before calling Paystack."
-          actions={
-            <Link to="/org/billing" className={LINK_BUTTON_SECONDARY}>
-              <ArrowLeft className="h-3.5 w-3.5" /> Back to Billing
-            </Link>
-          }
-        />
+    <div
+      className={clsx('checkout-root force-light', showDock && 'checkout-root--with-dock')}
+    >
+      <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">
+        {totalAnnouncement}
+      </div>
+      <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">
+        {stepAnnouncement}
+      </div>
+      <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">
+        {paymentAnnouncement}
       </div>
 
-      {overview?.isSandbox && (
-        <Alert tone="info" title="Demonstration sandbox checkout">
-          You are evaluating inside Meridian Capital’s isolated sandbox. Completing checkout generates
-          a synthetic Paystack transaction and invoice without contacting live card networks.
-        </Alert>
-      )}
-
-      {overview && !overview.isSandbox && !overview.paystackConfigured && (
-        <Alert tone="warn" title="Paystack environment key required for live charges">
-          You can configure plans, add-ons, and server-calculated quotes below. To initialize live
-          Paystack transactions, configure the Paystack secret key and webhook secret in server environment secrets.
-        </Alert>
-      )}
-
-      {checkoutError && <Alert tone="danger">{checkoutError}</Alert>}
-
-      {verifying && (
-        <Alert tone="info" title="Verifying payment">
-          Confirming reference <span className="break-all font-mono">{returnRef || liveSession?.reference || '…'}</span> with the billing service. This can take a few seconds.
-        </Alert>
-      )}
-
-      {paymentNotice && (
-        <Alert tone="warn" title="Payment not confirmed yet">
-          <p>{paymentNotice}</p>
-          {returnRef && (
-            <Button size="sm" variant="secondary" className="mt-2" loading={verifying} onClick={() => void verifyReference(returnRef)}>
-              <RefreshCw className="h-3.5 w-3.5" /> Verify again
-            </Button>
-          )}
-        </Alert>
-      )}
-
-      {receipt && (
-        <Surface className="print-receipt space-y-5 border-tone-ok/40">
-          <div className="flex flex-wrap items-start justify-between gap-4 border-b border-line pb-4">
-            <div className="space-y-1">
-              <StatusLine tone="ok" label={receipt.mode === 'sandbox' ? 'Paid (Sandbox Receipt)' : 'Paid via Paystack'} />
-              <h2 className="font-display text-2xl text-ink">Invoice {receipt.invoiceNumber}</h2>
-              <MetaLine mono items={[`Ref: ${receipt.reference}`, receipt.periodLabel, new Date(receipt.issuedAt).toLocaleDateString()]} />
+      <header className="checkout-masthead">
+        <div className="co-container co-masthead-inner">
+          <div className="co-topbar">
+            <div className="co-topbar-left">
+              <Link to="/" className="co-brand" aria-label="Tessera home">
+                <TesseraMark tone="light" size="md" />
+              </Link>
+              <span className="co-brand-divider" aria-hidden="true" />
+              <span className="co-secure-label">
+                <Lock aria-hidden="true" />
+                <span>Secure checkout</span>
+              </span>
             </div>
-            <div className="no-print flex items-center gap-2">
-              <Button size="sm" variant="secondary" onClick={() => window.print()}>
-                <Printer className="h-3.5 w-3.5" /> Print receipt
-              </Button>
-              <Link to="/org/billing" className={LINK_BUTTON_PRIMARY}>
-                View billing history
+            <div className="co-topbar-right">
+              <a href={supportMailto} className="co-toplink co-toplink--support">
+                <Mail aria-hidden="true" />
+                <span>Support</span>
+              </a>
+              <Link to="/org/billing" className="co-toplink">
+                <ArrowLeft aria-hidden="true" />
+                <span>Back to billing</span>
               </Link>
             </div>
           </div>
-          <div className="grid gap-4 text-xs sm:grid-cols-3">
-            <div>
-              <p className="text-ink-muted">Plan & cycle</p>
-              <p className="font-medium text-ink">{receipt.planName} · {receipt.billingCycle}</p>
-            </div>
-            <div>
-              <p className="text-ink-muted">Billed entity</p>
-              <p className="font-medium text-ink">{legalName || overview?.billingProfile?.legalName || 'Workspace Organization'}</p>
-            </div>
-            <div className="sm:text-right">
-              <p className="text-ink-muted">Amount settled</p>
-              <p className="font-mono text-lg font-semibold tabular-nums text-ink">
-                {formatCurrencyMinor(receipt.amountMinor, receipt.currency)}
+
+          <div className="co-hero">
+            <div className="co-hero-copy">
+              <p className="co-hero-eyebrow">Tessera Secure Checkout</p>
+              <h1 className="co-hero-title">
+                {receipt ? (
+                  <>
+                    Payment confirmed, <em>with care</em>.
+                  </>
+                ) : (
+                  <>
+                    Complete your subscription, <em>securely</em>.
+                  </>
+                )}
+              </h1>
+              <p className="co-hero-lede">
+                {receipt
+                  ? 'Your payment was verified by our server and your receipt is below. A record is also kept in your workspace billing history.'
+                  : "Choose your plan, confirm your billing details, and pay on Paystack's secure hosted page. Card and bank credentials never touch Tessera."}
               </p>
-              <p className="text-ink-muted">USD ${receipt.amountUsd.toLocaleString()} equiv.</p>
+              {!receipt ? (
+                <ul className="co-hero-facts">
+                  <li>
+                    <ShieldCheck aria-hidden="true" />
+                    <span>Payments processed by Paystack</span>
+                  </li>
+                  <li>
+                    <CheckCircle2 aria-hidden="true" />
+                    <span>Server-calculated totals</span>
+                  </li>
+                  <li>
+                    <Lock aria-hidden="true" />
+                    <span>No card credentials stored by Tessera</span>
+                  </li>
+                </ul>
+              ) : null}
+            </div>
+            <div className="co-hero-ornament" aria-hidden="true">
+              <span />
+              <span />
             </div>
           </div>
-        </Surface>
-      )}
 
-      {loading ? (
-        <Skeleton className="h-[520px] w-full" />
-      ) : (
-        <div className="no-print grid gap-6 lg:grid-cols-12 lg:items-start">
-          {/* Left column: configuration */}
-          <div className="space-y-6 lg:col-span-7">
-            <Surface className="space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <h2 className="text-sm font-semibold text-ink">1. Select commercial tier</h2>
-                <SegmentedControl
-                  value={billingCycle}
-                  onChange={(v) => setBillingCycle(v as BillingCycle)}
-                  items={[
-                    { value: 'annual', label: `Annual (Save ${plan?.annualDiscountPercent ?? 20}%)` },
-                    { value: 'monthly', label: 'Monthly' },
-                  ]}
-                />
-              </div>
+          {receipt ? (
+            <div className="co-complete-banner">
+              <CheckCircle2 aria-hidden="true" />
+              <span>Payment complete - your receipt is below.</span>
+            </div>
+          ) : (
+            <CheckoutStepper step={step} onNavigate={goToStep} />
+          )}
+        </div>
+      </header>
 
-              <div role="group" aria-label="Select commercial tier" className="grid gap-3 sm:grid-cols-2">
-                {(overview?.plans ?? []).filter((p) => p.monthlyUsd != null && p.monthlyUsd > 0).map((p) => {
-                  const selected = p.key === planKey;
-                  const cur = curDef;
-                  if (!cur) return null;
-                  const discount = billingCycle === 'annual' ? 1 - p.annualDiscountPercent / 100 : 1;
-                  const monthlyDisplay = Math.round(p.monthlyUsd! * discount * cur.rateFromUsd * cur.minorFactor);
-                  return (
-                    <button
-                      key={p.key}
-                      type="button"
-                      aria-pressed={selected}
-                      onClick={() => {
-                        setPlanKey(p.key);
-                        setExtraSeats((s) => Math.min(s, p.maxExtraSeats));
-                      }}
-                      className={`flex flex-col justify-between gap-3 rounded-[5px] border p-4 text-left transition-colors cursor-pointer ${
-                        selected
-                          ? 'border-accent bg-warm-soft/50'
-                          : 'border-line bg-surface hover:bg-surface-hover'
-                      }`}
-                    >
-                      <div className="space-y-1">
-                        <div className="flex items-center justify-between">
-                          <span className="text-sm font-semibold text-ink">{p.name}</span>
-                          {selected && <CheckCircle2 className="h-4 w-4 text-accent" />}
-                        </div>
-                        <p className="text-xs text-ink-muted">{p.tagline}</p>
-                      </div>
-                      <div className="space-y-0.5 border-t border-line/70 pt-2.5">
-                        <p className="font-mono text-base font-semibold tabular-nums text-ink">
-                          {formatCurrencyMinor(monthlyDisplay, currency)}
-                          <span className="text-[11px] font-normal text-ink-muted"> / mo</span>
-                        </p>
-                        <p className="text-[11px] text-warm">
-                          {p.includedSeats} included seat{p.includedSeats > 1 ? 's' : ''} · {p.activeIntentsLimit}
-                        </p>
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-              <div className="mt-3 rounded-[5px] border border-line bg-surface p-4 text-left">
-                <p className="text-xs font-semibold text-ink">Enterprise</p>
-                <p className="text-xs text-ink-muted">Custom quote only — dedicated governance, SAML/SCIM readiness, and retention.</p>
-                <a
-                  href={`mailto:${founderContactEmail()}?subject=Enterprise%20custom%20quote%20%E2%80%94%20Tessera`}
-                  className="mt-2 inline-flex items-center gap-1.5 text-xs font-medium text-accent underline"
+      <main className="checkout-main" id="checkout-main">
+        <div className="co-container">
+          {receipt ? (
+            <>
+              {errorNotice ? <div className="co-notices no-print">{errorNotice}</div> : null}
+              <CheckoutReceipt
+                receipt={receipt}
+                overview={overview}
+                legalName={details.legalName}
+                onboardingFlow={onboardingFlow}
+                supportEmail={supportEmail}
+              />
+            </>
+          ) : !overview && !loading ? (
+            <div
+              ref={errorRef}
+              tabIndex={-1}
+              role="alert"
+              aria-labelledby="co-load-error-title"
+              className="co-load-error"
+            >
+              <span className="co-load-error-icon" aria-hidden="true">
+                <AlertCircle />
+              </span>
+              <p className="co-eyebrow">Checkout unavailable</p>
+              <h2 id="co-load-error-title" className="co-load-error-title">
+                We couldn't load your checkout.
+              </h2>
+              <p className="co-load-error-text">
+                {receiveEmptyError ||
+                  'Something went wrong while loading your billing details. No charge was made. Try again, or contact support if it continues.'}
+              </p>
+              <div className="co-load-error-actions">
+                <button
+                  type="button"
+                  className="co-btn co-btn--primary co-btn--md"
+                  onClick={() => {
+                    setCheckoutError(null);
+                    void loadOverview();
+                  }}
                 >
-                  Contact sales for a custom quote
+                  <RefreshCw aria-hidden="true" />
+                  <span>Try again</span>
+                </button>
+                <Link to="/org/billing" className="co-btn co-btn--secondary co-btn--md">
+                  <ArrowLeft aria-hidden="true" />
+                  <span>Back to billing</span>
+                </Link>
+                <a href={supportMailto} className="co-notice-link">
+                  Contact support at {supportEmail}
                 </a>
               </div>
-            </Surface>
-
-            <Surface className="space-y-4">
-              <h2 className="text-sm font-semibold text-ink">2. Seats, currency & optional add-ons</h2>
-              <div className="grid gap-4 sm:grid-cols-2">
-                <Field label="Billing currency" hint={curDef?.paystackSupported ? 'Settled directly via Paystack.' : 'Indicative estimate; settled in USD on Paystack.'}>
-                  <Select value={currency} onChange={(e) => setCurrency(e.target.value as CurrencyCode)}>
-                    {currencies.map((c) => (
-                      <option key={c.code} value={c.code}>
-                        {c.label} {c.paystackSupported ? '· Direct' : '· Est.'}
-                      </option>
-                    ))}
-                  </Select>
-                </Field>
-                <Field
-                  label={`Extra seats (+$${plan?.extraSeatMonthlyUsd ?? 0}/seat/mo)`}
-                  hint={`Total seats: ${(plan?.includedSeats ?? 0) + extraSeats} (max ${(plan?.includedSeats ?? 0) + (plan?.maxExtraSeats ?? 0)})`}
-                >
-                  <div className="flex h-10 items-center justify-between rounded-[4px] border border-line-strong bg-surface px-2">
-                    <button
-                      type="button"
-                      aria-label="Decrease extra seats"
-                      disabled={extraSeats <= 0}
-                      onClick={() => setExtraSeats((s) => Math.max(0, s - 1))}
-                      className="cursor-pointer rounded p-1.5 text-ink-secondary hover:bg-surface-muted disabled:cursor-not-allowed disabled:opacity-40"
-                    >
-                      <Minus className="h-3.5 w-3.5" />
-                    </button>
-                    <span className="font-mono text-sm font-semibold tabular-nums text-ink">{extraSeats}</span>
-                    <button
-                      type="button"
-                      aria-label="Increase extra seats"
-                      disabled={extraSeats >= (plan?.maxExtraSeats ?? 0)}
-                      onClick={() => setExtraSeats((s) => Math.min(plan?.maxExtraSeats ?? 0, s + 1))}
-                      className="cursor-pointer rounded p-1.5 text-ink-secondary hover:bg-surface-muted disabled:cursor-not-allowed disabled:opacity-40"
-                    >
-                      <Plus className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                </Field>
-              </div>
-
-              <div className="divide-y divide-line border-t border-line pt-2">
-                {(overview?.addons ?? []).length === 0 && (
-                  <p className="py-2 text-xs text-ink-muted">No add-ons are available for this workspace right now.</p>
-                )}
-                {(overview?.addons ?? []).map((addon) => {
-                  const checked = addonKeys.includes(addon.key);
-                  return (
-                    <label key={addon.key} className="flex items-start justify-between gap-4 py-3 cursor-pointer">
-                      <div className="flex items-start gap-3">
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={() => toggleAddon(addon.key)}
-                          className="mt-1 accent-[#4B303B]"
-                        />
-                        <div>
-                          <p className="text-xs font-medium text-ink">{addon.name}</p>
-                          <p className="text-[11px] text-ink-muted">{addon.description}</p>
-                        </div>
+            </div>
+          ) : (
+            <>
+              {hasNotices ? (
+                <div className="co-notices no-print">
+                  {sandbox ? (
+                    <div className="co-notice co-notice--demo" role="status">
+                      <span className="co-notice-icon" aria-hidden="true">
+                        <FlaskConical />
+                      </span>
+                      <div className="co-notice-body">
+                        <p className="co-notice-title">Demonstration sandbox checkout</p>
+                        <p className="co-notice-text">
+                          You're evaluating inside Meridian Capital's isolated sandbox. Completing
+                          checkout generates a synthetic Paystack transaction and invoice without
+                          contacting live card networks. No real charge is made.
+                        </p>
                       </div>
-                      <span className="font-mono text-xs tabular-nums text-ink shrink-0">
-                        {`+${billingCycle === 'annual' ? Math.round(addon.monthlyUsd * (1 - (plan?.annualDiscountPercent ?? 20) / 100)) : addon.monthlyUsd}/mo`}
-                      </span>
-                    </label>
-                  );
-                })}
-              </div>
-            </Surface>
+                    </div>
+                  ) : null}
 
-            <Surface className="space-y-4">
-              <h2 className="text-sm font-semibold text-ink">3. Paystack payment channel</h2>
-              <div role="group" aria-label="Paystack payment channel" className="grid gap-2.5 sm:grid-cols-3">
-                {CHANNELS.map((ch) => {
-                  const Icon = ch.icon;
-                  const active = channel === ch.key;
-                  return (
-                    <button
-                      key={ch.key}
-                      type="button"
-                      aria-pressed={active}
-                      onClick={() => setChannel(ch.key)}
-                      className={`flex items-start gap-2.5 rounded-[5px] border p-3 text-left transition-colors cursor-pointer ${
-                        active ? 'border-accent bg-warm-soft/50' : 'border-line hover:bg-surface-hover'
-                      }`}
-                    >
-                      <Icon className="mt-0.5 h-4 w-4 shrink-0 text-accent" />
-                      <div>
-                        <p className="text-xs font-medium text-ink">{ch.label}</p>
-                        <p className="text-[10px] text-ink-muted">{ch.desc}</p>
+                  {paystackUnavailable ? (
+                    <div className="co-notice co-notice--warn" role="status" aria-live="polite">
+                      <span className="co-notice-icon" aria-hidden="true">
+                        <AlertCircle />
+                      </span>
+                      <div className="co-notice-body">
+                        <p className="co-notice-title">Payments temporarily unavailable</p>
+                        <p className="co-notice-text">
+                          Secure payments are temporarily unavailable. No charge was made.
+                          Contact support at{' '}
+                          <a href={supportMailto} className="co-inline-link">
+                            {supportEmail}
+                          </a>
+                          and we'll help you complete your subscription.
+                        </p>
                       </div>
-                    </button>
-                  );
-                })}
-              </div>
-            </Surface>
+                    </div>
+                  ) : null}
 
-            <Surface className="space-y-4">
-              <h2 className="text-sm font-semibold text-ink">4. Billing entity & invoice details</h2>
-              <div className="grid gap-3 sm:grid-cols-2">
-                <Field label="Legal entity name">
-                  <Input value={legalName} onChange={(e) => setLegalName(e.target.value)} placeholder="Meridian Capital Partners LLP" />
-                </Field>
-                <Field label="Billing email">
-                  <Input type="email" value={billingEmail} onChange={(e) => setBillingEmail(e.target.value)} placeholder="finance@company.com" />
-                </Field>
-                <Field label="Street address" className="sm:col-span-2">
-                  <Input value={addressLine} onChange={(e) => setAddressLine(e.target.value)} placeholder="14 Adeola Odeku Street" />
-                </Field>
-                <Field label="City">
-                  <Input value={city} onChange={(e) => setCity(e.target.value)} placeholder="Lagos" />
-                </Field>
-                <Field label="Country">
-                  <Input value={country} onChange={(e) => setCountry(e.target.value)} placeholder="Nigeria" />
-                </Field>
-                <Field label="Tax / VAT / TIN ID (optional)" className="sm:col-span-2">
-                  <Input value={taxId} onChange={(e) => setTaxId(e.target.value)} placeholder="TIN / VAT number" />
-                </Field>
-              </div>
-            </Surface>
-          </div>
+                  {errorNotice}
+                  {verifyingNotice}
+                  {pendingNotice}
 
-          {/* Right column: sticky order summary */}
-          <div className="space-y-4 lg:sticky lg:top-20 lg:col-span-5">
-            <Surface className="space-y-5">
-              <div className="flex items-center justify-between border-b border-line pb-3">
-                <h2 className="font-display text-xl text-ink">Order summary</h2>
-                <span className="font-mono text-[11px] uppercase tracking-[0.08em] text-warm">
-                  {overview?.isSandbox ? 'Sandbox' : 'Paystack'}
-                </span>
-              </div>
-
-              {quoteError && (
-                <Alert tone="danger" title="Order total could not be recalculated">
-                  <p>{quoteError}</p>
-                  <Button size="sm" variant="secondary" className="mt-2" loading={quoting} onClick={() => void fetchQuote()}>
-                    <RefreshCw className="h-3.5 w-3.5" /> Retry total
-                  </Button>
-                </Alert>
-              )}
-
-              {quote ? (
-                <div className="space-y-2.5 text-xs">
-                  <div className="flex justify-between">
-                    <span className="text-ink-secondary">
-                      {quote.planName} ({quote.monthsBilled} mo × ${quote.baseMonthlyUsd})
-                    </span>
-                    <span className="font-mono tabular-nums text-ink">
-                      ${(quote.baseMonthlyUsd * quote.monthsBilled).toLocaleString()}
-                    </span>
-                  </div>
-                  {quote.extraSeats > 0 && (
-                    <div className="flex justify-between">
-                      <span className="text-ink-secondary">{quote.extraSeats} extra seat(s)</span>
-                      <span className="font-mono tabular-nums text-ink">
-                        ${(quote.extraSeatsMonthlyUsd * quote.monthsBilled).toLocaleString()}
-                      </span>
-                    </div>
-                  )}
-                  {quote.addonsMonthlyUsd > 0 && (
-                    <div className="flex justify-between">
-                      <span className="text-ink-secondary">{quote.addonKeys.length} add-on(s)</span>
-                      <span className="font-mono tabular-nums text-ink">
-                        ${(quote.addonsMonthlyUsd * quote.monthsBilled).toLocaleString()}
-                      </span>
-                    </div>
-                  )}
-                  {quote.annualDiscountUsd > 0 && (
-                    <div className="flex justify-between text-tone-ok">
-                      <span>Annual discount ({plan?.annualDiscountPercent ?? 20}%)</span>
-                      <span className="font-mono tabular-nums">−${quote.annualDiscountUsd.toLocaleString()}</span>
-                    </div>
-                  )}
-                  {quote.promoDiscountUsd > 0 && (
-                    <div className="flex justify-between text-tone-ok">
-                      <span>Promo {quote.promoCode} ({quote.promoDiscountPercent}%)</span>
-                      <span className="font-mono tabular-nums">−${quote.promoDiscountUsd.toLocaleString()}</span>
-                    </div>
-                  )}
-                  {quote.taxMinor > 0 && (
-                    <div className="flex justify-between">
-                      <span className="text-ink-secondary">Tax ({quote.taxName} {quote.taxRatePercent}%)</span>
-                      <span className="font-mono tabular-nums text-ink">+${quote.taxUsd.toLocaleString()}</span>
-                    </div>
-                  )}
-                  {quote.prorationCreditUsd > 0 && (
-                    <div className="flex justify-between text-tone-ok">
-                      <span>Upgrade proration credit</span>
-                      <span className="font-mono tabular-nums">−${quote.prorationCreditUsd.toLocaleString()}</span>
-                    </div>
-                  )}
-
-                  <div className="border-t border-line pt-3 space-y-1">
-                    <div className="flex items-baseline justify-between">
-                      <span className="text-sm font-semibold text-ink">
-                        Total due {quoting ? '…' : ''}
-                      </span>
-                      <span className="font-mono text-2xl font-semibold tabular-nums text-ink">
-                        {formatCurrencyMinor(quote.totalMinor, quote.currency)}
-                      </span>
-                    </div>
-                    <p className="text-right font-mono text-[11px] text-ink-muted">
-                      USD ${quote.totalUsd.toLocaleString()} · ${quote.effectiveMonthlyUsd}/mo effective · {quote.totalSeats} seats
-                    </p>
-                    {settlementInfo?.converted && (
-                      <p className="text-right text-[11px] text-warm">
-                        Paystack settles in USD ({formatCurrencyMinor(settlementInfo.amountMinor, 'USD')})
-                      </p>
-                    )}
-                  </div>
+                  {quoteError && step !== 3 ? (
+                    <QuoteRecovery
+                      message={quoteError}
+                      quoting={quoting}
+                      onRetry={() => void fetchQuote()}
+                    />
+                  ) : null}
                 </div>
-              ) : !quoteError ? (
-                <Skeleton className="h-32 w-full" />
               ) : null}
 
-              {/* Promo code */}
-              <div className="space-y-2 border-t border-line pt-4">
-                <div className="flex gap-2">
-                  <Input
-                    value={promoInput}
-                    onChange={(e) => setPromoInput(e.target.value.toUpperCase())}
-                    placeholder="Promo code (e.g. TESSERA20)"
-                    aria-label="Promo code"
-                    aria-invalid={!!promoError}
-                    aria-describedby={promoError ? 'promo-error' : undefined}
+              {sessionBar}
+
+              <div className="co-layout">
+                <div className="co-main-col">
+                  {loading && !overview ? (
+                    <LoadingSkeleton />
+                  ) : overview ? (
+                    <section className="co-step-panel" aria-labelledby="checkout-step-heading">
+                      <div key={step} className="co-step-enter">
+                        <p className="co-eyebrow">
+                          Step {step} of 3 - {stepMeta.label}
+                        </p>
+                        <h2
+                          id="checkout-step-heading"
+                          ref={stepHeadingRef}
+                          tabIndex={-1}
+                          className="co-step-heading"
+                        >
+                          {stepMeta.heading}
+                        </h2>
+                        <p className="co-step-lede">{stepMeta.description}</p>
+
+                        {step === 1 ? (
+                          <CheckoutPlanStep
+                            overview={overview}
+                            planKey={planKey}
+                            billingCycle={billingCycle}
+                            currency={currency}
+                            extraSeats={extraSeats}
+                            addonKeys={addonKeys}
+                            promoInput={promoInput}
+                            appliedPromo={appliedPromo}
+                            promoError={promoError}
+                            curDef={
+                              overview.currencies.find((c) => c.code === currency) ??
+                              overview.currencies[0]
+                            }
+                            onSelectPlan={handleSelectPlan}
+                            onSelectCycle={setBillingCycle}
+                            onSelectCurrency={setCurrency}
+                            onExtraSeatsChange={setExtraSeats}
+                            onToggleAddon={handleToggleAddon}
+                            onPromoInputChange={setPromoInput}
+                            onApplyPromo={handleApplyPromo}
+                            onContinue={() => goToStep(2)}
+                          />
+                        ) : null}
+
+                        {step === 2 ? (
+                          <CheckoutDetailsStep
+                            values={details}
+                            errors={detailsErrors}
+                            errorFocusKey={detailsErrorFocusKey}
+                            channel={channel}
+                            onFieldChange={handleDetailChange}
+                            onChannelChange={setChannel}
+                            onBack={() => goToStep(1)}
+                            onContinue={handleDetailsContinue}
+                          />
+                        ) : null}
+
+                        {step === 3 ? (
+                          <CheckoutReviewStep
+                            overview={overview}
+                            quote={quote}
+                            quoting={quoting}
+                            quoteError={quoteError}
+                            promoError={promoError}
+                            onRetryQuote={() => void fetchQuote()}
+                            planKey={planKey}
+                            billingCycle={billingCycle}
+                            extraSeats={extraSeats}
+                            addonKeys={addonKeys}
+                            appliedPromo={appliedPromo}
+                            channel={channel}
+                            details={details}
+                            settlementInfo={settlementInfo}
+                            liveSession={liveSession}
+                            redirecting={redirecting}
+                            staleSession={staleSession}
+                            submitting={submitting}
+                            verifying={verifying}
+                            canPay={canPay}
+                            payDisabledReason={payDisabledReason}
+                            paystackUnavailable={paystackUnavailable}
+                            supportEmail={supportEmail}
+                            onEditPlan={() => goToStep(1)}
+                            onEditDetails={() => goToStep(2)}
+                            onInitialize={handleInitialize}
+                            onVerify={(reference) => void verifyReference(reference)}
+                            onStartOver={handleStartOver}
+                          />
+                        ) : null}
+                      </div>
+                    </section>
+                  ) : null}
+                </div>
+
+                <aside className="co-summary-col" aria-label="Order summary">
+                  <CheckoutOrderSummary
+                    quote={quote}
+                    quoting={quoting}
+                    quoteError={quoteError}
+                    overview={overview}
+                    settlementInfo={settlementInfo}
                   />
-                  <Button variant="secondary" size="md" onClick={() => handleApplyPromo()}>
-                    <Tag className="h-3.5 w-3.5" /> Apply
-                  </Button>
-                </div>
-                {promoError && (
-                  <p id="promo-error" role="alert" className="text-xs text-tone-danger">
-                    {promoError}
-                  </p>
-                )}
-                {appliedPromo && !promoError && (
-                  <div className="flex items-center justify-between text-xs text-tone-ok">
-                    <span className="inline-flex items-center gap-1"><Check className="h-3.5 w-3.5" /> Applied {appliedPromo}</span>
-                    <button type="button" onClick={() => handleApplyPromo('')} className="underline text-ink-muted cursor-pointer">
-                      Remove
-                    </button>
-                  </div>
-                )}
-                {overview && overview.availablePromos.length > 0 && !appliedPromo && (
-                  <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-ink-muted">
-                    <span>Try:</span>
-                    {overview.availablePromos.slice(0, 3).map((p) => (
-                      <button
-                        key={p.code}
-                        type="button"
-                        onClick={() => handleApplyPromo(p.code)}
-                        className="font-mono text-warm hover:underline cursor-pointer"
-                      >
-                        {p.code} ({p.discountPercent}% off)
-                      </button>
-                    ))}
-                  </div>
-                )}
+                </aside>
               </div>
+            </>
+          )}
+        </div>
+      </main>
 
-              <Alert tone="warn" title="No-refund policy">
-                All payments are final and non-refundable. Tessera does not offer cash refunds, partial-period refunds,
-                or credits for unused time. Cancelling stops future renewals and paid access continues through the end
-                of the billing period. By continuing, you agree to the{' '}
-                <Link to="/terms" className="font-medium underline">Terms of Service</Link> and{' '}
-                <Link to="/refund-policy" className="font-medium underline">no-refund policy</Link>.
-              </Alert>
+      <footer className="checkout-footer no-print">
+        <div className="co-container co-footer-inner">
+          <p className="co-footer-brand">
+            <TesseraMark tone="dark" size="sm" />
+            <span>An independent venture by AI Azimara</span>
+          </p>
+          <nav className="co-footer-links" aria-label="Checkout legal and support">
+            <Link to="/privacy">Privacy Notice</Link>
+            <Link to="/terms">Terms of Service</Link>
+            <Link to="/refund-policy">No-Refund Policy</Link>
+            <a href={supportMailto}>Support</a>
+          </nav>
+          <p className="co-footer-note">
+            Payments are processed by Paystack, a PCI DSS Level 1 Service Provider. Tessera never
+            receives or stores full card or bank credentials. (c) {new Date().getFullYear()} Tessera
+            by AI Azimara.
+          </p>
+        </div>
+      </footer>
 
-              {liveSession ? (
-                <div className="space-y-2.5 rounded-[5px] border border-accent bg-warm-soft/50 p-4 text-xs">
-                  <p className="font-semibold text-ink">Paystack session ready</p>
-                  <p className="font-mono text-[11px] text-ink-muted">Ref: {liveSession.reference}</p>
-                  <a
-                    href={liveSession.authorizationUrl}
-                    className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-[4px] bg-accent px-5 text-sm font-medium text-accent-ink transition-colors hover:bg-accent-hover"
-                  >
-                    <span>Continue to Paystack</span>
-                    <ExternalLink className="h-4 w-4" />
-                  </a>
-                  <Button variant="secondary" size="sm" className="w-full" loading={verifying} onClick={() => verifyReference(liveSession.reference)}>
-                    I completed payment — Verify now
-                  </Button>
-                </div>
-              ) : (
-                <Button
-                  variant="primary"
-                  size="lg"
-                  className="w-full"
-                  loading={submitting}
-                  disabled={!quote || quoting || Boolean(quoteError) || Boolean(promoError) || (!overview?.isSandbox && !overview?.paystackConfigured)}
-                  onClick={handleInitialize}
+      {showDock ? (
+        <div className="co-mobile-dock no-print">
+          <div className="co-mobile-dock-inner">
+            <div className="co-mobile-dock-total">
+              <span className="co-mobile-dock-label">
+                Total due
+                {quoteError ? ' - needs refresh' : ''}
+              </span>
+              {quote ? (
+                <span
+                  key={`${quote.currency}-${quote.totalMinor}`}
+                  className="co-mobile-dock-amount co-quote-change"
                 >
-                  <Lock className="h-4 w-4" />
-                  <span>
-                    {overview?.isSandbox ? 'Proceed to Sandbox Payment' : 'Pay securely with Paystack'}
-                  </span>
-                </Button>
-              )}
-
-              <div className="flex items-start gap-2 text-[11px] leading-relaxed text-ink-muted">
-                <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-warm" />
-                <span>
-                  Card details are never stored on Tessera servers. Live payments are initialized
-                  server-side with Paystack and confirmed via HMAC-SHA512 signed webhooks.
+                  {formatCurrencyMinor(quote.totalMinor, quote.currency)}
                 </span>
-              </div>
-            </Surface>
+              ) : (
+                <span className="co-mobile-dock-amount is-muted">
+                  {quoteError ? 'Unavailable' : loading || quoting ? 'Calculating...' : '-'}
+                </span>
+              )}
+            </div>
+            <button
+              ref={dockButtonRef}
+              type="button"
+              className="co-btn co-btn--champagne co-btn--sm co-mobile-dock-btn"
+              onClick={() => setMobileSummaryOpen(true)}
+              aria-haspopup="dialog"
+              aria-expanded={mobileSummaryOpen}
+              aria-label="Open order summary and totals"
+            >
+              <ReceiptText aria-hidden="true" />
+              <span>Summary</span>
+              <ChevronUp aria-hidden="true" />
+            </button>
           </div>
         </div>
-      )}
+      ) : null}
 
-      {/* Sandbox payment completion modal */}
+      {/* Mobile order summary sheet (same server quote as the desktop column) */}
+      <Dialog
+        open={mobileSummaryOpen}
+        onClose={closeMobileSummary}
+        title="Order summary"
+        description="Server-calculated total, plan composition, and renewal terms."
+        maxWidth="max-w-md"
+      >
+        <div className="co-summary-dialog">
+          <CheckoutOrderSummary
+            quote={quote}
+            quoting={quoting}
+            quoteError={quoteError}
+            overview={overview}
+            settlementInfo={settlementInfo}
+            variant="sheet"
+          />
+        </div>
+      </Dialog>
+
+      {/* Sandbox completion modal - the only place a synthetic card can be chosen */}
       <Dialog
         open={Boolean(sandboxModal)}
-        onClose={() => setSandboxModal(null)}
+        onClose={closeSandboxModal}
         title="Paystack Sandbox Authorization"
-        description="Isolated synthetic checkout. Select a simulated payment instrument to record a paid sandbox invoice."
+        description="Isolated synthetic checkout. Select a simulated payment instrument to record a paid sandbox invoice. No real card network is contacted."
         footer={
           <>
-            <Button variant="ghost" onClick={() => setSandboxModal(null)}>Cancel</Button>
-            <Button variant="primary" loading={completingSandbox} onClick={handleCompleteSandbox}>
-              Authorize sandbox payment
-            </Button>
+            <button
+              type="button"
+              className="co-btn co-btn--secondary co-btn--md"
+              onClick={closeSandboxModal}
+              disabled={completingSandbox}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="co-btn co-btn--primary co-btn--md"
+              onClick={() => void handleCompleteSandbox()}
+              disabled={completingSandbox}
+            >
+              {completingSandbox ? <Spinner /> : null}
+              <span>{completingSandbox ? 'Recording sandbox payment...' : 'Authorize sandbox payment'}</span>
+            </button>
           </>
         }
       >
-        {sandboxModal && (
-          <div className="space-y-4 text-xs">
-            <div className="rounded-[5px] border border-line bg-surface-muted p-4 space-y-1">
-              <p className="text-ink-muted">Reference</p>
-              <p className="font-mono font-semibold text-ink">{sandboxModal.reference}</p>
-              <p className="pt-2 text-ink-muted">Amount</p>
-              <p className="font-mono text-xl font-semibold text-ink">
-                {formatCurrencyMinor(sandboxModal.amountMinor, sandboxModal.currency)}
-              </p>
-              <p className="text-ink-muted">Channel: {channel.replace(/_/g, ' ')}</p>
-            </div>
-            {channel === 'card' && (
-              <div className="grid gap-3 sm:grid-cols-2">
-                <Field label="Test card brand">
-                  <Select value={sandboxCardBrand} onChange={(e) => setSandboxCardBrand(e.target.value)}>
-                    <option value="Visa">Visa (Paystack test)</option>
-                    <option value="Mastercard">Mastercard (Paystack test)</option>
-                    <option value="Verve">Verve (Paystack test)</option>
-                  </Select>
-                </Field>
-                <Field label="Last 4 digits">
-                  <Select value={sandboxCardLast4} onChange={(e) => setSandboxCardLast4(e.target.value)}>
-                    <option value="4081">•••• 4081 (Success)</option>
-                    <option value="5100">•••• 5100 (Success)</option>
-                    <option value="5061">•••• 5061 (Success)</option>
-                  </Select>
-                </Field>
+        {sandboxModal ? (
+          <div className="co-sandbox-dialog">
+            <div className="co-sandbox-summary">
+              <div className="co-sandbox-row">
+                <span>Reference</span>
+                <code>{sandboxModal.reference}</code>
               </div>
-            )}
+              <div className="co-sandbox-row">
+                <span>Amount</span>
+                <strong>{formatCurrencyMinor(sandboxModal.amountMinor, sandboxModal.currency)}</strong>
+              </div>
+              <div className="co-sandbox-row">
+                <span>Channel</span>
+                <span>{CHANNEL_LABELS[channel] ?? channel.replace(/_/g, ' ')}</span>
+              </div>
+            </div>
+            <p className="co-sandbox-note">
+              <FlaskConical aria-hidden="true" />
+              <span>
+                Synthetic sandbox authorization: no live card network is contacted and no real
+                charge is made. This demo invoice is isolated to the demonstration workspace.
+              </span>
+            </p>
+            {sandboxError ? (
+              <p className="co-sandbox-error" role="alert">
+                <AlertCircle aria-hidden="true" />
+                <span>{sandboxError}</span>
+              </p>
+            ) : null}
+            {channel === 'card' ? (
+              <div className="co-form-grid">
+                <CheckoutField id="checkout-sandbox-brand" label="Test card brand">
+                  {(aria) => (
+                    <select
+                      id="checkout-sandbox-brand"
+                      className="co-input co-select"
+                      value={sandboxCardBrand}
+                      onChange={(event) => setSandboxCardBrand(event.target.value)}
+                      {...aria}
+                    >
+                      <option value="Visa">Visa (Paystack test)</option>
+                      <option value="Mastercard">Mastercard (Paystack test)</option>
+                      <option value="Verve">Verve (Paystack test)</option>
+                    </select>
+                  )}
+                </CheckoutField>
+                <CheckoutField id="checkout-sandbox-last4" label="Last 4 digits">
+                  {(aria) => (
+                    <select
+                      id="checkout-sandbox-last4"
+                      className="co-input co-select"
+                      value={sandboxCardLast4}
+                      onChange={(event) => setSandboxCardLast4(event.target.value)}
+                      {...aria}
+                    >
+                      <option value="4081">**** 4081 (Success)</option>
+                      <option value="5100">**** 5100 (Success)</option>
+                      <option value="5061">**** 5061 (Success)</option>
+                    </select>
+                  )}
+                </CheckoutField>
+              </div>
+            ) : null}
           </div>
-        )}
+        ) : null}
       </Dialog>
     </div>
   );

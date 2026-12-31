@@ -1966,6 +1966,31 @@ export const mfaChallengeConsumed = pgTable(
   (t) => [index('idx_mfa_challenge_consumed_expires').on(t.expiresAt)],
 );
 
+// Inline email verification codes (global auth table; no organization_id, like
+// the Better Auth tables). Codes are never stored in plaintext: only an
+// HMAC-SHA-256 digest keyed by the server secret and bound to user + email.
+export const emailVerificationCodes = pgTable(
+  'email_verification_codes',
+  {
+    id: text('id').primaryKey(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    email: text('email').notNull(),
+    codeHash: text('code_hash').notNull(),
+    attempts: integer('attempts').notNull().default(0),
+    maxAttempts: integer('max_attempts').notNull().default(5),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    lastAttemptAt: timestamp('last_attempt_at', { withTimezone: true }),
+    consumedAt: timestamp('consumed_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index('idx_email_verification_codes_user').on(t.userId, t.consumedAt),
+    index('idx_email_verification_codes_expires').on(t.expiresAt),
+  ],
+);
+
 // CR-015 durable email outbox (global worker table).
 export const emailOutbox = pgTable(
   'email_outbox',

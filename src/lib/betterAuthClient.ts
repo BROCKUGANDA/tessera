@@ -27,6 +27,10 @@ export const authClient = createAuthClient({
     sentinelClient({
       ...(identifyUrl ? { identifyUrl } : {}),
       autoSolveChallenge: true,
+      // The SDK default is 1s; on slower networks an aborted telemetry call
+      // logged a noisy warning. Identity verification must never be affected
+      // by this best-effort security telemetry request.
+      identifyOptions: { timeout: 3000 },
     }),
   ],
 });

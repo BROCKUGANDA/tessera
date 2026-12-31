@@ -258,16 +258,41 @@ export async function sendWelcomeEmail(to: string, name: string): Promise<boolea
   );
 }
 
-export async function sendVerificationEmail(to: string, link: string): Promise<boolean> {
+/**
+ * Verification email. The primary path is the inline 6-digit code (sign-up OTP
+ * flow); the signed one-hour link remains as a fallback. Callers that only have
+ * a link (e.g. the authenticated resend endpoint) keep the original behaviour by
+ * omitting `code`. Neither the code nor the link is ever logged.
+ */
+export async function sendVerificationEmail(to: string, link: string, code?: string): Promise<boolean> {
+  const verificationCode = typeof code === 'string' && /^\d{6}$/.test(code.trim()) ? code.trim() : '';
+  const safeLink = String(link || '').trim();
+  const codeBlock = verificationCode
+    ? `<div style="margin:18px 0 16px 0;padding:18px 20px;background:#F7F1EA;border:1px solid #E5D9CD;border-radius:8px;text-align:center;"><p style="margin:0 0 6px 0;font-size:11px;letter-spacing:0.08em;text-transform:uppercase;color:#614E53;">Your verification code</p><p style="margin:0;font-family:'Courier New',Courier,monospace;font-size:30px;font-weight:700;letter-spacing:0.28em;color:#211B1D;">${escHtml(verificationCode)}</p><p style="margin:8px 0 0 0;font-size:11px;color:#614E53;">Expires in 10 minutes &middot; single use</p></div>`
+    : '';
+  const lead = verificationCode
+    ? paragraph('Enter this 6-digit code on the Tessera sign-up screen to confirm your email address. The code expires in 10 minutes and can only be used once.')
+    : paragraph('Please confirm your email address to activate your Tessera account. This link is time-limited and single-use.');
+  const linkFallback = verificationCode
+    ? paragraph('Prefer a link? Use the button below to verify your email instead. The fallback link expires in 1 hour.')
+    : '';
+  const textLines = verificationCode
+    ? [
+        `Your verification code: ${verificationCode}`,
+        'The code expires in 10 minutes and can be used once.',
+        ...(safeLink ? [`Or verify with this link (expires in 1 hour): ${safeLink}`] : []),
+      ]
+    : [...(safeLink ? [`Verify your email: ${safeLink}`] : [])];
   return send(
     to,
     'Verify your email — Tessera',
     shell(
       'Verify your email address',
-      `${paragraph('Please confirm your email address to activate your Tessera account. This link is time-limited and single-use.')}${paragraph('<span style="color:#8E623B;">If you did not create this account, you can safely ignore this message.</span>')}`,
+      `${lead}${codeBlock}${linkFallback}${paragraph('<span style="color:#8E623B;">If you did not create this account, you can safely ignore this message.</span>')}`,
       'Account Security',
-      { label: 'Verify email', url: link },
+      safeLink ? { label: verificationCode ? 'Verify with link instead' : 'Verify email', url: safeLink } : undefined,
     ),
+    plainText('Verify your email address', textLines),
   );
 }
 

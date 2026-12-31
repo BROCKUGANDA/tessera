@@ -69,6 +69,20 @@ const FOOTER_COLUMNS = [
   },
 ];
 
+declare const __BUILD_YEAR__: number;
+
+/**
+ * The footer year is a build-time constant shared by the SSR and browser
+ * bundles rather than `new Date()`: a browser can be in a different calendar
+ * year than the SSR runtime, which would make the initial text node disagree.
+ * The fallback only applies when tests import this module without Vite's
+ * define transform.
+ */
+const COPYRIGHT_YEAR =
+  typeof __BUILD_YEAR__ === 'number' && Number.isFinite(__BUILD_YEAR__)
+    ? __BUILD_YEAR__
+    : new Date().getUTCFullYear();
+
 export function PublicShell({
   children,
   tone = 'dark',
@@ -79,8 +93,16 @@ export function PublicShell({
   const { pathname } = useLocation();
   const { me } = useAuth();
   const [menuOpen, setMenuOpen] = useState(false);
-  const entryPath = me ? dashboardPathForRole(me.actor.role, me.actor.platformRole) : '/auth/sign-in';
-  const entryLabel = me ? workspaceEntryLabel(me.actor.role, me.actor.platformRole) : 'Enter Workspace';
+  // The auth-dependent entry label only switches after hydration. SSR and the first
+  // client render always agree on the signed-out label, so a fast `/api/v1/me`
+  // response can never change the header/footer before hydration completes.
+  const [hydrated, setHydrated] = useState(false);
+  useEffect(() => {
+    setHydrated(true);
+  }, []);
+  const signedIn = hydrated ? me : null;
+  const entryPath = signedIn ? dashboardPathForRole(signedIn.actor.role, signedIn.actor.platformRole) : '/auth/sign-in';
+  const entryLabel = signedIn ? workspaceEntryLabel(signedIn.actor.role, signedIn.actor.platformRole) : 'Enter Workspace';
 
   useEffect(() => {
     setMenuOpen(false);
@@ -267,10 +289,10 @@ export function PublicShell({
                     {col.links.map((link) => (
                       <li key={link.to}>
                         <Link
-                          to={link.to === '/auth/sign-in' && me ? entryPath : link.to}
+                          to={link.to === '/auth/sign-in' && signedIn ? entryPath : link.to}
                           className="text-salon-blush/80 transition-colors hover:text-salon-ivory"
                         >
-                          {link.to === '/auth/sign-in' && me ? entryLabel : link.label}
+                          {link.to === '/auth/sign-in' && signedIn ? entryLabel : link.label}
                         </Link>
                       </li>
                     ))}
@@ -281,7 +303,7 @@ export function PublicShell({
           </div>
 
           <div className="mt-14 flex flex-col gap-3 border-t border-salon-ivory/10 pt-6 text-xs text-salon-blush/60 sm:flex-row sm:items-center sm:justify-between">
-            <p>© {new Date().getFullYear()} Tessera · AI Azimara. All rights reserved.</p>
+            <p>© {COPYRIGHT_YEAR} Tessera · AI Azimara. All rights reserved.</p>
             <p>Mutual-consent architecture · Zero unconsented disclosure</p>
           </div>
         </div>

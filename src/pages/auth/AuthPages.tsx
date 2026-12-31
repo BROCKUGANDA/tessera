@@ -5,11 +5,19 @@ import { TesseraMark } from '../../components/brand/TesseraMark';
 import { demoSandboxEnabled } from '../../lib/sandboxFlag';
 import { ASSETS, EditorialImage } from '../../lib/assets.tsx';
 import { Alert, Button, Field, Input } from '../../components/ui';
-import { useAuth } from '../../lib/auth';
+import { useAuth, type SignupIntentPayload } from '../../lib/auth';
 import { apiJson } from '../../lib/firebase';
 import { dashboardPathForRole } from '../../lib/dashboard';
-import { evaluatePasswordStrength } from '../../domain/billingAndTools';
+import { evaluatePasswordStrength, formatCurrencyMinor, type BillingCycle, type CurrencyCode } from '../../domain/billingAndTools';
 import { SIGNUP_ROLES, type SignupRole } from '../../domain/signupRoles';
+import {
+  buildSignupCheckoutNext,
+  isCheckoutNext,
+  isSafeInternalNext,
+  normalizeSignupIntent,
+  type SignupIntent,
+  type SignupSelfServePlanKey,
+} from '../../domain/signupIntent';
 
 type AuthVariant = 'sign-in' | 'sign-up' | 'verify' | 'recover' | 'reset' | 'invitation';
 
@@ -22,6 +30,39 @@ interface InvitationPreview {
   isDemo: boolean;
 }
 
+interface SignupPlanEntitlement {
+  key?: string;
+  label?: string;
+  value?: string;
+  kind?: string;
+  included?: boolean;
+  shared?: boolean;
+}
+
+interface SignupPlanOption {
+  key: string;
+  name: string;
+  tagline?: string;
+  description?: string;
+  monthlyUsd: number | null;
+  includedSeats?: number;
+  annualDiscountPercent?: number;
+  highlights?: string[];
+  entitlements?: SignupPlanEntitlement[];
+}
+
+interface SignupCurrencyOption {
+  code: string;
+  label?: string;
+  rateFromUsd: number;
+  minorFactor: number;
+}
+
+interface SignupPlansResponse {
+  plans?: SignupPlanOption[];
+  currencies?: SignupCurrencyOption[];
+}
+
 const COPY: Record<AuthVariant, { eyebrow: string; heading: string; subtitle: string }> = {
   'sign-in': {
     eyebrow: 'Private Workspace',
@@ -31,12 +72,13 @@ const COPY: Record<AuthVariant, { eyebrow: string; heading: string; subtitle: st
   'sign-up': {
     eyebrow: 'Create Workspace',
     heading: 'Create your Tessera account.',
-    subtitle: 'Create your account, verify your email, then sign in to your private workspace. The 2-day trial starts when your workspace is provisioned.',
+    subtitle:
+      'Choose a plan, create your account and confirm your email with a 6-digit code. Free accounts continue to onboarding; paid plans continue to secure checkout after verification, where the final price is confirmed server-side. The 2-day Pro trial starts when your workspace is provisioned.',
   },
   verify: {
-    eyebrow: 'Email Verified',
-    heading: 'Your email is ready.',
-    subtitle: 'Email verification is required before sign-in. Confirm your address, then sign in to continue to your dashboard.',
+    eyebrow: 'Email Verification',
+    heading: 'Confirm your email address.',
+    subtitle: 'Verification links are confirmed only when you choose to verify. After confirmation, sign in to continue — including any checkout or invitation you started.',
   },
   recover: {
     eyebrow: 'Password Recovery',
@@ -56,15 +98,64 @@ const COPY: Record<AuthVariant, { eyebrow: string; heading: string; subtitle: st
 };
 
 function sanitizeNext(raw: string | null): string | null {
-  if (!raw || !raw.startsWith('/') || raw.startsWith('//') || raw.includes('\\')) return null;
+  if (!isSafeInternalNext(raw)) return null;
   return raw;
 }
+
+function signupIntentFromNext(next: string | null): { plan: string | null; cycle: string | null; currency: string | null } {
+  if (!isCheckoutNext(next)) return { plan: null, cycle: null, currency: null };
+  try {
+    const parsed = new URL(next, 'https://tessera.invalid');
+    return {
+      plan: parsed.searchParams.get('plan'),
+      cycle: parsed.searchParams.get('cycle'),
+      currency: parsed.searchParams.get('currency'),
+    };
+  } catch {
+    return { plan: null, cycle: null, currency: null };
+  }
+}
+
+function signInHrefWithNext(next: string | null): string {
+  return next && isSafeInternalNext(next) ? `/auth/sign-in?next=${encodeURIComponent(next)}` : '/auth/sign-in';
+}
+
+function formatPlanPrice(monthlyUsd: number, currency: SignupCurrencyOption | undefined): string {
+  if (!currency) return `$${monthlyUsd}`;
+  return formatCurrencyMinor(Math.round(monthlyUsd * Number(currency.rateFromUsd) * Number(currency.minorFactor)), currency.code);
+}
+
+/** Up to three concise, enforced entitlement lines for a plan card. */
+function planEntitlementBullets(plan: SignupPlanOption): string[] {
+  const entitlements = Array.isArray(plan.entitlements) ? plan.entitlements : [];
+  const describe = (entry: SignupPlanEntitlement): string => `${entry.label}: ${entry.value}`;
+  const differentiating = entitlements.filter(
+    (entry) => entry && entry.included !== false && entry.kind !== 'baseline' && entry.label && entry.value,
+  );
+  const baseline = entitlements.filter((entry) => entry && entry.kind === 'baseline' && entry.label && entry.value);
+  const bullets = [...differentiating, ...baseline].slice(0, 3).map(describe);
+  if (bullets.length > 0) return bullets;
+  // Fallback for a stale cached response that predates normalized entitlements.
+  const fallback: string[] = [];
+  if (typeof plan.includedSeats === 'number') {
+    fallback.push(`${plan.includedSeats} ${plan.includedSeats === 1 ? 'seat' : 'seats'} included`);
+  }
+  for (const highlight of plan.highlights ?? []) {
+    if (fallback.length >= 3) break;
+    fallback.push(highlight);
+  }
+  return fallback.slice(0, 3);
+}
+
+const PLAN_KEY_ORDER: SignupSelfServePlanKey[] = ['free', 'professional', 'team', 'network'];
 
 export function AuthPage({ variant }: { variant: AuthVariant }) {
   const {
     me,
     signInEmail,
     signUpEmail,
+    verifySignupCode,
+    resendVerificationEmail,
     sendResetEmail,
     resetPassword,
     startSandbox,
@@ -84,9 +175,16 @@ export function AuthPage({ variant }: { variant: AuthVariant }) {
   const refCode = params.get('ref') || '';
   const copy = COPY[variant];
   const verifyToken = params.get('token') || '';
+  const nextIntent = signupIntentFromNext(explicitNext);
+  const initialIntent = normalizeSignupIntent({
+    plan: params.get('plan') ?? nextIntent.plan,
+    cycle: params.get('cycle') ?? nextIntent.cycle,
+    currency: params.get('currency') ?? nextIntent.currency,
+  });
   const [verifyState, setVerifyState] = useState<'idle' | 'checking' | 'done' | 'error'>('idle');
   const [verifyError, setVerifyError] = useState<string | null>(null);
   const [verifyPromoted, setVerifyPromoted] = useState(false);
+  const [verifyNext, setVerifyNext] = useState<string | null>(null);
   const [verifyBusy, setVerifyBusy] = useState(false);
   const [mfaCode, setMfaCode] = useState('');
 
@@ -105,6 +203,67 @@ export function AuthPage({ variant }: { variant: AuthVariant }) {
   const [invitePreview, setInvitePreview] = useState<InvitationPreview | null>(null);
   const [inviteError, setInviteError] = useState<string | null>(null);
   const [acceptingInvite, setAcceptingInvite] = useState(false);
+  const [selectedPlan, setSelectedPlan] = useState<SignupSelfServePlanKey>(initialIntent.plan);
+  const [selectedCycle, setSelectedCycle] = useState<BillingCycle>(initialIntent.cycle);
+  const [selectedCurrency, setSelectedCurrency] = useState<CurrencyCode>(initialIntent.currency);
+  const [catalog, setCatalog] = useState<SignupPlansResponse | null>(null);
+  const [catalogLoading, setCatalogLoading] = useState(false);
+  const [catalogError, setCatalogError] = useState<string | null>(null);
+  const [catalogReload, setCatalogReload] = useState(0);
+  const [signupStage, setSignupStage] = useState<'form' | 'verify'>('form');
+  const [otpCode, setOtpCode] = useState('');
+  const [otpBusy, setOtpBusy] = useState(false);
+  const [otpError, setOtpError] = useState<string | null>(null);
+  const [otpVerified, setOtpVerified] = useState(false);
+  const [otpNeedsSignIn, setOtpNeedsSignIn] = useState(false);
+  const [resendCooldown, setResendCooldown] = useState(0);
+
+  const invitationFlow = variant === 'sign-up' && Boolean(explicitNext && explicitNext.startsWith('/auth/invitation'));
+  const selectedIntent: SignupIntent = normalizeSignupIntent(
+    invitationFlow ? {} : { plan: selectedPlan, cycle: selectedCycle, currency: selectedCurrency },
+  );
+  const checkoutNextFromUrl = isCheckoutNext(explicitNext) ? explicitNext : null;
+  // An invitation continuation must never be lost to the onboarding redirect:
+  // once the invitation is accepted the invitee can finish onboarding from the
+  // workspace, but a dropped invitation token cannot be recovered.
+  const invitationNextFromUrl = explicitNext && explicitNext.startsWith('/auth/invitation') ? explicitNext : null;
+  // Paid continuation wins over the onboarding redirect; Free sign-ups keep
+  // the existing onboarding/dashboard path.
+  const paidNext =
+    variant === 'sign-up' && !invitationFlow
+      ? buildSignupCheckoutNext(selectedIntent)
+      : variant === 'sign-in'
+        ? checkoutNextFromUrl
+        : null;
+  const signupIntentPayload: SignupIntentPayload | undefined =
+    variant === 'sign-up' && !invitationFlow
+      ? { plan: selectedIntent.plan, cycle: selectedIntent.cycle, currency: selectedIntent.currency }
+      : undefined;
+  const signupPlans = (catalog?.plans ?? [])
+    .filter((plan): plan is SignupPlanOption => Boolean(plan && plan.key !== 'enterprise' && plan.monthlyUsd !== null))
+    .sort((a, b) => {
+      const ai = PLAN_KEY_ORDER.indexOf(a.key as SignupSelfServePlanKey);
+      const bi = PLAN_KEY_ORDER.indexOf(b.key as SignupSelfServePlanKey);
+      return (ai < 0 ? 99 : ai) - (bi < 0 ? 99 : bi);
+    });
+  const signupCurrencies = (catalog?.currencies ?? []).filter(
+    (currency): currency is SignupCurrencyOption =>
+      Boolean(currency && typeof currency.code === 'string' && Number.isFinite(Number(currency.rateFromUsd)) && Number.isFinite(Number(currency.minorFactor))),
+  );
+  const activeCurrency = signupCurrencies.find((currency) => currency.code === selectedCurrency);
+  const annualDiscount =
+    signupPlans.find((plan) => plan.key === 'professional')?.annualDiscountPercent ??
+    signupPlans.find((plan) => (plan.monthlyUsd ?? 0) > 0)?.annualDiscountPercent ??
+    20;
+  const selectedPlanLabel =
+    signupPlans.find((plan) => plan.key === selectedPlan)?.name ??
+    (selectedPlan === 'professional' ? 'Pro' : selectedPlan === 'team' ? 'Business' : selectedPlan === 'network' ? 'Network' : 'Free');
+  const signupCtaLabel = invitationFlow
+    ? 'Start free trial - 2 days'
+    : selectedPlan === 'free'
+      ? 'Create free account'
+      : 'Verify email & continue to payment';
+  const verifyDoneHref = signInHrefWithNext(verifyNext);
 
   const strength = evaluatePasswordStrength(password);
   const strengthColors = ['bg-line', 'bg-tone-danger', 'bg-tone-warn', 'bg-warm', 'bg-tone-ok'];
@@ -114,6 +273,16 @@ export function AuthPage({ variant }: { variant: AuthVariant }) {
     setNotice(null);
     setPassword('');
     setResetDone(false);
+    setSignupStage('form');
+    setOtpCode('');
+    setOtpError(null);
+    setOtpVerified(false);
+    setOtpNeedsSignIn(false);
+    setResendCooldown(0);
+    setVerifyState('idle');
+    setVerifyError(null);
+    setVerifyPromoted(false);
+    setVerifyNext(null);
   }, [variant, clearError]);
 
   useEffect(() => {
@@ -131,6 +300,58 @@ export function AuthPage({ variant }: { variant: AuthVariant }) {
     const t = window.setTimeout(() => setCooldown((c) => c - 1), 1000);
     return () => window.clearTimeout(t);
   }, [cooldown]);
+
+  useEffect(() => {
+    if (resendCooldown <= 0) return;
+    const t = window.setTimeout(() => setResendCooldown((c) => c - 1), 1000);
+    return () => window.clearTimeout(t);
+  }, [resendCooldown]);
+
+  // Re-seed the plan selection from the URL whenever the sign-up route/next
+  // changes (e.g. switching from a paid pricing CTA to an invitation link).
+  useEffect(() => {
+    if (variant !== 'sign-up') return;
+    const fromUrl = normalizeSignupIntent({
+      plan: params.get('plan') ?? nextIntent.plan,
+      cycle: params.get('cycle') ?? nextIntent.cycle,
+      currency: params.get('currency') ?? nextIntent.currency,
+    });
+    setSelectedPlan(fromUrl.plan);
+    setSelectedCycle(fromUrl.cycle);
+    setSelectedCurrency(fromUrl.currency);
+    // `params` is intentionally read at the moment the route/next changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [variant, explicitNext]);
+
+  // Live plan pricing and enforced entitlements come from the public catalog;
+  // nothing is hard-coded in the picker.
+  useEffect(() => {
+    if (variant !== 'sign-up' || invitationFlow) return;
+    let live = true;
+    const controller = new AbortController();
+    setCatalogLoading(true);
+    setCatalogError(null);
+    fetch('/api/public/plans', { signal: controller.signal })
+      .then(async (r) => {
+        const body = (await r.json().catch(() => ({}))) as SignupPlansResponse & { error?: string };
+        if (!r.ok) throw new Error(body.error || 'Unable to load live plan pricing.');
+        return body;
+      })
+      .then((data) => {
+        if (live) setCatalog(data);
+      })
+      .catch((e) => {
+        if (!live || (e as { name?: string }).name === 'AbortError') return;
+        setCatalogError(e instanceof Error ? e.message : 'Unable to load live plan pricing.');
+      })
+      .finally(() => {
+        if (live) setCatalogLoading(false);
+      });
+    return () => {
+      live = false;
+      controller.abort();
+    };
+  }, [variant, invitationFlow, catalogReload]);
 
   useEffect(() => {
     if (!refCode) return;
@@ -165,18 +386,31 @@ export function AuthPage({ variant }: { variant: AuthVariant }) {
     return () => controller.abort();
   }, [variant, inviteToken]);
 
-  const landingFor = (loaded: { actor: { role: string; platformRole?: string | null; isSandbox?: boolean } }) =>
-    explicitNext || (loaded.actor.isSandbox ? '/app/home' : dashboardPathForRole(loaded.actor.role, loaded.actor.platformRole));
+  const landingFor = (loaded: {
+    actor: { role: string; platformRole?: string | null; isSandbox?: boolean };
+    user?: { onboardingCompleted?: boolean } | null;
+  }) => {
+    // Validated paid checkout and invitation continuations take precedence over
+    // onboarding; every other flow keeps the existing onboarding-first behaviour.
+    // Free sign-ups never include a checkout next.
+    if (paidNext) return paidNext;
+    if (invitationNextFromUrl) return invitationNextFromUrl;
+    if (loaded.user && !loaded.user.onboardingCompleted && !loaded.actor.isSandbox) return '/auth/complete-profile';
+    return explicitNext || (loaded.actor.isSandbox ? '/app/home' : dashboardPathForRole(loaded.actor.role, loaded.actor.platformRole));
+  };
 
   useEffect(() => {
     if (me && (variant === 'sign-in' || variant === 'sign-up')) {
-      if (me.user && !me.user.onboardingCompleted && !me.actor.isSandbox) {
+      const continuationNext = paidNext || invitationNextFromUrl;
+      if (continuationNext) {
+        navigate(continuationNext, { replace: true });
+      } else if (me.user && !me.user.onboardingCompleted && !me.actor.isSandbox) {
         navigate('/auth/complete-profile', { replace: true });
       } else {
         navigate(explicitNext || dashboardPathForRole(me.actor.role, me.actor.platformRole), { replace: true });
       }
     }
-  }, [me, variant, navigate, explicitNext]);
+  }, [me, variant, navigate, explicitNext, paidNext, invitationNextFromUrl]);
 
   const handleEmailSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -193,9 +427,17 @@ export function AuthPage({ variant }: { variant: AuthVariant }) {
       }
       setPendingAction('email');
       try {
-        const loaded = await signUpEmail(fullName, email, password, refCode || undefined, signupRole);
+        const loaded = await signUpEmail(fullName, email, password, refCode || undefined, signupRole, signupIntentPayload);
         if (loaded === 'verification_sent') {
-          setNotice('Check your inbox to verify your email, then sign in to continue.');
+          // The same verification-code step is shown for every outcome (new
+          // address, unverified existing account, verified existing account).
+          setSignupStage('verify');
+          setOtpCode('');
+          setOtpError(null);
+          setOtpVerified(false);
+          setOtpNeedsSignIn(false);
+          setResendCooldown(30);
+          setNotice(null);
           return;
         }
         if (loaded) navigate(landingFor(loaded));
@@ -262,27 +504,73 @@ export function AuthPage({ variant }: { variant: AuthVariant }) {
     }
   };
 
-  useEffect(() => {
-    if (variant !== 'verify' || !verifyToken || verifyState !== 'idle') return;
-    const controller = new AbortController();
+  // Link verification is an explicit user action: email scanners and link
+  // prefetchers that GET /auth/verify must never consume/verify the token.
+  const handleVerifyLink = async () => {
+    if (!verifyToken || verifyState === 'checking') return;
+    setVerifyError(null);
     setVerifyState('checking');
-    apiJson<{ ok: boolean; promoted?: boolean }>('/api/public/auth/verify-email', {
-      method: 'POST',
-      body: JSON.stringify({ token: verifyToken }),
-      signal: controller.signal,
-    })
-      .then((d) => {
-        if (controller.signal.aborted) return;
-        setVerifyPromoted(Boolean(d.promoted));
-        setVerifyState('done');
-      })
-      .catch((e) => {
-        if (controller.signal.aborted) return;
-        setVerifyError(e instanceof Error ? e.message : 'Unable to verify your email.');
-        setVerifyState('error');
+    try {
+      const d = await apiJson<{ ok: boolean; promoted?: boolean; next?: string }>('/api/public/auth/verify-email', {
+        method: 'POST',
+        body: JSON.stringify({ token: verifyToken }),
       });
-    return () => controller.abort();
-  }, [variant, verifyToken, verifyState]);
+      setVerifyPromoted(Boolean(d.promoted));
+      // The server returns the continuation embedded in the signed token; it is
+      // re-validated here before being carried into the sign-in link.
+      setVerifyNext(isSafeInternalNext(d.next) ? d.next : null);
+      setVerifyState('done');
+    } catch (e) {
+      setVerifyError(e instanceof Error ? e.message : 'Unable to verify your email.');
+      setVerifyState('error');
+    }
+  };
+
+  const handleVerifyCode = async (e: FormEvent) => {
+    e.preventDefault();
+    if (otpBusy || pendingAction) return;
+    setOtpError(null);
+    const code = otpCode.replace(/\D/g, '');
+    if (code.length !== 6) {
+      setOtpError('Enter the 6-digit code from your email.');
+      return;
+    }
+    setOtpBusy(true);
+    try {
+      const verified = await verifySignupCode(email, code);
+      if (!verified) return;
+      setOtpVerified(true);
+      // Auto sign-in uses the email/password held only in component state for
+      // this flow — never localStorage, sessionStorage, URLs or logs.
+      const loaded = await signInEmail(email, password, refCode || undefined);
+      if (loaded) {
+        navigate(landingFor(loaded), { replace: true });
+        return;
+      }
+      // Auto sign-in failed (e.g. MFA step-up, transient failure): the email is
+      // verified, so fall back to sign-in with the validated continuation kept.
+      setOtpNeedsSignIn(true);
+    } finally {
+      setOtpBusy(false);
+    }
+  };
+
+  const handleResendCode = async () => {
+    if (otpBusy || resendCooldown > 0) return;
+    setOtpError(null);
+    setOtpBusy(true);
+    try {
+      const ok = await resendVerificationEmail(email, signupIntentPayload);
+      if (ok) {
+        setResendCooldown(30);
+        setOtpVerified(false);
+        setOtpNeedsSignIn(false);
+        setNotice('If that account still needs email verification, a fresh 6-digit code and fallback link are on their way. Check your inbox.');
+      }
+    } finally {
+      setOtpBusy(false);
+    }
+  };
 
   const handleAcceptInvitation = async () => {
     if (!inviteToken) return;
@@ -420,7 +708,264 @@ export function AuthPage({ variant }: { variant: AuthVariant }) {
 
           {(variant === 'sign-in' || variant === 'sign-up') && (
             <div className="space-y-4">
+              {variant === 'sign-up' && signupStage === 'verify' ? (
+                <div className="space-y-4 rounded-[10px] border border-[#DFD2C5] bg-white p-5 shadow-[0_22px_55px_-42px_rgba(37,22,31,0.55)] sm:p-6">
+                  <div className="space-y-1.5">
+                    <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[#8E623B]">Email verification</p>
+                    <h2 className="font-display text-2xl font-normal text-[#211B1D]">Enter your 6-digit code.</h2>
+                    <p className="text-xs leading-relaxed text-[#4E3D41]">
+                      We sent a verification code to <strong>{email}</strong>. It expires in 10 minutes. A one-hour fallback link is in the same email.
+                    </p>
+                    {paidNext && (
+                      <p className="text-[11px] leading-relaxed text-[#614E53]">
+                        Selected plan: <strong>{selectedPlanLabel}</strong> · {selectedCycle === 'annual' ? 'annual billing' : 'monthly billing'} · {selectedCurrency}. After verification you continue to secure checkout to confirm the final price.
+                      </p>
+                    )}
+                  </div>
+                  {otpNeedsSignIn ? (
+                    <div className="space-y-3">
+                      <Alert tone="ok">Your email is verified. Sign in to continue{paidNext ? ' to secure checkout' : ' to your workspace'}.</Alert>
+                      <Link to={signInHrefWithNext(paidNext || explicitNext)} className="block">
+                        <Button variant="primary" size="lg" className="w-full">
+                          <span>Continue to sign in</span>
+                          <ArrowRight className="h-4 w-4" />
+                        </Button>
+                      </Link>
+                      <p className="text-[11px] leading-relaxed text-[#614E53]">
+                        Use the email and password you just created. Your plan selection is preserved through sign-in.
+                      </p>
+                    </div>
+                  ) : otpVerified ? (
+                    <div className="space-y-2 py-2 text-center">
+                      <MailCheck className="mx-auto h-6 w-6 text-[#265C44]" />
+                      <p className="text-sm leading-relaxed text-[#433438]">Your email is verified. Signing you in…</p>
+                    </div>
+                  ) : (
+                    <>
+                      {otpError && <Alert tone="danger">{otpError}</Alert>}
+                      <form onSubmit={handleVerifyCode} className="space-y-3.5">
+                        <Field label="6-digit verification code" required>
+                          <Input
+                            required
+                            type="text"
+                            inputMode="numeric"
+                            autoComplete="one-time-code"
+                            autoFocus
+                            value={otpCode}
+                            onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                            placeholder="000000"
+                            className="text-center font-mono text-lg tracking-[0.35em]"
+                          />
+                        </Field>
+                        <Button
+                          type="submit"
+                          variant="primary"
+                          size="lg"
+                          className="w-full"
+                          disabled={otpBusy || authenticating}
+                          aria-busy={otpBusy || authenticating}
+                        >
+                          <span>
+                            {otpBusy
+                              ? 'Verifying your email…'
+                              : paidNext
+                                ? 'Verify email & continue to payment'
+                                : 'Verify email & continue'}
+                          </span>
+                          <ArrowRight className="h-4 w-4" />
+                        </Button>
+                      </form>
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <button
+                          type="button"
+                          onClick={handleResendCode}
+                          disabled={otpBusy || resendCooldown > 0}
+                          className="font-medium text-[#4B303B] underline disabled:opacity-50 cursor-pointer"
+                        >
+                          {resendCooldown > 0 ? `Resend code in ${resendCooldown}s` : 'Resend code & link'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSignupStage('form');
+                            setOtpCode('');
+                            setOtpError(null);
+                            setOtpVerified(false);
+                            setOtpNeedsSignIn(false);
+                            setNotice(null);
+                            setResendCooldown(0);
+                            clearError();
+                          }}
+                          disabled={otpBusy}
+                          className="text-[#614E53] underline disabled:opacity-50 cursor-pointer"
+                        >
+                          Use a different email
+                        </button>
+                      </div>
+                      <p className="text-[11px] leading-relaxed text-[#614E53]">
+                        Didn&apos;t get a code? If this address already has a verified account, we sent a sign-in reminder and no code.{' '}
+                        <Link to={signInHrefWithNext(paidNext || explicitNext)} className="font-medium text-[#4B303B] underline">
+                          Sign in instead
+                        </Link>
+                        .
+                      </p>
+                    </>
+                  )}
+                </div>
+              ) : (
+                <>
               <form onSubmit={handleEmailSubmit} className="space-y-3.5 rounded-[10px] border border-[#DFD2C5] bg-white p-5 shadow-[0_22px_55px_-42px_rgba(37,22,31,0.55)] sm:p-6">
+                {variant === 'sign-up' && !invitationFlow && (
+                  <div className="space-y-2.5 rounded-[8px] border border-[#E5D9CD] bg-[#FBF8F4] p-3.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-xs font-semibold text-[#433438]">Choose your plan</p>
+                      <div
+                        className="inline-flex rounded-[4px] border border-[#DFD2C5] bg-[#F5EFE8] p-0.5 text-[10px]"
+                        role="group"
+                        aria-label="Billing cycle"
+                      >
+                        <button
+                          type="button"
+                          aria-pressed={selectedCycle === 'monthly'}
+                          onClick={() => setSelectedCycle('monthly')}
+                          className={`rounded-[3px] px-2 py-1 font-medium transition-colors cursor-pointer ${
+                            selectedCycle === 'monthly' ? 'bg-white text-[#211B1D] shadow-xs' : 'text-[#614E53]'
+                          }`}
+                        >
+                          Monthly
+                        </button>
+                        <button
+                          type="button"
+                          aria-pressed={selectedCycle === 'annual'}
+                          onClick={() => setSelectedCycle('annual')}
+                          className={`rounded-[3px] px-2 py-1 font-medium transition-colors cursor-pointer ${
+                            selectedCycle === 'annual' ? 'bg-white text-[#211B1D] shadow-xs' : 'text-[#614E53]'
+                          }`}
+                        >
+                          Annual{annualDiscount > 0 ? ` · save ${annualDiscount}%` : ''}
+                        </button>
+                      </div>
+                    </div>
+                    {catalogLoading && signupPlans.length === 0 && (
+                      <p className="text-[11px] text-[#614E53]">Loading live plan pricing…</p>
+                    )}
+                    {catalogError && (
+                      <div className="space-y-1 text-[11px] leading-relaxed text-[#614E53]" role="alert">
+                        <p>
+                          Live plan pricing is temporarily unavailable.{' '}
+                          {selectedPlan === 'free' ? 'You can still create a Free account.' : 'Retry to confirm your plan price before continuing.'}
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => setCatalogReload((n) => n + 1)}
+                          className="font-medium text-[#4B303B] underline cursor-pointer"
+                        >
+                          Retry pricing
+                        </button>
+                      </div>
+                    )}
+                    {signupPlans.length > 0 && (
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2" role="radiogroup" aria-label="Plan">
+                        {signupPlans.map((plan) => {
+                          const selected = selectedPlan === plan.key;
+                          const isFree = plan.monthlyUsd === 0;
+                          const monthlyUsd = plan.monthlyUsd ?? 0;
+                          const discountPercent = Math.max(0, Math.min(100, Number(plan.annualDiscountPercent ?? 0)));
+                          const annualUsd = Math.round(monthlyUsd * (1 - discountPercent / 100));
+                          const effectiveUsd = isFree ? 0 : selectedCycle === 'annual' ? annualUsd : monthlyUsd;
+                          const bullets = planEntitlementBullets(plan);
+                          return (
+                            <button
+                              key={plan.key}
+                              type="button"
+                              role="radio"
+                              aria-checked={selected}
+                              onClick={() => setSelectedPlan(plan.key as SignupSelfServePlanKey)}
+                              className={`rounded-[8px] border p-2.5 text-left transition-colors cursor-pointer ${
+                                selected
+                                  ? 'border-[#4B303B] bg-white ring-1 ring-[#4B303B]/20'
+                                  : 'border-[#DFD2C5] bg-white hover:border-[#C5B3A2]'
+                              }`}
+                            >
+                              <span className="flex items-center justify-between gap-1">
+                                <span className="flex items-center gap-1.5 text-xs font-semibold text-[#211B1D]">
+                                  <span
+                                    className={`flex h-3.5 w-3.5 items-center justify-center rounded-full border ${
+                                      selected ? 'border-[#4B303B] bg-[#4B303B]' : 'border-[#C5B3A2]'
+                                    }`}
+                                  >
+                                    {selected && <span className="h-1.5 w-1.5 rounded-full bg-white" />}
+                                  </span>
+                                  {plan.name}
+                                </span>
+                                {typeof plan.includedSeats === 'number' && (
+                                  <span className="text-[9px] font-medium uppercase tracking-[0.06em] text-[#8E623B]">
+                                    {plan.includedSeats} {plan.includedSeats === 1 ? 'seat' : 'seats'}
+                                  </span>
+                                )}
+                              </span>
+                              <span className="mt-1.5 flex items-baseline gap-1 font-mono text-base font-semibold tabular-nums text-[#211B1D]">
+                                {isFree ? 'Free' : formatPlanPrice(effectiveUsd, activeCurrency)}
+                                {!isFree && <span className="font-sans text-[10px] font-normal text-[#614E53]">/ mo</span>}
+                              </span>
+                              <span className="block text-[10px] leading-snug text-[#614E53]">
+                                {isFree
+                                  ? 'No card required'
+                                  : selectedCycle === 'annual'
+                                    ? `Billed annually · ${discountPercent}% off`
+                                    : 'Billed monthly'}
+                              </span>
+                              {!isFree && (
+                                <span className="mt-0.5 block text-[9px] leading-snug text-[#8E623B]">
+                                  Monthly {formatPlanPrice(monthlyUsd, activeCurrency)} · Annual {formatPlanPrice(annualUsd, activeCurrency)}/mo
+                                </span>
+                              )}
+                              <ul className="mt-1.5 space-y-0.5 text-[10px] leading-snug text-[#4E3D41]">
+                                {bullets.map((bullet) => (
+                                  <li key={bullet} className="flex items-start gap-1">
+                                    <Check className="mt-0.5 h-2.5 w-2.5 shrink-0 text-[#8E623B]" />
+                                    <span>{bullet}</span>
+                                  </li>
+                                ))}
+                              </ul>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] leading-relaxed text-[#614E53]">
+                      <span>
+                        {selectedPlan === 'free'
+                          ? 'Free: no card required. Every new workspace starts with the 2-day Pro trial.'
+                          : 'Paid: verify your email, then continue to secure payment. The final price is confirmed at checkout.'}
+                      </span>
+                      {signupCurrencies.length > 1 && (
+                        <label className="inline-flex items-center gap-1.5">
+                          Currency
+                          <select
+                            aria-label="Display currency"
+                            value={selectedCurrency}
+                            onChange={(e) => setSelectedCurrency(e.target.value as CurrencyCode)}
+                            className="h-7 rounded-[4px] border border-[#C5B3A2] bg-white px-1.5 text-[10px] text-[#211B1D]"
+                          >
+                            {signupCurrencies.map((currency) => (
+                              <option key={currency.code} value={currency.code}>
+                                {currency.code}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      )}
+                    </div>
+                    <p className="text-[10px] leading-relaxed text-[#614E53]">
+                      Enterprise SSO, SCIM and custom terms?{' '}
+                      <Link to="/request-demo" className="font-medium text-[#4B303B] underline">
+                        Request a demo
+                      </Link>
+                      .
+                    </p>
+                  </div>
+                )}
                 {variant === 'sign-up' && (
                   <div className="space-y-2">
                     <p className="text-xs font-medium text-[#433438]">How will you enter the room?</p>
@@ -583,9 +1128,18 @@ export function AuthPage({ variant }: { variant: AuthVariant }) {
                   disabled={pendingAction !== null || authenticating}
                   aria-busy={pendingAction !== null || authenticating}
                 >
-                  <span>{variant === 'sign-up' ? 'Start free trial - 2 days' : 'Sign in to workspace'}</span>
+                  <span>{variant === 'sign-up' ? signupCtaLabel : 'Sign in to workspace'}</span>
                   <ArrowRight className="h-4 w-4" />
                 </Button>
+                {variant === 'sign-up' && (
+                  <p className="text-[10px] leading-relaxed text-[#614E53]">
+                    {invitationFlow
+                      ? 'Your invitation sets your role in the workspace. Verify your email with the 6-digit code, then sign in to accept.'
+                      : selectedPlan === 'free'
+                        ? 'No card required. New workspaces include the 2-day Pro trial; Free accounts continue to onboarding after email verification.'
+                        : 'No payment is taken now. After email verification you continue to secure checkout to confirm the final price.'}
+                  </p>
+                )}
               </form>
 
               {variant === 'sign-in' && sandboxDemo && (
@@ -608,6 +1162,8 @@ export function AuthPage({ variant }: { variant: AuthVariant }) {
                   <p className="text-center text-[11px] leading-relaxed text-[#614E53]">
                     Synthetic demonstration workspace · isolated from live tenants · no sign-up required.
                   </p>
+                </>
+              )}
                 </>
               )}
             </div>
@@ -710,7 +1266,12 @@ export function AuthPage({ variant }: { variant: AuthVariant }) {
                       ? 'Your email is verified and your platform administrator access is active. Sign in to continue.'
                       : 'Your email is verified. Sign in to continue.'}
                   </p>
-                  <Link to="/auth/sign-in">
+                  {isCheckoutNext(verifyNext) && (
+                    <p className="text-xs leading-relaxed text-[#614E53]">
+                      Your selected plan is preserved. Sign in to continue to secure checkout and confirm the final price.
+                    </p>
+                  )}
+                  <Link to={verifyDoneHref}>
                     <Button variant="primary" className="w-full">Continue to sign in</Button>
                   </Link>
                 </>
@@ -720,12 +1281,26 @@ export function AuthPage({ variant }: { variant: AuthVariant }) {
                   <Link to="/auth/sign-in">
                     <Button variant="secondary" className="w-full">Return to sign in</Button>
                   </Link>
+                  <Link to="/auth/sign-up" className="block text-xs font-medium text-[#4B303B] underline">
+                    Request a new verification email
+                  </Link>
                 </>
               ) : (
                 <>
-                  <p className="text-sm leading-relaxed text-[#433438]">
-                    Check your inbox for the verification link we sent when you created your account.
-                  </p>
+                  {!verifyToken ? (
+                    <Alert tone="warn">
+                      This verification link is incomplete. Open the full link from your email, or request a new verification email.
+                    </Alert>
+                  ) : (
+                    <p className="text-sm leading-relaxed text-[#433438]">
+                      Confirm your email address to activate your account. We only verify when you choose to — opening this page does not use up the link.
+                    </p>
+                  )}
+                  {verifyToken && (
+                    <Button type="button" variant="primary" className="w-full" onClick={handleVerifyLink}>
+                      Verify email address
+                    </Button>
+                  )}
                   {me ? (
                     <button
                       type="button"
@@ -735,7 +1310,11 @@ export function AuthPage({ variant }: { variant: AuthVariant }) {
                     >
                       Resend verification email
                     </button>
-                  ) : null}
+                  ) : (
+                    <Link to="/auth/sign-up" className="block text-xs font-medium text-[#4B303B] underline">
+                      Request a new verification email
+                    </Link>
+                  )}
                   <Link to="/auth/sign-in">
                     <Button variant="secondary" className="w-full">Return to sign in</Button>
                   </Link>
@@ -758,7 +1337,7 @@ export function AuthPage({ variant }: { variant: AuthVariant }) {
           {variant === 'sign-in' ? (
             <p>
               New to Tessera?{' '}
-              <Link to={authLinkWithNext('/auth/sign-up')} className="font-medium text-[#4B303B] underline">Start free trial - 2 days</Link>
+              <Link to={authLinkWithNext('/auth/sign-up')} className="font-medium text-[#4B303B] underline">Create an account</Link>
             </p>
           ) : variant === 'sign-up' ? (
             <p>

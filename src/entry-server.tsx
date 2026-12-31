@@ -1,9 +1,7 @@
-import { Suspense } from 'react';
 import { renderToPipeableStream } from 'react-dom/server';
 import { StaticRouter } from 'react-router-dom';
 import { Writable } from 'node:stream';
-import { AppProviders, AppRoutes, LoadingScreen } from './App';
-import { SeoManager } from './components/layout/SeoManager';
+import { AppFrame, AppProviders } from './App';
 
 /**
  * Render a public route to an HTML string. Only PUBLIC_ROUTES are sent here;
@@ -33,10 +31,7 @@ export async function render(url: string): Promise<string> {
     const { pipe } = renderToPipeableStream(
       <AppProviders>
         <StaticRouter location={url}>
-          <SeoManager />
-          <Suspense fallback={<LoadingScreen label="Loading room…" />}>
-            <AppRoutes />
-          </Suspense>
+          <AppFrame />
         </StaticRouter>
       </AppProviders>,
       {

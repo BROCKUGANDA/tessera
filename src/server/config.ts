@@ -1,5 +1,6 @@
 import { isIP } from 'node:net';
 import { isSecureDbSslMode } from '../db/ssl.ts';
+import { validateProjectScopedIdentifyUrl } from '../domain/identifyUrl.ts';
 
 type Environment = Readonly<Record<string, string | undefined>>;
 
@@ -141,6 +142,11 @@ export function validateProductionConfig(env: Environment): string[] {
   const betterAuthSecret = (env['BETTER_AUTH_SECRET'] || '').trim();
   if (betterAuthSecret && betterAuthSecret.length < 32) {
     problems.push('BETTER_AUTH_SECRET must be at least 32 characters when set.');
+  }
+  const identifyUrlProblem = validateProjectScopedIdentifyUrl(env['BETTER_AUTH_IDENTIFY_URL']);
+  if (identifyUrlProblem) {
+    // validateProjectScopedIdentifyUrl never echoes the configured value.
+    problems.push(identifyUrlProblem);
   }
 
   const corsOrigins = (env['CORS_ORIGIN'] || '').split(',').map((origin) => origin.trim()).filter(Boolean);

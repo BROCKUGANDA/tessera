@@ -10,13 +10,14 @@ import {
   UserCheck,
 } from 'lucide-react';
 import { PublicShell } from '../../components/layout/PublicShell';
-import { ASSETS, EditorialImage } from '../../lib/assets.tsx';
+import { ASSETS, EditorialImage, HeroPicture } from '../../lib/assets.tsx';
 import { Button, useToast } from '../../components/ui';
 import { useAuth } from '../../lib/auth';
 import { demoSandboxEnabled } from '../../lib/sandboxFlag';
 import { founderContactEmail, getHomeFaqs } from '../../seo/site';
 import { apiJson } from '../../lib/firebase';
-import { BILLING_PLANS, PUBLIC_PLAN_KEYS, type PlanKey } from '../../domain/billingAndTools.ts';
+import { BILLING_PLANS, PUBLIC_PLAN_KEYS, type PlanEntitlement, type PlanKey } from '../../domain/billingAndTools.ts';
+import { PlanValueList, planCtaLabel, planSignupHref } from '../../components/billing/PlanValueList';
 
 // Keep the visible FAQ and the FAQPage JSON-LD in exact sync.
 const HOME_FAQS = getHomeFaqs();
@@ -89,6 +90,10 @@ interface HomePlanSummary {
   includedSeats: number;
   tagline?: string;
   description?: string;
+  bestFor?: string;
+  entitlements?: readonly PlanEntitlement[];
+  highlights?: readonly string[];
+  commercialTerms?: readonly string[];
 }
 
 const FALLBACK_PLANS: HomePlanSummary[] = PUBLIC_PLAN_KEYS.map((key) => {
@@ -99,19 +104,17 @@ const FALLBACK_PLANS: HomePlanSummary[] = PUBLIC_PLAN_KEYS.map((key) => {
     monthlyUsd: plan.monthlyUsd,
     includedSeats: plan.includedSeats,
     tagline: plan.tagline,
+    bestFor: plan.bestFor,
+    highlights: plan.highlights,
   };
 });
 
 function planHref(plan: HomePlanSummary): string {
-  if (plan.monthlyUsd == null) return '/request-demo';
-  if (plan.monthlyUsd === 0) return '/auth/sign-up';
-  return `/checkout?plan=${plan.key}&cycle=monthly&currency=USD`;
+  return planSignupHref(plan, 'monthly', 'USD');
 }
 
 function planActionLabel(plan: HomePlanSummary): string {
-  if (plan.monthlyUsd == null) return 'Request briefing';
-  if (plan.monthlyUsd === 0) return 'Start Free';
-  return 'Choose & Pay';
+  return planCtaLabel(plan);
 }
 
 export function HomePage() {
@@ -158,10 +161,8 @@ export function HomePage() {
     <PublicShell tone="dark">
       {/* HERO — Atmospheric Private Salon */}
       <section className="relative flex min-h-[calc(100vh-4rem)] max-h-[860px] items-end overflow-hidden bg-salon-aubergine">
-        <EditorialImage
-          src={ASSETS.heroSalon}
+        <HeroPicture
           alt="Dusk burgundy-plaster private salon study bathed in warm champagne lamplight"
-          priority
           className="absolute inset-0 h-full w-full"
           imgClassName="object-center scale-[1.01]"
         />
@@ -695,6 +696,7 @@ export function HomePage() {
                     </p>
                     <p className="text-xs font-medium text-[#8E623B]">{seats}</p>
                     <p className="text-xs leading-relaxed text-[#4E3D41]">{note}</p>
+                    <PlanValueList plan={plan} variant="compact" billingCycle="monthly" limit={3} />
                   </div>
                   <Link to={planHref(plan)} className="mt-6">
                     <Button variant="secondary" size="sm" className="w-full">

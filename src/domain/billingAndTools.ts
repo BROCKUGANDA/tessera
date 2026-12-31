@@ -7,10 +7,63 @@ export type BillingCycle = 'monthly' | 'annual';
 export type CurrencyCode = 'USD' | 'NGN' | 'GBP' | 'EUR' | 'GHS' | 'KES' | 'ZAR';
 export type PaystackChannel = 'card' | 'bank_transfer' | 'ussd' | 'mobile_money' | 'bank';
 
+// ---------------------------------------------------------------------------
+// Public plan value presentation
+// ---------------------------------------------------------------------------
+
+/** Presentation grouping used by pricing cards, the comparison matrix and checkout. */
+export type PlanEntitlementCategory = 'capacity' | 'discovery' | 'governance' | 'integrations' | 'baseline';
+/**
+ * How an entitlement is backed:
+ * - `limit`: numeric allowance from the active plan version / usage gate.
+ * - `feature`: boolean feature gate from the active plan version / PLAN_FEATURE_MIN_PLAN.
+ * - `baseline`: all-plan platform right that is never sold as an upgrade (consent rooms, etc.).
+ */
+export type PlanEntitlementKind = 'limit' | 'feature' | 'baseline';
+
+/**
+ * Normalized, customer-facing value derived from enforced plan features and
+ * shared baseline rights. Additive to the public plan catalog: values never
+ * replace the authoritative `features` / `usageLimits` payload.
+ */
+export interface PlanEntitlement {
+  /** Stable machine key (enforced feature key for limit/feature entries). */
+  key: string;
+  /** Customer-facing row label. */
+  label: string;
+  /** Customer-facing value, e.g. "10 / month", "1 active agent", "Included", "Unlimited". */
+  value: string;
+  category: PlanEntitlementCategory;
+  kind: PlanEntitlementKind;
+  /** Enforced `plan_features` key, or null for all-plan baseline rights. */
+  featureKey: string | null;
+  /** True when the plan includes the capability/allowance. */
+  included: boolean;
+  /** Normalized numeric value; null for unlimited, custom or non-numeric entries. */
+  limit: number | null;
+  /** True when the allowance is unlimited (e.g. Enterprise standing intentions). */
+  unlimited: boolean;
+  /** True for entries available identically on every public plan. */
+  shared: boolean;
+  /** Normalized unit, e.g. "seats", "agents", "runs/month", "days". */
+  unit: string;
+}
+
+/** Non-gated commercial/support commitments attached to a plan (not entitlement gates). */
+export const PLAN_COMMERCIAL_TERMS: Record<PlanKey, readonly string[]> = {
+  free: [],
+  professional: [],
+  team: [],
+  network: [],
+  enterprise: ['DPA support & security review', 'Custom contract & procurement terms'],
+};
+
 export interface BillingPlanDef {
   key: PlanKey;
   name: string;
   tagline: string;
+  /** Short "best for" audience label for pricing and signup choice cards. */
+  bestFor: string;
   /** Self-serve monthly USD price. `null` = custom-quote only plan (Enterprise): no self-serve price, no checkout. */
   monthlyUsd: number | null;
   includedSeats: number;
@@ -26,54 +79,75 @@ export const BILLING_PLANS: Record<PlanKey, BillingPlanDef> = {
     key: 'free',
     name: 'Free',
     tagline: 'A private discovery workspace for evaluating Tessera.',
+    bestFor: 'Evaluating Tessera privately before choosing a paid tier',
     monthlyUsd: 0,
     includedSeats: 1,
     extraSeatMonthlyUsd: 0,
     maxExtraSeats: 0,
     activeIntentsLimit: '1 active standing intention',
     retentionLabel: '30-day audit retention',
-    highlights: ['Private relationship workspace', 'Limited discovery and AI tasks', 'Basic insights'],
+    highlights: [
+      '1 seat · 1 active standing intention',
+      '10 discovery runs & 10 AI tasks / month · 2 introductions / month',
+      'Mutual-consent rooms, templates & .ics export included',
+    ],
   },
   professional: {
     key: 'professional',
     name: 'Pro',
     tagline: 'For independent founders, advisors, and principals.',
+    bestFor: 'Independent founders, advisors and principals',
     monthlyUsd: 95,
     includedSeats: 1,
     extraSeatMonthlyUsd: 65,
     maxExtraSeats: 4,
     activeIntentsLimit: '5 active standing intentions',
     retentionLabel: '90-day audit retention',
-    highlights: ['Blind mutual-consent rooms', '7-signal explainable matching', 'Templates, meetings & .ics export'],
+    highlights: [
+      '1 active agent · 5 active standing intentions',
+      '50 discovery runs & 100 AI tasks / month · 10 introductions / month',
+      '90-day audit retention · up to 4 extra seats',
+    ],
   },
   team: {
     key: 'team',
     name: 'Business',
     tagline: 'Shared org graph with private-by-default boundaries.',
+    bestFor: 'Growing teams building a shared relationship graph',
     monthlyUsd: 490,
     includedSeats: 15,
     extraSeatMonthlyUsd: 35,
     maxExtraSeats: 35,
     activeIntentsLimit: '40 active standing intentions',
     retentionLabel: '365-day audit retention',
-    highlights: ['Shared org graph & CSV import', 'Allowlisted A2A gateway', 'API keys & signed webhooks'],
+    highlights: [
+      '15 seats · 5 active agents · 40 active standing intentions',
+      '250 discovery runs, 50 introductions, 250 A2A requests & 500 AI tasks / month',
+      'Shared org graph & CSV/vCard import · API keys & signed webhooks · allowlisted A2A gateway',
+    ],
   },
   network: {
     key: 'network',
     name: 'Network',
     tagline: 'For funds, accelerators, and curated member guilds.',
+    bestFor: 'Funds, accelerators and curated member guilds',
     monthlyUsd: 1400,
     includedSeats: 50,
     extraSeatMonthlyUsd: 28,
     maxExtraSeats: 150,
     activeIntentsLimit: '150 active standing intentions',
     retentionLabel: '730-day audit retention',
-    highlights: ['OIDC SSO readiness', 'Curated salons & referral links', 'Compliance readiness workbench'],
+    highlights: [
+      '50 seats · 25 active agents · 150 active standing intentions',
+      '1,000 discovery runs, 200 introductions, 1,000 A2A requests & 2,000 AI tasks / month',
+      'OIDC SSO readiness · compliance readiness workbench · curated salons & referrals',
+    ],
   },
   enterprise: {
     key: 'enterprise',
     name: 'Enterprise',
     tagline: 'Dedicated governance, SAML/SCIM readiness, and retention.',
+    bestFor: 'Institutions needing custom governance, SSO and retention',
     // Custom-quote only: no self-serve monthly price, no checkout, no Paystack
     // plan code in the self-serve catalog. Buyers contact sales for a custom
     // quote (pricing page 'Contact sales - custom'). The plan key stays first
@@ -84,7 +158,11 @@ export const BILLING_PLANS: Record<PlanKey, BillingPlanDef> = {
     maxExtraSeats: 750,
     activeIntentsLimit: 'Unlimited standing intentions',
     retentionLabel: 'Custom (up to 10 years)',
-    highlights: ['SAML 2.0 + SCIM 2.0 provisioning', 'Custom retention & DPA support'],
+    highlights: [
+      '250 seats · unlimited standing intentions',
+      'SAML 2.0 + SCIM 2.0 provisioning · custom retention up to 10 years',
+      'Compliance workbench · DPA support & security review',
+    ],
   },
 };
 
@@ -296,6 +374,82 @@ export function calculateBillingQuote(input: QuoteInput): BillingQuote {
     fxRate: cur.rateFromUsd,
     effectiveMonthlyUsd: Math.round(totalUsd / monthsBilled),
   };
+}
+
+// ---------------------------------------------------------------------------
+// Public price math (mirrors the quote calculation for display only; the server
+// quote remains authoritative at checkout).
+// ---------------------------------------------------------------------------
+
+const MAX_ANNUAL_DISCOUNT_PERCENT = 90;
+
+function normalizeAnnualDiscountPercent(percent: number): number {
+  if (!Number.isFinite(percent)) return 0;
+  return Math.max(0, Math.min(MAX_ANNUAL_DISCOUNT_PERCENT, Math.floor(percent)));
+}
+
+export interface PlanPriceMath {
+  billingCycle: BillingCycle;
+  /** Published monthly USD price before any cycle discount. */
+  listMonthlyUsd: number;
+  /** Display monthly price at the selected cycle (integer USD, as billed per month equivalent). */
+  effectiveMonthlyUsd: number;
+  /** Hypothetical 12-month total after the annual discount (shown only for annual billing). */
+  annualTotalUsd: number;
+  /** Savings versus paying monthly for twelve months. */
+  annualSavingsUsd: number;
+  annualDiscountPercent: number;
+}
+
+/**
+ * Plan price arithmetic matching `calculateBillingQuote` for a base plan (no
+ * extra seats, add-ons, tax or promo): annual subtotal is 12× monthly, discount
+ * is rounded to whole USD, and the effective monthly price is the rounded
+ * annual total divided by 12.
+ */
+export function planPriceMath(
+  monthlyUsd: number,
+  annualDiscountPercent: number,
+  billingCycle: BillingCycle,
+): PlanPriceMath {
+  const listMonthlyUsd = Number.isFinite(monthlyUsd) ? Math.max(0, monthlyUsd) : 0;
+  const discountPercent = normalizeAnnualDiscountPercent(annualDiscountPercent);
+  const annualSubtotalUsd = listMonthlyUsd * 12;
+  const annualSavingsUsd = Math.round((annualSubtotalUsd * discountPercent) / 100);
+  const annualTotalUsd = annualSubtotalUsd - annualSavingsUsd;
+  const effectiveMonthlyUsd =
+    billingCycle === 'annual' ? Math.round(annualTotalUsd / 12) : Math.round(listMonthlyUsd);
+  return {
+    billingCycle,
+    listMonthlyUsd,
+    effectiveMonthlyUsd,
+    annualTotalUsd,
+    annualSavingsUsd,
+    annualDiscountPercent: discountPercent,
+  };
+}
+
+/**
+ * Monthly-equivalent USD for any recurring line item (extra seat, add-on) at the
+ * selected cycle. Annual billing spreads the plan's annual discount across the
+ * recurring line before the invoice total is rounded.
+ */
+export function cycleEquivalentMonthlyUsd(
+  monthlyUsd: number,
+  annualDiscountPercent: number,
+  billingCycle: BillingCycle,
+): number {
+  const list = Number.isFinite(monthlyUsd) ? Math.max(0, monthlyUsd) : 0;
+  if (billingCycle !== 'annual') return list;
+  const discountPercent = normalizeAnnualDiscountPercent(annualDiscountPercent);
+  // Round to cents so display math never leaks binary floating-point noise.
+  return Math.round(list * (1 - discountPercent / 100) * 100) / 100;
+}
+
+/** Monthly price per included seat for display; null when seats or price is unavailable. */
+export function perSeatMonthlyUsd(effectiveMonthlyUsd: number, includedSeats: number): number | null {
+  if (!Number.isFinite(effectiveMonthlyUsd) || !Number.isFinite(includedSeats) || includedSeats <= 0) return null;
+  return effectiveMonthlyUsd / includedSeats;
 }
 
 export function formatCurrencyMinor(amountMinor: number, currency: string = 'USD'): string {
@@ -559,10 +713,11 @@ export function buildSamlSpMetadataXml(params: { entityId: string; acsUrl: strin
 }
 
 export const SUBPROCESSORS = [
-  { name: 'Neon PostgreSQL', purpose: 'Primary relational data persistence', region: 'Provider-managed', status: 'Active' },
-  { name: 'Tessera first-party authentication', purpose: 'Password sign-in, email verification, MFA/TOTP and WebAuthn passkeys (no third-party identity provider)', region: 'Application runtime', status: 'Active' },
+  { name: 'Render PostgreSQL', purpose: 'Primary relational data persistence (managed PostgreSQL)', region: 'Provider-managed', status: 'Active' },
+  { name: 'Better Auth Infrastructure (Sentinel / dash)', purpose: 'Authentication security telemetry, abuse protection and project-scoped identify ingestion', region: 'Global', status: 'Active' },
+  { name: 'Resend', purpose: 'Transactional account verification, security and billing email delivery', region: 'Global', status: 'Active' },
   { name: 'Google Gemini API', purpose: 'Server-side intent structuring, briefs & meeting prep (store=false)', region: 'Global API', status: 'Active (when configured)' },
-  { name: 'Paystack', purpose: 'Commercial subscription checkout, invoicing & webhooks', region: 'Africa / Global', status: 'Optional (env-configured)' },
+  { name: 'Paystack', purpose: 'Commercial subscription checkout, invoicing, payment verification and webhooks; card and bank credentials are entered on Paystack hosted checkout', region: 'Africa / Global', status: 'Active when payments are enabled' },
   { name: 'Customer-Connected OAuth Providers', purpose: 'Optional metadata-first email, calendar & CRM sync', region: 'Per customer IdP', status: 'Optional (customer-supplied)' },
 ];
 

@@ -35,13 +35,13 @@
     <link rel="manifest" href="/site.webmanifest" />
     <link rel="sitemap" type="application/xml" href="/sitemap.xml" />
     <link rel="alternate" type="text/plain" href="/llms.txt" title="Tessera LLM and answer-engine guide" />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link rel="preload" as="image" href="/src/assets/images/hero_private_salon_1797639366803.webp" fetchpriority="high" />
-    <link
-      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Playfair+Display:ital,wght@0,400;0,500;0,600;1,400&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
-      rel="stylesheet"
-    />
+    <!-- Self-hosted fonts (src/styles/fonts.css). Vite rewrites these to hashed /assets URLs.
+         Playfair + Jakarta + Plex Mono 400 are the faces used above the fold. -->
+    <link rel="preload" as="font" type="font/woff2" href="/src/assets/fonts/playfair-display-latin-variable.woff2" crossorigin />
+    <link rel="preload" as="font" type="font/woff2" href="/src/assets/fonts/plus-jakarta-sans-latin-variable.woff2" crossorigin />
+    <link rel="preload" as="font" type="font/woff2" href="/src/assets/fonts/ibm-plex-mono-latin-400.woff2" crossorigin />
+    <!-- The responsive hero preload is rendered by the home route (HeroPicture) so the
+         preloaded candidate always matches the hashed srcset; do not add a manual image preload here. -->
   </head>
   <body class="antialiased selection:bg-[#C69B73]/30" style="background:#25161F">
     <div id="root"></div>

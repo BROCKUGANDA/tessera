@@ -1,0 +1,138 @@
+<template>
+  <style>
+    #root {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+      background: #25161F;
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    }
+    #end-stage {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+    }
+    .halo {
+      position: absolute;
+      right: -330px;
+      top: -250px;
+      width: 1120px;
+      height: 1120px;
+      border-radius: 50%;
+      background: #392926;
+      opacity: 0.62;
+    }
+    .rule {
+      position: absolute;
+      left: 192px;
+      top: 184px;
+      width: 1536px;
+      height: 2px;
+      background: #C69B73;
+      transform-origin: left center;
+    }
+    .identity {
+      position: absolute;
+      left: 190px;
+      top: 250px;
+      display: flex;
+      align-items: center;
+      gap: 34px;
+    }
+    .mark {
+      display: block;
+      width: 136px;
+      height: 136px;
+      border-radius: 32px;
+    }
+    .wordmark {
+      font-family: 'Playfair Display', Georgia, 'Times New Roman', serif;
+      font-size: 160px;
+      line-height: 1;
+      font-weight: 500;
+      letter-spacing: -0.025em;
+      color: #F7F1EA;
+    }
+    .tagline {
+      position: absolute;
+      left: 200px;
+      top: 452px;
+      font-size: 50px;
+      line-height: 1.1;
+      font-weight: 400;
+      color: #D9AE86;
+    }
+    .subtag {
+      position: absolute;
+      left: 200px;
+      top: 522px;
+      font-size: 30px;
+      line-height: 1.2;
+      font-weight: 400;
+      color: #C9AE9A;
+    }
+    .verbs {
+      position: absolute;
+      left: 200px;
+      top: 700px;
+      width: 1520px;
+      font-size: 28px;
+      line-height: 1.35;
+      font-weight: 500;
+      letter-spacing: 0.08em;
+      color: #CBB7A8;
+      white-space: nowrap;
+    }
+    .url {
+      position: absolute;
+      left: 200px;
+      top: 844px;
+      font-size: 38px;
+      line-height: 1.2;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+      color: #F7F1EA;
+    }
+    .cta {
+      position: absolute;
+      left: 200px;
+      top: 902px;
+      font-size: 29px;
+      line-height: 1.3;
+      font-weight: 400;
+      color: #C69B73;
+    }
+  </style>
+
+  <div id="root" data-composition-id="scene-end" data-width="1920" data-height="1080">
+    <div id="end-stage" class="clip" data-start="0" data-duration="7.0" data-track-index="1">
+      <div class="halo" data-layout-ignore></div>
+      <div id="end-rule" class="rule" data-layout-ignore></div>
+
+      <div class="identity">
+        <img id="end-mark" class="mark" src="assets/logo-mark.svg" alt="Tessera mark by AI Azimara" />
+        <div id="end-wordmark" class="wordmark">Tessera</div>
+      </div>
+
+      <div id="end-tagline" class="tagline">Agentic Relationship Intelligence</div>
+      <div id="end-subtag" class="subtag">by AI Azimara</div>
+      <div id="end-verbs" class="verbs">DISCOVER PRIVATELY&nbsp;&nbsp;·&nbsp;&nbsp;EVALUATE INTELLIGENTLY<br />REQUEST PERMISSION&nbsp;&nbsp;·&nbsp;&nbsp;CONNECT MUTUALLY</div>
+      <div id="end-url" class="url">tessera.aiazimara.com</div>
+      <div id="end-cta" class="cta">Start your two-day free trial</div>
+    </div>
+  </div>
+
+  <script>
+    const tl = gsap.timeline({ paused: true });
+    tl.fromTo("#end-rule", { scaleX: 0 }, { scaleX: 1, duration: 0.7, ease: "expo.out" }, 0.15);
+    tl.fromTo("#end-mark", { opacity: 0, scale: 0.9 }, { opacity: 1, scale: 1, duration: 0.6, ease: "power4.out" }, 0.3);
+    tl.fromTo("#end-wordmark", { opacity: 0, filter: "blur(10px)" }, { opacity: 1, filter: "blur(0px)", duration: 0.7, ease: "power4.out" }, 0.4);
+    tl.fromTo("#end-tagline", { opacity: 0, y: 10 }, { opacity: 1, y: 0, duration: 0.55, ease: "power4.out" }, 0.72);
+    tl.fromTo("#end-subtag", { opacity: 0 }, { opacity: 1, duration: 0.45, ease: "power2.out" }, 0.88);
+    tl.fromTo("#end-verbs", { opacity: 0, y: 8 }, { opacity: 1, y: 0, duration: 0.55, ease: "power4.out" }, 1.06);
+    tl.fromTo("#end-url", { opacity: 0, y: 10 }, { opacity: 1, y: 0, duration: 0.5, ease: "power4.out" }, 1.3);
+    tl.fromTo("#end-cta", { opacity: 0 }, { opacity: 1, duration: 0.45, ease: "power2.out" }, 1.45);
+    window.__timelines["scene-end"] = tl;
+    tl.seek(0);
+  </script>
+</template>

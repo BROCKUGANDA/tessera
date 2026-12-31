@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowRight, Check } from 'lucide-react';
+import { ArrowRight, Check, ShieldCheck } from 'lucide-react';
 import { apiJson } from '../../lib/firebase';
 import { PublicShell } from '../../components/layout/PublicShell';
 import { ASSETS, EditorialImage } from '../../lib/assets.tsx';
@@ -10,14 +10,24 @@ import { INTRODUCTION_STATES, formatStateLabel } from '../../domain/introduction
 import { AUTONOMY_LEVEL_INFO, VISIBILITY_TIER_INFO } from '../../domain/policyEngine';
 import {
   SUBPROCESSORS,
+  planPriceMath,
+  perSeatMonthlyUsd,
   formatCurrencyMinor,
+  type BillingAddonDef,
   type BillingCycle,
   type CurrencyCode,
   type CurrencyDef,
+  type PlanEntitlement,
   type PlanKey,
 } from '../../domain/billingAndTools';
-import { USAGE_METRIC_LABELS, USAGE_METRIC_KEYS, formatUsageLimit } from '../../domain/entitlements';
 import { founderContactEmail } from '../../seo/site';
+import {
+  PlanValueList,
+  buildComparisonGroups,
+  buildSharedBaselineText,
+  planCtaLabel,
+  planSignupHref,
+} from '../../components/billing/PlanValueList';
 
 function EditorialHero({
   eyebrow,
@@ -622,6 +632,7 @@ interface PublicPlan {
   name: string;
   description: string;
   tagline: string;
+  bestFor?: string;
   monthlyUsd: number | null;
   includedSeats: number;
   extraSeatMonthlyUsd: number;
@@ -633,20 +644,19 @@ interface PublicPlan {
   highlights: string[];
   features: Record<string, { enabled: boolean; limitValue: number | null; unit: string }>;
   usageLimits: Record<string, number | null>;
+  entitlements?: PlanEntitlement[];
+  commercialTerms?: string[];
 }
 
 interface PublicCatalog {
   plans: PublicPlan[];
   currencies: CurrencyDef[];
+  addons?: BillingAddonDef[];
 }
 
 function formatCatalogPrice(usd: number, cur: CurrencyDef | undefined): string {
   if (!cur) return `$${usd}`;
   return formatCurrencyMinor(Math.round(usd * cur.rateFromUsd * cur.minorFactor), cur.code);
-}
-
-function featureIncluded(plan: PublicPlan, key: string): string {
-  return plan.features[key]?.enabled ? 'Included' : '—';
 }
 
 function RefundPolicyNote() {
@@ -667,6 +677,7 @@ export function PricingPage() {
   const [catalog, setCatalog] = useState<PublicCatalog | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [mobilePlanKey, setMobilePlanKey] = useState<PlanKey | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -689,11 +700,24 @@ export function PricingPage() {
 
   const plans = catalog?.plans ?? [];
   const currencies = catalog?.currencies ?? [];
+  const addons = catalog?.addons ?? [];
   const curDef = currencies.find((c) => c.code === currency) ?? currencies[0];
   const annualDiscount =
     plans.find((p) => p.key === 'professional')?.annualDiscountPercent ??
     plans.find((p) => (p.monthlyUsd ?? 0) > 0)?.annualDiscountPercent ??
     20;
+  const formatUsd = (usd: number) => formatCatalogPrice(usd, curDef);
+  const comparisonGroups = buildComparisonGroups(plans, { billingCycle, formatUsd });
+  const baselineText = plans[0]?.entitlements?.length ? buildSharedBaselineText(plans[0].entitlements) : null;
+  const mobilePlan = plans.find((p) => p.key === mobilePlanKey) ?? plans.find((p) => p.key === 'team') ?? plans[0];
+  const mobilePlanIndex = mobilePlan ? plans.indexOf(mobilePlan) : -1;
+  const mobilePriceLabel = mobilePlan
+    ? mobilePlan.monthlyUsd == null
+      ? 'Custom quote'
+      : mobilePlan.monthlyUsd === 0
+        ? 'Free'
+        : `${formatCatalogPrice(planPriceMath(mobilePlan.monthlyUsd, mobilePlan.annualDiscountPercent, billingCycle).effectiveMonthlyUsd, curDef)} / mo`
+    : '';
 
   if (loading) {
     return (
@@ -722,50 +746,14 @@ export function PricingPage() {
     );
   }
 
-  const rows = [
-    ['Included seats', ...plans.map((p) => String(p.includedSeats))],
-    [
-      'Extra seat pricing',
-      ...plans.map((p) =>
-        p.monthlyUsd == null
-          ? 'Custom quote'
-          : p.maxExtraSeats === 0
-            ? 'Not available'
-            : billingCycle === 'annual'
-              ? `$${Math.round(p.extraSeatMonthlyUsd * (1 - p.annualDiscountPercent / 100))} / mo (annual)`
-              : `$${p.extraSeatMonthlyUsd} / mo`,
-      ),
-    ],
-    ['Active standing intentions', ...plans.map((p) => p.activeIntentsLimit)],
-    ...USAGE_METRIC_KEYS.map((metricKey) => [
-      USAGE_METRIC_LABELS[metricKey].label,
-      ...plans.map((p) => {
-        const limit = p.usageLimits[metricKey];
-        return limit == null ? 'Unlimited' : formatUsageLimit(limit);
-      }),
-    ]),
-    ['Agent autonomy ceiling', ...plans.map(() => 'Levels 0–3')],
-    ['Mutual-consent rooms', ...plans.map(() => 'Included')],
-    ['Templates, meetings & .ics export', ...plans.map(() => 'Included')],
-    ['Allowlisted A2A gateway', ...plans.map((p) => featureIncluded(p, 'a2aGatewayAllowlist'))],
-    ['Curated salons, referrals & endorsements', ...plans.map((p) => featureIncluded(p, 'curatedSalonsReferrals'))],
-    ['Shared org graph & CSV/vCard import', ...plans.map((p) => featureIncluded(p, 'csvVcardImport'))],
-    ['API keys & signed webhooks', ...plans.map((p) => featureIncluded(p, 'apiKeysWebhooks'))],
-    ['Compliance readiness workbench', ...plans.map((p) => featureIncluded(p, 'complianceWorkbench'))],
-    ['Audit log retention', ...plans.map((p) => p.retentionLabel)],
-    ['SSO / OIDC / SCIM readiness', ...plans.map((p) => p.features.samlScim?.enabled ? 'SAML + SCIM 2.0' : p.features.oidcSso?.enabled ? 'OIDC ready' : '—')],
-    ['Paid introduction priority', ...plans.map(() => 'Never')],
-    ['Refunds', ...plans.map(() => 'Not offered — no-refund policy')],
-  ];
-
   return (
     <PublicShell>
       <EditorialHero
         eyebrow="Pricing & Editions"
         title="Straightforward commercial licensing."
         subtitle="Subscription tiers cover seat capacity, governance depth, and support. Tessera never sells introduction priority, ranking boosts, or contact lists."
-        actionTo="/auth/sign-up"
-        actionLabel="Start free trial - 2 days"
+        actionTo="/auth/sign-up?plan=free"
+        actionLabel="Start Free — no card required"
       />
       <section className="bg-salon-ivory py-20 text-[#211B1D]">
         <div className="mx-auto max-w-[1200px] space-y-12 px-6 lg:px-8">
@@ -813,32 +801,61 @@ export function PricingPage() {
 
           <RefundPolicyNote />
 
-          <div className="grid gap-5 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
-            {plans.map((p) => {
+          {baselineText ? (
+            <div className="flex items-start gap-3 rounded-[6px] border border-[#DFD2C5] bg-white p-4">
+              <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[#8E623B]" aria-hidden="true" />
+              <p className="text-xs leading-relaxed text-[#4E3D41]">
+                <strong className="font-semibold text-[#211B1D]">Never gated. </strong>
+                {baselineText}
+              </p>
+            </div>
+          ) : null}
+
+          <div className="grid items-stretch gap-5 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
+            {plans.map((p, index) => {
               const customQuote = p.monthlyUsd == null;
               const isFree = p.monthlyUsd === 0;
-              const effectiveMonthlyUsd = customQuote || isFree ? 0 : billingCycle === 'annual' ? Math.round(p.monthlyUsd! * (1 - p.annualDiscountPercent / 100)) : p.monthlyUsd!;
               const isFeatured = p.key === 'team';
+              const priceMath = !customQuote && !isFree ? planPriceMath(p.monthlyUsd!, p.annualDiscountPercent, billingCycle) : null;
+              const effectiveMonthlyUsd = priceMath?.effectiveMonthlyUsd ?? 0;
+              const perSeatUsd = priceMath ? perSeatMonthlyUsd(priceMath.effectiveMonthlyUsd, p.includedSeats) : null;
+              const previousPlan = index > 0 ? plans[index - 1] : null;
+              const trialDays = p.trialDays > 0 ? p.trialDays : 0;
               return (
                 <div
                   key={p.key}
-                  className={`card-lift flex flex-col justify-between gap-6 rounded-[8px] border p-6 ${
+                  className={`card-lift flex flex-col justify-between gap-5 rounded-[8px] border p-5 sm:p-6 ${
                     isFeatured
                       ? 'border-[#4B303B] bg-[#25161F] text-salon-ivory shadow-[0_24px_60px_-34px_rgba(37,22,31,0.7)]'
                       : 'border-[#DFD2C5] bg-white text-[#211B1D] hover:border-[#B9A18F]'
                   }`}
                 >
                   <div className="space-y-4">
-                    <div className="space-y-1">
-                      <p className={`text-xs font-semibold uppercase tracking-[0.12em] ${isFeatured ? 'text-salon-gold' : 'text-[#8E623B]'}`}>
-                        {p.includedSeats} {p.includedSeats === 1 ? 'seat' : 'seats'} included
-                      </p>
-                      <h2 className="font-display text-2xl font-normal">{p.name}</h2>
-                      <p className={`text-xs leading-relaxed ${isFeatured ? 'text-salon-blush' : 'text-[#4E3D41]'}`}>
-                        {p.tagline}
-                      </p>
+                    <div className="space-y-2">
+                      <div className="flex items-start justify-between gap-2">
+                        <h2 className="font-display text-2xl font-normal">{p.name}</h2>
+                        {isFeatured ? (
+                          <span className="mt-1 shrink-0 rounded-full border border-salon-gold/40 bg-salon-gold/10 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-[0.1em] text-salon-gold">
+                            Most popular
+                          </span>
+                        ) : null}
+                      </div>
+                      <div>
+                        <p className={`text-[10px] font-semibold uppercase tracking-[0.14em] ${isFeatured ? 'text-salon-gold' : 'text-[#8E623B]'}`}>
+                          Best for
+                        </p>
+                        <p className={`mt-0.5 text-xs font-medium leading-snug ${isFeatured ? 'text-salon-ivory' : 'text-[#211B1D]'}`}>
+                          {p.bestFor || p.tagline}
+                        </p>
+                      </div>
+                      {p.tagline && p.tagline !== p.bestFor ? (
+                        <p className={`text-[11px] leading-relaxed ${isFeatured ? 'text-salon-blush/80' : 'text-[#614E53]'}`}>
+                          {p.tagline}
+                        </p>
+                      ) : null}
                     </div>
-                    <div className="space-y-0.5">
+
+                    <div className="space-y-1">
                       <p className="font-mono text-2xl font-semibold tabular-nums">
                         {customQuote ? 'Custom' : isFree ? 'Free' : formatCatalogPrice(effectiveMonthlyUsd, curDef)}
                         {customQuote ? (
@@ -847,86 +864,283 @@ export function PricingPage() {
                           <span className={`text-xs font-normal ${isFeatured ? 'text-salon-blush/80' : 'text-[#614E53]'}`}> / mo</span>
                         )}
                       </p>
-                      <p className={`text-[11px] ${isFeatured ? 'text-salon-blush/75' : 'text-[#614E53]'}`}>
-                        {customQuote ? 'Custom quote · request briefing' : isFree ? 'No card required' : billingCycle === 'annual' ? `Billed annually · ${p.annualDiscountPercent}% off` : 'Billed monthly'}
+                      <p className={`text-[11px] font-medium ${isFeatured ? 'text-salon-blush/85' : 'text-[#4E3D41]'}`}>
+                        {customQuote
+                          ? 'Custom quote · request briefing'
+                          : isFree
+                            ? 'No card required · $0 forever'
+                            : billingCycle === 'annual'
+                              ? `Billed annually · ${p.annualDiscountPercent}% off monthly`
+                              : 'Billed monthly'}
                       </p>
+                      {priceMath && billingCycle === 'annual' ? (
+                        <p className={`text-[11px] ${isFeatured ? 'text-salon-blush/75' : 'text-[#614E53]'}`}>
+                          {formatCatalogPrice(priceMath.annualTotalUsd, curDef)} / year · save {formatCatalogPrice(priceMath.annualSavingsUsd, curDef)} / year
+                        </p>
+                      ) : null}
+                      {priceMath && perSeatUsd != null ? (
+                        <p className={`text-[11px] ${isFeatured ? 'text-salon-blush/75' : 'text-[#614E53]'}`}>
+                          ≈ {formatCatalogPrice(perSeatUsd, curDef)} per seat / mo at {p.includedSeats} included {p.includedSeats === 1 ? 'seat' : 'seats'}
+                        </p>
+                      ) : null}
+                      {trialDays > 0 && priceMath ? (
+                        <p className={`text-[11px] ${isFeatured ? 'text-salon-blush/75' : 'text-[#614E53]'}`}>
+                          Includes a {trialDays}-day trial
+                        </p>
+                      ) : null}
                     </div>
-                    <ul className={`space-y-2 border-t pt-4 text-xs ${isFeatured ? 'border-salon-ivory/15 text-salon-blush' : 'border-[#E5D9CD] text-[#4E3D41]'}`}>
-                      {p.highlights.map((h) => (
-                        <li key={h} className="flex items-start gap-2">
-                          <Check className={`mt-0.5 h-3.5 w-3.5 shrink-0 ${isFeatured ? 'text-salon-gold' : 'text-[#8E623B]'}`} />
-                          <span>{h}</span>
-                        </li>
-                      ))}
-                    </ul>
+
+                    <div className={`space-y-3 border-t pt-4 ${isFeatured ? 'border-salon-ivory/15' : 'border-[#E5D9CD]'}`}>
+                      {previousPlan ? (
+                        <p className={`text-[10px] font-semibold uppercase tracking-[0.12em] ${isFeatured ? 'text-salon-gold' : 'text-[#8E623B]'}`}>
+                          Everything in {previousPlan.name}, plus:
+                        </p>
+                      ) : null}
+                      <PlanValueList
+                        plan={p}
+                        variant="card"
+                        billingCycle={billingCycle}
+                        tone={isFeatured ? 'dark' : 'light'}
+                        formatUsd={formatUsd}
+                        limit={7}
+                      />
+                    </div>
                   </div>
-                  {p.monthlyUsd == null ? (
-                    <Link to="/request-demo" className="w-full">
-                      <Button variant={isFeatured ? 'champagne' : 'primary'} size="sm" className="w-full">
-                        <span>Request briefing / custom</span>
-                        <ArrowRight className="h-3.5 w-3.5" />
-                      </Button>
-                    </Link>
-                  ) : p.monthlyUsd === 0 ? (
-                    <Link to="/auth/sign-up" className="w-full">
-                      <Button variant={isFeatured ? 'champagne' : 'primary'} size="sm" className="w-full">
-                        <span>Start Free</span>
-                        <ArrowRight className="h-3.5 w-3.5" />
-                      </Button>
-                    </Link>
-                  ) : (
-                    <Link to={`/checkout?plan=${p.key}&cycle=${billingCycle}&currency=${currency}`}>
-                      <Button variant={isFeatured ? 'champagne' : 'primary'} size="sm" className="w-full">
-                        <span>Choose & Pay</span>
-                        <ArrowRight className="h-3.5 w-3.5" />
-                      </Button>
-                    </Link>
-                  )}
+
+                  <Link
+                    to={planSignupHref(p, billingCycle, currency)}
+                    className="block w-full"
+                  >
+                    <Button variant={isFeatured ? 'champagne' : 'primary'} size="sm" className="w-full">
+                      <span>{planCtaLabel(p)}</span>
+                      <ArrowRight className="h-3.5 w-3.5" />
+                    </Button>
+                  </Link>
                 </div>
               );
             })}
           </div>
 
-          <div className="overflow-x-auto rounded-[6px] border border-[#DFD2C5] bg-white">
-            <table className="w-full min-w-[960px] text-left text-sm">
-              <thead className="border-b border-[#DFD2C5] bg-[#F5EFE8]">
-                <tr>
-                  <th className="px-5 py-4 font-semibold text-[#211B1D]">Capability</th>
-                  {plans.map((p) => {
-                    const customQuote = p.monthlyUsd == null;
-                    const isFree = p.monthlyUsd === 0;
-                    const eff = customQuote || isFree ? 0 : billingCycle === 'annual' ? Math.round(p.monthlyUsd! * (1 - p.annualDiscountPercent / 100)) : p.monthlyUsd!;
-                    return (
-                      <th key={p.key} className="px-5 py-4 font-semibold text-[#211B1D]">
-                        {p.name}
-                        <div className="font-mono text-xs font-normal tabular-nums text-[#8E623B]">
-                          {customQuote ? 'Custom quote' : isFree ? 'Free' : `${formatCatalogPrice(eff, curDef)} / mo`}
-                        </div>
-                      </th>
-                    );
-                  })}
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#E5D9CD]">
-                {rows.map((r) => (
-                  <tr key={r[0]}>
-                    <th scope="row" className="px-5 py-3.5 font-medium text-[#211B1D]">{r[0]}</th>
-                    {r.slice(1).map((cell, i) => (
-                      <td key={i} className="px-5 py-3.5 text-xs text-[#4E3D41]">
-                        {cell}
-                      </td>
+          <div className="space-y-4">
+            <div className="flex flex-col justify-between gap-2 sm:flex-row sm:items-end">
+              <div className="space-y-1">
+                <p className="text-xs font-semibold uppercase tracking-[0.14em] text-[#8E623B]">
+                  Compare editions
+                </p>
+                <h2 className="font-display text-2xl text-[#211B1D]">
+                  Every enforced limit and gate, side by side.
+                </h2>
+              </div>
+              <p className="text-[11px] text-[#614E53]">
+                {billingCycle === 'annual' ? 'Annual billing' : 'Monthly billing'} · {curDef?.code ?? currency} display
+              </p>
+            </div>
+
+            {comparisonGroups.length > 0 ? (
+              <>
+                {/* Desktop / tablet matrix with sticky capability labels */}
+                <div className="hidden overflow-x-auto rounded-[6px] border border-[#DFD2C5] bg-white lg:block">
+                  <table className="w-full min-w-[1100px] border-collapse text-left text-sm">
+                    <caption className="sr-only">
+                      Tessera plan comparison: capacity and seats, discovery and AI allowances, governance and security, integrations and terms
+                    </caption>
+                    <thead>
+                      <tr className="border-b border-[#DFD2C5] bg-[#F5EFE8]">
+                        <th
+                          scope="col"
+                          className="sticky left-0 z-20 w-[240px] min-w-[220px] bg-[#F5EFE8] px-4 py-4 text-left align-bottom text-[11px] font-semibold uppercase tracking-[0.12em] text-[#8E623B]"
+                        >
+                          Capability
+                        </th>
+                        {plans.map((p) => {
+                          const customQuote = p.monthlyUsd == null;
+                          const isFree = p.monthlyUsd === 0;
+                          const eff = customQuote || isFree
+                            ? 0
+                            : planPriceMath(p.monthlyUsd!, p.annualDiscountPercent, billingCycle).effectiveMonthlyUsd;
+                          return (
+                            <th
+                              key={p.key}
+                              scope="col"
+                              className={`px-4 py-4 text-left align-bottom font-semibold text-[#211B1D] ${p.key === 'team' ? 'bg-[#F1E6DC]' : ''}`}
+                            >
+                              <span className="block text-sm">{p.name}</span>
+                              <span className="mt-0.5 block font-mono text-xs font-normal tabular-nums text-[#8E623B]">
+                                {customQuote ? 'Custom quote' : isFree ? 'Free' : `${formatCatalogPrice(eff, curDef)} / mo`}
+                              </span>
+                            </th>
+                          );
+                        })}
+                      </tr>
+                    </thead>
+                    {comparisonGroups.map((group) => (
+                      <tbody key={group.key}>
+                        <tr>
+                          <th
+                            scope="rowgroup"
+                            className="sticky left-0 z-10 w-[240px] min-w-[220px] bg-[#EDE1D5] px-4 py-2.5 text-left text-[11px] font-semibold uppercase tracking-[0.12em] text-[#4B303B]"
+                          >
+                            {group.label}
+                          </th>
+                          <td colSpan={plans.length} className="bg-[#EDE1D5]" aria-hidden="true" />
+                        </tr>
+                        {group.rows.map((row) => (
+                          <tr key={row.key} className="border-t border-[#EFE5DA]">
+                            <th
+                              scope="row"
+                              className="sticky left-0 z-10 w-[240px] min-w-[220px] bg-white px-4 py-3 text-left align-top text-xs font-medium text-[#211B1D]"
+                            >
+                              {row.label}
+                            </th>
+                            {row.cells.map((cell, cellIndex) => (
+                              <td
+                                key={cellIndex}
+                                className={`px-4 py-3 align-top text-xs leading-relaxed ${
+                                  plans[cellIndex]?.key === 'team' ? 'bg-[#FBF4EE] text-[#3F2E33]' : 'bg-white text-[#4E3D41]'
+                                }`}
+                              >
+                                {cell}
+                              </td>
+                            ))}
+                          </tr>
+                        ))}
+                      </tbody>
                     ))}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+                  </table>
+                </div>
+
+                {/* Mobile plan picker — sticky plan tabs, one plan at a time */}
+                <div className="lg:hidden">
+                  <div
+                    role="group"
+                    aria-label="Choose a plan to compare"
+                    className="sticky top-16 z-20 -mx-1 rounded-[6px] border border-[#DFD2C5] bg-salon-ivory/95 p-1.5 shadow-[0_10px_24px_-20px_rgba(37,22,31,0.6)] backdrop-blur"
+                  >
+                    <div className="grid grid-cols-2 gap-1 sm:grid-cols-5">
+                      {plans.map((p) => {
+                        const selected = mobilePlan?.key === p.key;
+                        return (
+                          <button
+                            key={p.key}
+                            type="button"
+                            aria-pressed={selected}
+                            onClick={() => setMobilePlanKey(p.key)}
+                            className={`min-h-11 rounded-[4px] px-2 py-2 text-xs font-medium transition-colors cursor-pointer ${
+                              selected
+                                ? 'bg-[#25161F] text-salon-ivory shadow-xs'
+                                : 'text-[#4E3D41] hover:bg-white'
+                            }`}
+                          >
+                            {p.name}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {mobilePlan ? (
+                    <div className="mt-4 rounded-[6px] border border-[#DFD2C5] bg-white p-4 sm:p-5">
+                      <div className="flex flex-wrap items-start justify-between gap-2 border-b border-[#E5D9CD] pb-3">
+                        <div>
+                          <p className="font-display text-xl text-[#211B1D]">{mobilePlan.name}</p>
+                          <p className="mt-0.5 text-[11px] leading-relaxed text-[#614E53]">
+                            {mobilePlan.bestFor || mobilePlan.tagline}
+                          </p>
+                        </div>
+                        <p className="font-mono text-sm font-semibold tabular-nums text-[#211B1D]">{mobilePriceLabel}</p>
+                      </div>
+                      <div className="mt-4 space-y-5">
+                        {comparisonGroups.map((group) => (
+                          <section key={group.key} aria-label={`${mobilePlan.name}: ${group.label}`}>
+                            <h3 className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[#8E623B]">
+                              {group.label}
+                            </h3>
+                            <dl className="mt-2 divide-y divide-[#EFE5DA] border-t border-[#EFE5DA] text-xs">
+                              {group.rows.map((row) => (
+                                <div key={row.key} className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-4 py-2.5">
+                                  <dt className="text-[#614E53]">{row.label}</dt>
+                                  <dd className="max-w-[60%] text-right font-medium leading-relaxed text-[#211B1D]">
+                                    {row.cells[mobilePlanIndex] ?? '—'}
+                                  </dd>
+                                </div>
+                              ))}
+                            </dl>
+                          </section>
+                        ))}
+                      </div>
+                      <Link to={planSignupHref(mobilePlan, billingCycle, currency)} className="mt-5 block w-full">
+                        <Button variant="primary" size="sm" className="w-full">
+                          <span>{planCtaLabel(mobilePlan)}</span>
+                          <ArrowRight className="h-3.5 w-3.5" />
+                        </Button>
+                      </Link>
+                    </div>
+                  ) : null}
+                </div>
+
+                <p className="text-[11px] leading-relaxed text-[#614E53]">
+                  “—” means the feature is not included in that plan. Every plan includes mutual-consent rooms,
+                  templates/meetings/.ics export, agent autonomy Levels 0–3 and no paid introduction priority.
+                  Enterprise is custom-quote; its published seat and allowance figures are a baseline that can be
+                  tailored in a contract.
+                </p>
+              </>
+            ) : (
+              <p className="rounded-[6px] border border-[#DFD2C5] bg-white p-4 text-xs leading-relaxed text-[#4E3D41]">
+                Detailed allowance comparison is updating from the live catalog. Refresh in a moment to see every limit
+                and feature gate.
+              </p>
+            )}
           </div>
+
+          {addons.length > 0 ? (
+            <section aria-labelledby="pricing-addons-heading" className="space-y-4">
+              <div className="space-y-1">
+                <p className="text-xs font-semibold uppercase tracking-[0.14em] text-[#8E623B]">
+                  Extend without switching tiers
+                </p>
+                <h2 id="pricing-addons-heading" className="font-display text-2xl text-[#211B1D]">
+                  Optional add-ons
+                </h2>
+                <p className="max-w-2xl text-xs leading-relaxed text-[#4E3D41]">
+                  Add-ons bill monthly on top of your plan, are non-refundable, and can be added to self-serve
+                  plans at checkout.
+                </p>
+              </div>
+              <ul className="grid gap-4 md:grid-cols-3">
+                {addons.map((addon) => (
+                  <li
+                    key={addon.key}
+                    className="flex flex-col justify-between gap-4 rounded-[6px] border border-[#DFD2C5] bg-white p-5"
+                  >
+                    <div className="space-y-1.5">
+                      <h3 className="text-sm font-semibold text-[#211B1D]">{addon.name}</h3>
+                      <p className="text-xs leading-relaxed text-[#4E3D41]">{addon.description}</p>
+                    </div>
+                    <p className="font-mono text-sm font-semibold tabular-nums text-[#211B1D]">
+                      {formatCatalogPrice(addon.monthlyUsd, curDef)}
+                      <span className="text-[11px] font-normal text-[#614E53]"> / month</span>
+                    </p>
+                  </li>
+                ))}
+              </ul>
+              <p className="text-[11px] leading-relaxed text-[#614E53]">
+                The A2A Relay Pack triples included A2A request allowances (3×) on plans that include A2A requests,
+                the 7-Year Extended Audit Archive extends audit-log retention to at least seven years, and Priority
+                Concierge Onboarding is an assisted delivery service. Add-on purchases follow the same no-refund
+                policy as plans.
+              </p>
+            </section>
+          ) : null}
+
           <p className="text-xs leading-relaxed text-[#614E53]">
             Usage allowances (active agents, discovery runs, mutual introductions, A2A requests and AI
             tasks) are enforced server-side, reset each calendar month and update automatically when you
             change plans. Commercial checkout runs through Paystack (Card, Bank Transfer, USSD, Mobile Money, and
             Direct Bank). NGN, USD, GHS, KES, and ZAR settle directly; {curDef && !curDef.paystackSupported ? `${curDef.code} quotes are indicative and settle in USD. ` : 'GBP and EUR display indicative conversions settled in USD. '}
-            Live Paystack charges require server-side Paystack secret key configuration. All paid purchases are
+            Checkout is completed on Paystack's hosted payment pages; Paystack is audited as a PCI DSS Level 1
+            service provider and Tessera never stores your card or bank details. If checkout is briefly
+            unavailable, plans and pricing remain visible here — retry shortly or email us. All paid purchases are
             non-refundable under our no-refund policy. Questions about
             procurement or Enterprise? Write to{' '}
             <a href={`mailto:${founderContactEmail()}`} className="font-medium text-[#4B303B] underline">
@@ -1040,6 +1254,14 @@ export function LegalPage({ kind }: { kind: 'privacy' | 'terms' | 'refund' }) {
               <div className="space-y-2">
                 <h2 className="text-base font-semibold text-[#211B1D]">4. Access & trial</h2>
                 <p>Workspaces sign up through a two-day full-platform trial and keep access with an active paid subscription. Expired trials and failed renewals lose platform access until the subscription is active again.</p>
+              </div>
+              <div className="space-y-2">
+                <h2 className="text-base font-semibold text-[#211B1D]">5. Payments & billing</h2>
+                <p>Payments are processed by Paystack, which is audited as a PCI DSS Level 1 Service Provider. Card numbers, CVV codes and bank credentials are entered on Paystack&apos;s secure hosted checkout and are never received or stored by Tessera. We send Paystack the billing email, charge amount and currency, plan composition, payment reference and matching metadata. We store your billing contact details (legal name, billing email, address, city, country and optional tax ID), plan and invoice history, payment references, the card brand and last four digits when Paystack returns them, and the provider customer and authorization identifiers needed for renewals and support. If you believe a charge was taken in error, contact support before paying again. See the <Link to="/refund-policy" className="font-medium text-[#4B303B] underline">No-Refund Policy</Link> and the subprocessor registry on the Trust page.</p>
+              </div>
+              <div className="space-y-2">
+                <h2 className="text-base font-semibold text-[#211B1D]">6. Authentication security & subprocessors</h2>
+                <p>Better Auth Infrastructure provides security telemetry and abuse protection (Sentinel) for authentication, using project-scoped identify requests and authentication event telemetry. Those requests include device/browser and network signals and request identifiers used to protect accounts; they are not used for advertising. We use Resend for transactional verification, security and billing email delivery, and Render PostgreSQL for primary relational data persistence. Paystack is our payment processor. The current registry with purposes and status is published on the Trust page.</p>
               </div>
             </>
           ) : isRefund ? (

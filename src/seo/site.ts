@@ -1,7 +1,139 @@
-import { BILLING_PLANS, PUBLIC_PLAN_KEYS, type BillingPlanDef } from '../domain/billingAndTools.ts';
+import {
+  BILLING_PLANS,
+  PUBLIC_PLAN_KEYS,
+  type BillingPlanDef,
+  type PlanEntitlement,
+  type PlanKey,
+} from '../domain/billingAndTools.ts';
+import {
+  PLAN_ACTIVE_STANDING_INTENTS,
+  PLAN_RETENTION_DAY_CAPS,
+  PLAN_USAGE_LIMITS,
+  planFeatureAvailable,
+  type PlanFeature,
+} from '../domain/entitlements.ts';
 
-export type SeoPricingPlan = Pick<BillingPlanDef, 'name' | 'monthlyUsd' | 'includedSeats' | 'tagline' | 'activeIntentsLimit' | 'retentionLabel'>;
+export type SeoPricingPlan = Pick<BillingPlanDef, 'name' | 'monthlyUsd' | 'includedSeats' | 'tagline' | 'activeIntentsLimit' | 'retentionLabel'> & {
+  key?: PlanKey;
+  bestFor?: string;
+  /** Live normalized entitlements from the public catalog; falls back to static plan definitions. */
+  entitlements?: readonly PlanEntitlement[];
+  commercialTerms?: readonly string[];
+};
 
+const SEO_FEATURE_LABELS: ReadonlyArray<[PlanFeature, string]> = [
+  ['csvVcardImport', 'shared org graph and CSV/vCard import'],
+  ['apiKeysWebhooks', 'API keys and signed webhooks'],
+  ['a2aGatewayAllowlist', 'allowlisted A2A gateway'],
+  ['oidcSso', 'OIDC SSO readiness'],
+  ['samlScim', 'SAML 2.0 and SCIM 2.0 provisioning'],
+  ['complianceWorkbench', 'compliance readiness workbench'],
+  ['curatedSalonsReferrals', 'curated salons, referrals and endorsements'],
+];
+
+function planKeyForSeo(plan: SeoPricingPlan): PlanKey | null {
+  if (plan.key) return plan.key;
+  return PUBLIC_PLAN_KEYS.find((key) => BILLING_PLANS[key].name === plan.name) ?? null;
+}
+
+function seoCount(value: number): string {
+  return Math.max(0, Math.floor(value)).toLocaleString('en-US');
+}
+
+/**
+ * Plain-language allowance summary shared by FAQ copy and Offer descriptions.
+ * Uses the live catalog entitlements when present and the enforced static
+ * domain limits otherwise, so structured data never advertises stale numbers.
+ */
+function seoAllowanceSummary(plan: SeoPricingPlan): string {
+  const key = planKeyForSeo(plan);
+  const entitlements = plan.entitlements ?? [];
+  const byKey = new Map(entitlements.map((entry) => [entry.key, entry]));
+  const staticLimits = key ? PLAN_USAGE_LIMITS[key] : null;
+
+  const seatsEntry = byKey.get('seats');
+  const seatsText = seatsEntry?.value ?? `${plan.includedSeats} ${plan.includedSeats === 1 ? 'seat' : 'seats'}`;
+
+  const intentsEntry = byKey.get('active_standing_intents');
+  let intentsText: string;
+  if (intentsEntry) {
+    if (intentsEntry.unlimited) {
+      intentsText = 'unlimited standing intentions';
+    } else {
+      const n = intentsEntry.limit ?? 0;
+      intentsText = `${seoCount(n)} active standing ${n === 1 ? 'intention' : 'intentions'}`;
+    }
+  } else if (key) {
+    const n = PLAN_ACTIVE_STANDING_INTENTS[key];
+    intentsText = Number.isFinite(n)
+      ? `${seoCount(n)} active standing ${n === 1 ? 'intention' : 'intentions'}`
+      : 'unlimited standing intentions';
+  } else {
+    intentsText = plan.activeIntentsLimit.toLowerCase();
+  }
+
+  const retentionEntry = byKey.get('retention_days');
+  let retentionText: string;
+  if (retentionEntry) {
+    retentionText = retentionEntry.value.startsWith('Custom retention')
+      ? retentionEntry.value.toLowerCase()
+      : `${retentionEntry.limit ?? retentionEntry.value}-day audit retention`;
+  } else if (key === 'enterprise') {
+    retentionText = 'custom retention up to 10 years';
+  } else if (key) {
+    retentionText = `${PLAN_RETENTION_DAY_CAPS[key]}-day audit retention`;
+  } else {
+    retentionText = plan.retentionLabel.toLowerCase();
+  }
+
+  const usage = (
+    metric: keyof typeof PLAN_USAGE_LIMITS['free'],
+    singular: string,
+    plural: string,
+    perMonth: boolean,
+  ): string => {
+    const suffix = perMonth ? '/month' : '';
+    const formatted = (n: number) => `${seoCount(n)} ${n === 1 ? singular : plural}${suffix}`;
+    const entry = byKey.get(metric);
+    if (entry) {
+      if (entry.unlimited) return `unlimited ${plural}${suffix}`;
+      if (!entry.included || !entry.limit) return `0 ${plural}${suffix}`;
+      return formatted(entry.limit);
+    }
+    const n = staticLimits?.[metric];
+    if (n == null) return '';
+    return n <= 0 ? `0 ${plural}${suffix}` : formatted(n);
+  };
+
+  const parts = [
+    seatsText,
+    intentsText,
+    usage('active_agents', 'active agent', 'active agents', false),
+    usage('discovery_runs', 'discovery run', 'discovery runs', true),
+    usage('mutual_intros', 'mutual introduction', 'mutual introductions', true),
+    usage('a2a_requests', 'A2A request', 'A2A requests', true),
+    usage('ai_tasks', 'AI task', 'AI tasks', true),
+    retentionText,
+  ].filter(Boolean);
+  return `includes ${parts.join(', ')}`;
+}
+
+function seoOfferDescription(plan: SeoPricingPlan): string {
+  const key = planKeyForSeo(plan);
+  const byKey = new Map((plan.entitlements ?? []).map((entry) => [entry.key, entry]));
+  const includedFeatures = SEO_FEATURE_LABELS.filter(([feature]) => {
+    const entry = byKey.get(feature);
+    return entry ? entry.included : key ? planFeatureAvailable(key, feature) : false;
+  }).map(([, label]) => label);
+  const terms = plan.commercialTerms?.length
+    ? plan.commercialTerms
+    : key === 'enterprise'
+      ? BILLING_PLANS.enterprise.highlights.filter((item) => /DPA/i.test(item))
+      : [];
+  const extras = [...includedFeatures, ...terms];
+  const tail = extras.length > 0 ? ` Also includes ${extras.join(', ')}.` : '';
+  return `${plan.tagline} Plan ${seoAllowanceSummary(plan)}.${tail}`;
+}
 export const SITE_ORIGIN = 'https://tessera.aiazimara.com';
 export const SITE_NAME = 'Tessera by AI Azimara';
 export const FOUNDER_EMAIL = 'founder@aiazimara.com';
@@ -29,6 +161,9 @@ export function getHomeFaqs(): FaqItem[] {
   const pro = BILLING_PLANS.professional;
   const team = BILLING_PLANS.team;
   const network = BILLING_PLANS.network;
+  const facts = (key: PlanKey): string =>
+    seoAllowanceSummary({ ...BILLING_PLANS[key], key });
+  const usd = (value: number | null): string => (value == null ? 'custom' : `$${value.toLocaleString('en-US')}`);
   return [
     {
       q: 'What is Tessera?',
@@ -44,7 +179,7 @@ export function getHomeFaqs(): FaqItem[] {
     },
     {
       q: 'How much does Tessera cost?',
-      a: `Free is $0. Pro is $${pro.monthlyUsd}/month (${pro.includedSeats} seat), Business $${team.monthlyUsd}/month (${team.includedSeats} seats), Network $${network.monthlyUsd}/month (${network.includedSeats} seats). Enterprise is custom-quote only - request an enterprise briefing for a custom quote. Annual billing saves 20%. Every plan includes clear monthly usage allowances and Tessera never sells introduction priority.`,
+      a: `Free is $0 (${facts('free')}). Pro is ${usd(pro.monthlyUsd)}/month (${facts('professional')}). Business is ${usd(team.monthlyUsd)}/month (${facts('team')}). Network is ${usd(network.monthlyUsd)}/month (${facts('network')}). Enterprise is custom-quote only (${facts('enterprise')}) and adds SAML 2.0 + SCIM 2.0 provisioning and DPA support. Annual billing saves 20%. Every plan includes mutual-consent rooms, templates/meetings/.ics export and agent autonomy Levels 0–3, and Tessera never sells introduction priority.`,
     },
     {
       q: 'How do I contact the founder?',
@@ -174,7 +309,7 @@ export const PUBLIC_ROUTES: Record<string, RouteSeoEntry> = {
   '/pricing': {
     title: 'Pricing & Editions — Free, Pro, Business, Network, Enterprise | Tessera',
     description:
-      'Compare current Tessera plans, seats, usage allowances, audit retention, SSO/SCIM and enterprise terms. Enterprise is custom-quote only. Paid subscriptions are non-refundable. Tessera never sells paid introduction priority.',
+      'Compare current Tessera plans: seats, active agents, discovery runs, mutual introductions, A2A requests, AI tasks, audit retention, SSO/SCIM and enterprise terms. Enterprise is custom-quote only. Paid subscriptions are non-refundable. Tessera never sells paid introduction priority.',
     keywords:
       'Tessera pricing, relationship intelligence pricing, private network software pricing, consent platform plans, enterprise SSO plans',
     priority: 0.9,
@@ -342,7 +477,7 @@ function softwareJsonLd(plans: SeoPricingPlan[]) {
         price: plan.monthlyUsd,
         priceCurrency: 'USD',
         url: `${SITE_ORIGIN}/pricing`,
-        description: `${plan.tagline} Includes ${plan.includedSeats} seats, ${plan.activeIntentsLimit}, ${plan.retentionLabel}.`,
+        description: seoOfferDescription(plan),
       })),
   };
 }
@@ -407,6 +542,7 @@ function pricingJsonLd(plans: SeoPricingPlan[]) {
         priceCurrency: 'USD',
         availability: 'https://schema.org/InStock',
         url: `${SITE_ORIGIN}/pricing`,
+        description: seoOfferDescription(plan),
       })),
   };
 }
@@ -415,7 +551,10 @@ export function getSeoDocument(pathname: string, pricingPlans?: SeoPricingPlan[]
   const path = normalizePath(pathname);
   const entry = PUBLIC_ROUTES[path];
   if (entry) {
-    const plans = pricingPlans ?? PUBLIC_PLAN_KEYS.map((key) => BILLING_PLANS[key]);
+    const plans: SeoPricingPlan[] = (pricingPlans ?? PUBLIC_PLAN_KEYS.map((key) => ({ ...BILLING_PLANS[key], key }))).map((plan) => ({
+      ...plan,
+      key: plan.key ?? PUBLIC_PLAN_KEYS.find((candidate) => BILLING_PLANS[candidate].name === plan.name),
+    }));
     const jsonLd: unknown[] = [organizationJsonLd(), websiteJsonLd(), webPageJsonLd(path, entry)];
     if (path === '/') jsonLd.push(softwareJsonLd(plans), faqJsonLd());
     else if (path === '/pricing') jsonLd.push(pricingJsonLd(plans));

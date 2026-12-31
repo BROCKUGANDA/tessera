@@ -20,6 +20,13 @@ interface MfaPending {
   refCode: string;
 }
 
+/** UX-only pricing intent forwarded to sign-up/resend; never contains a price. */
+export interface SignupIntentPayload {
+  plan?: string;
+  cycle?: string;
+  currency?: string;
+}
+
 interface AuthContextValue {
   loading: boolean;
   authenticating: boolean;
@@ -36,7 +43,10 @@ interface AuthContextValue {
     password: string,
     refCode?: string,
     role?: SignupRole,
+    plan?: SignupIntentPayload,
   ) => Promise<MeResponse | 'verification_sent' | null>;
+  verifySignupCode: (email: string, code: string) => Promise<boolean>;
+  resendVerificationEmail: (email: string, plan?: SignupIntentPayload) => Promise<boolean>;
   sendResetEmail: (email: string) => Promise<boolean>;
   resetPassword: (token: string, password: string) => Promise<boolean>;
   startSandbox: (persona?: RoleKey) => Promise<MeResponse | null>;
@@ -271,13 +281,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       password: string,
       refCode?: string,
       role: SignupRole = 'member',
+      plan?: SignupIntentPayload,
     ): Promise<MeResponse | 'verification_sent' | null> => {
       dispatch({ type: 'auth_start' });
       try {
         setSandboxToken(null);
         const data = await apiJson<{ token?: string; accepted?: boolean }>('/api/public/auth/sign-up', {
           method: 'POST',
-          body: JSON.stringify({ fullName: displayName, email, password, role, ref: refCode || '' }),
+          body: JSON.stringify({
+            fullName: displayName,
+            email,
+            password,
+            role,
+            ref: refCode || '',
+            ...(plan?.plan ? { plan: plan.plan, cycle: plan.cycle, currency: plan.currency } : {}),
+          }),
         });
         if (!data.token) return 'verification_sent';
         return await refreshMe();
@@ -292,6 +310,48 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     },
     [refreshMe],
   );
+
+  /** Confirms the emailed one-time code. The caller then signs in with the
+   *  credentials it already holds in component memory; nothing is persisted. */
+  const verifySignupCode = useCallback(async (email: string, code: string): Promise<boolean> => {
+    dispatch({ type: 'auth_start' });
+    try {
+      await apiJson('/api/public/auth/verify-email/code', {
+        method: 'POST',
+        body: JSON.stringify({ email, code }),
+      });
+      return true;
+    } catch (err) {
+      if (mountedRef.current) {
+        dispatch({ type: 'error', message: err instanceof Error ? err.message : 'Unable to verify your email.' });
+      }
+      return false;
+    } finally {
+      if (mountedRef.current) dispatch({ type: 'auth_end' });
+    }
+  }, []);
+
+  /** Public resend for the sign-up verification step (code + fallback link). */
+  const resendVerificationEmail = useCallback(async (email: string, plan?: SignupIntentPayload): Promise<boolean> => {
+    dispatch({ type: 'auth_start' });
+    try {
+      await apiJson('/api/public/auth/verify-email/resend', {
+        method: 'POST',
+        body: JSON.stringify({
+          email,
+          ...(plan?.plan ? { plan: plan.plan, cycle: plan.cycle, currency: plan.currency } : {}),
+        }),
+      });
+      return true;
+    } catch (err) {
+      if (mountedRef.current) {
+        dispatch({ type: 'error', message: err instanceof Error ? err.message : 'Unable to resend the verification email.' });
+      }
+      return false;
+    } finally {
+      if (mountedRef.current) dispatch({ type: 'auth_end' });
+    }
+  }, []);
 
   const sendResetEmail = useCallback(async (email: string): Promise<boolean> => {
     dispatch({ type: 'auth_start' });
@@ -402,6 +462,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         refreshMe,
         signInEmail,
         signUpEmail,
+        verifySignupCode,
+        resendVerificationEmail,
         sendResetEmail,
         resetPassword,
         startSandbox,
