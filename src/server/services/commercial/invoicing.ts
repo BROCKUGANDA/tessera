@@ -5,6 +5,7 @@ import { db } from '../../../db/index.ts';
 import * as s from '../../../db/schema.ts';
 import { calculateTax, type TaxConfiguration } from '../../../domain/commercial/tax.ts';
 import { postLedgerEvent } from './ledger.ts';
+import { settleCreditNoteRecognitionInTransaction } from './revenueRecognition.ts';
 import { getPaymentProvider } from './paystackProvider.ts';
 
 export interface InvoiceItemInput {
@@ -241,6 +242,11 @@ export async function issueCreditNoteInTransaction(tx: Parameters<Parameters<typ
   if (amount > remaining) {
     throw new Error(`Credit note amount exceeds remaining creditable balance (${remaining} of ${paid} minor units remaining).`);
   }
+  const settlement = await settleCreditNoteRecognitionInTransaction(tx, {
+    invoice,
+    amountMinor: amount,
+    cumulativeCreditedBeforeMinor: credited,
+  });
   const seq = firstSequenceValue(await tx.execute(sql`SELECT nextval('public.credit_note_number_seq')::int AS n`));
   const [row] = await tx
     .insert(s.creditNotes)
@@ -253,20 +259,34 @@ export async function issueCreditNoteInTransaction(tx: Parameters<Parameters<typ
       currency: invoice.currency,
       reason: input.reason,
       status: 'issued',
+      taxReversedMinor: settlement.taxReversedMinor,
+      deferredReversedMinor: settlement.deferredReversedMinor,
+      revenueReversedMinor: settlement.revenueReversedMinor,
       createdBy: input.actor ?? null,
       sourceRef,
     })
     .returning();
+  const entries: Array<{ account: string; debitMinor?: number; creditMinor?: number; description?: string }> = [];
+  if (settlement.taxReversedMinor > 0) {
+    entries.push({ account: 'tax_payable', debitMinor: settlement.taxReversedMinor, description: `Tax reversed ${row.number}` });
+  }
+  if (settlement.deferredReversedMinor > 0) {
+    entries.push({ account: 'deferred_revenue', debitMinor: settlement.deferredReversedMinor, description: `Unearned service refunded ${row.number}` });
+  }
+  if (settlement.earnedRevenueReversedMinor > 0) {
+    entries.push({ account: 'subscription_revenue', debitMinor: settlement.earnedRevenueReversedMinor, description: `Earned revenue reversed ${row.number}` });
+  }
+  if (settlement.residualRevenueReversedMinor > 0) {
+    entries.push({ account: 'refunds', debitMinor: settlement.residualRevenueReversedMinor, description: `Credit note ${row.number}` });
+  }
+  entries.push({ account: 'cash', creditMinor: amount, description: `Refund paid ${row.number}` });
   await postLedgerEvent({
     organizationId: invoice.organizationId,
     referenceType: 'credit_note',
     referenceId: row.id,
     currency: invoice.currency,
     idempotencyKey: `credit-note:${row.id}`,
-    entries: [
-      { account: 'refunds', debitMinor: amount, description: `Credit note ${row.number}` },
-      { account: 'cash', creditMinor: amount, description: `Refund paid ${row.number}` },
-    ],
+    entries,
   }, tx);
   return row;
 }

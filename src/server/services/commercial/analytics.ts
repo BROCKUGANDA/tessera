@@ -47,6 +47,27 @@ export interface MrrMovementSummary {
   note: string;
 }
 
+export interface DeferredRevenueRollForward {
+  periodLabel: string;
+  periodStart: string;
+  generatedAt: string;
+  currency: 'USD';
+  /** Every *UsdMinor amount is normalized to USD cents using configured indicative rates. */
+  amountsCurrency: 'USD';
+  openingDeferredUsdMinor: number;
+  additionsUsdMinor: number;
+  recognizedUsdMinor: number;
+  refundClearedUsdMinor: number;
+  otherAdjustmentsUsdMinor: number;
+  closingDeferredUsdMinor: number;
+  activeScheduleRemainingUsdMinor: number;
+  ledgerLessActiveSchedulesUsdMinor: number;
+  activeScheduleCount: number;
+  completedScheduleCount: number;
+  cancelledScheduleCount: number;
+  note: string;
+}
+
 export interface CommercialAnalytics {
   generatedAt: string;
   mrrUsd: number;
@@ -70,6 +91,7 @@ export interface CommercialAnalytics {
   arpaUsdMinor: number | null;
   featureProfitabilityWindowDays: number;
   mrrMovements: MrrMovementSummary;
+  deferredRevenueRollForward: DeferredRevenueRollForward;
   acquisitionCostUsdMinor: number;
   acquisitionCostMinor: number;
   cacUsdMinor: number | null;
@@ -95,7 +117,7 @@ export interface CommercialAnalytics {
 
 export async function getCommercialAnalytics(now: Date = new Date()): Promise<CommercialAnalytics> {
   const windowStart = new Date(now.getTime() - 30 * 86_400_000);
-  const [orgs, subs, invoices, adjustments, aiCosts, usage, acquisition, health, ledger, addOnPurchases, contracts, commissions, wallets, cancellations, dunning, marketplacePurchases, movements] = await Promise.all([
+  const [orgs, subs, invoices, adjustments, aiCosts, usage, acquisition, health, ledger, addOnPurchases, contracts, commissions, wallets, cancellations, dunning, marketplacePurchases, movements, schedules] = await Promise.all([
     db.select({ id: s.organizations.id, isDemo: s.organizations.isDemo }).from(s.organizations),
     db.select().from(s.subscriptions).where(eq(s.subscriptions.isDemo, false)),
     db.select().from(s.invoices).where(eq(s.invoices.isDemo, false)),
@@ -113,6 +135,7 @@ export async function getCommercialAnalytics(now: Date = new Date()): Promise<Co
     db.select().from(s.dunningAttempts),
     db.select().from(s.marketplacePurchases),
     db.select().from(s.subscriptionMovements).where(eq(s.subscriptionMovements.isDemo, false)),
+    db.select().from(s.revenueRecognitionSchedules),
   ]);
 
   const active = subs.filter((sub) => sub.status === 'active');
@@ -214,6 +237,51 @@ export async function getCommercialAnalytics(now: Date = new Date()): Promise<Co
     note: 'Month-to-date MRR movements recorded from authoritative payment activation, state transitions, provider status changes, scheduled changes, enterprise-contract activation, and full-recovery revocation. History starts when tracking was deployed; NRR/GRR require closed cohort baselines and are not computed from incomplete periods.',
   };
 
+  const deferredEntries = ledger.filter((entry) => entry.account === 'deferred_revenue' && realOrgIds.has(entry.organizationId));
+  const deferredNetUsdMinor = (entry: typeof deferredEntries[number]) =>
+    toUsdMinor(Number(entry.creditMinor || 0), entry.currency) - toUsdMinor(Number(entry.debitMinor || 0), entry.currency);
+  const openingDeferredUsdMinor = deferredEntries
+    .filter((entry) => entry.occurredAt < movementMonthStart)
+    .reduce((sum, entry) => sum + deferredNetUsdMinor(entry), 0);
+  const periodDeferredEntries = deferredEntries.filter((entry) => entry.occurredAt >= movementMonthStart && entry.occurredAt <= now);
+  const additionsUsdMinor = periodDeferredEntries
+    .filter((entry) => entry.referenceType === 'payment' || entry.referenceType === 'invoice')
+    .reduce((sum, entry) => sum + deferredNetUsdMinor(entry), 0);
+  const recognizedDeferredUsdMinor = periodDeferredEntries
+    .filter((entry) => entry.referenceType === 'revenue_recognition')
+    .reduce((sum, entry) => sum - deferredNetUsdMinor(entry), 0);
+  const refundClearedUsdMinor = periodDeferredEntries
+    .filter((entry) => entry.referenceType === 'credit_note')
+    .reduce((sum, entry) => sum - deferredNetUsdMinor(entry), 0);
+  const otherAdjustmentsUsdMinor = periodDeferredEntries
+    .filter((entry) => !['payment', 'invoice', 'revenue_recognition', 'credit_note'].includes(entry.referenceType))
+    .reduce((sum, entry) => sum + deferredNetUsdMinor(entry), 0);
+  const closingDeferredUsdMinor =
+    openingDeferredUsdMinor + additionsUsdMinor + otherAdjustmentsUsdMinor - recognizedDeferredUsdMinor - refundClearedUsdMinor;
+  const realSchedules = schedules.filter((schedule) => realOrgIds.has(schedule.organizationId));
+  const activeScheduleRemainingUsdMinor = realSchedules
+    .filter((schedule) => schedule.status === 'active')
+    .reduce((sum, schedule) => sum + toUsdMinor(Math.max(0, Number(schedule.totalDeferredMinor) - Number(schedule.recognizedMinor)), schedule.currency), 0);
+  const deferredRevenueRollForward: DeferredRevenueRollForward = {
+    periodLabel: movementPeriod,
+    periodStart: movementMonthStart.toISOString(),
+    generatedAt: now.toISOString(),
+    currency: 'USD',
+    amountsCurrency: 'USD',
+    openingDeferredUsdMinor,
+    additionsUsdMinor,
+    recognizedUsdMinor: recognizedDeferredUsdMinor,
+    refundClearedUsdMinor,
+    otherAdjustmentsUsdMinor,
+    closingDeferredUsdMinor,
+    activeScheduleRemainingUsdMinor,
+    ledgerLessActiveSchedulesUsdMinor: closingDeferredUsdMinor - activeScheduleRemainingUsdMinor,
+    activeScheduleCount: realSchedules.filter((schedule) => schedule.status === 'active').length,
+    completedScheduleCount: realSchedules.filter((schedule) => schedule.status === 'completed').length,
+    cancelledScheduleCount: realSchedules.filter((schedule) => schedule.status === 'cancelled').length,
+    note: 'Month-to-date deferred-revenue ledger roll-forward in USD-normalized minor units. Closing is the deferred_revenue ledger balance; active schedule remaining covers subscription schedules only, so the difference can include credit-pack/manual deferred balances, cancelled schedules, and FX normalization effects.',
+  };
+
   return {
     generatedAt: now.toISOString(),
     mrrUsd,
@@ -236,6 +304,7 @@ export async function getCommercialAnalytics(now: Date = new Date()): Promise<Co
     arpaUsdMinor: activeCustomerOrganizations > 0 ? Math.round((mrrUsd / activeCustomerOrganizations) * 100) : null,
     featureProfitabilityWindowDays: 30,
     mrrMovements,
+    deferredRevenueRollForward,
     acquisitionCostUsdMinor: acquisitionCostMinor,
     acquisitionCostMinor,
     cacUsdMinor: cacMinor,

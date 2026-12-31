@@ -47,6 +47,108 @@ export async function createRevenueRecognitionScheduleInTransaction(
   return schedule ?? null;
 }
 
+export interface CreditNoteRecognitionSettlement {
+  taxReversedMinor: number;
+  /** Refund amount allocated against unearned service revenue. */
+  deferredReversedMinor: number;
+  /** Refund amount allocated against already-recognized service revenue. */
+  earnedRevenueReversedMinor: number;
+  /** Service amount beyond the schedule pool, posted to the refunds contra account. */
+  residualRevenueReversedMinor: number;
+  /** Total allocated against earned/residual revenue for credit-note reporting. */
+  revenueReversedMinor: number;
+  scheduleId: string | null;
+}
+
+/**
+ * Allocate a credit-note refund against tax payable and, when a recognition
+ * schedule exists, unearned deferred revenue before already-earned revenue.
+ *
+ * Tax is allocated cumulatively and proportionally to the invoice's paid
+ * amount, so partial notes sum to the invoice tax total at full credit and no
+ * note can clear more tax than remains. The schedule's total deferred and
+ * recognized amounts are reduced by the service refund so the lifecycle worker
+ * can never recognize refunded unearned service later.
+ */
+export async function settleCreditNoteRecognitionInTransaction(
+  tx: ScheduleTx,
+  input: {
+    invoice: {
+      id: string;
+      organizationId: string;
+      amountMinor: number;
+      amountPaidMinor: number;
+      taxMinor: number;
+      currency: string;
+    };
+    amountMinor: number;
+    cumulativeCreditedBeforeMinor: number;
+    occurredAt?: Date;
+  },
+): Promise<CreditNoteRecognitionSettlement> {
+  const amount = Math.max(0, Math.round(input.amountMinor));
+  const grossBasis = Math.max(0, Math.round(Number(input.invoice.amountPaidMinor || input.invoice.amountMinor || 0)));
+  const taxTotal = Math.max(0, Math.round(Number(input.invoice.taxMinor || 0)));
+  const before = Math.max(0, Math.round(Number(input.cumulativeCreditedBeforeMinor || 0)));
+  const after = before + amount;
+  const taxTarget = (value: number) => {
+    if (value <= 0 || taxTotal <= 0) return 0;
+    if (grossBasis <= 0 || value >= grossBasis) return taxTotal;
+    return Math.floor((taxTotal * value) / grossBasis);
+  };
+  const taxReversedMinor = Math.max(0, Math.min(amount, taxTotal, taxTarget(after) - taxTarget(before)));
+  const serviceAmount = Math.max(0, amount - taxReversedMinor);
+
+  const [schedule] = await tx
+    .select()
+    .from(s.revenueRecognitionSchedules)
+    .where(and(eq(s.revenueRecognitionSchedules.invoiceId, input.invoice.id), eq(s.revenueRecognitionSchedules.organizationId, input.invoice.organizationId)))
+    .limit(1)
+    .for('update');
+
+  if (!schedule || schedule.currency.toUpperCase() !== input.invoice.currency.toUpperCase()) {
+    return {
+      taxReversedMinor,
+      deferredReversedMinor: 0,
+      earnedRevenueReversedMinor: 0,
+      residualRevenueReversedMinor: serviceAmount,
+      revenueReversedMinor: serviceAmount,
+      scheduleId: null,
+    };
+  }
+
+  const totalBefore = Math.max(0, Math.round(Number(schedule.totalDeferredMinor)));
+  const recognizedBefore = Math.max(0, Math.min(totalBefore, Math.round(Number(schedule.recognizedMinor))));
+  const unearnedBefore = Math.max(0, totalBefore - recognizedBefore);
+  const deferredReversedMinor = Math.min(serviceAmount, unearnedBefore);
+  const earnedCandidate = serviceAmount - deferredReversedMinor;
+  const earnedRevenueReversedMinor = Math.min(earnedCandidate, recognizedBefore);
+  const residualRevenueReversedMinor = Math.max(0, earnedCandidate - earnedRevenueReversedMinor);
+  const totalAfter = Math.max(0, totalBefore - deferredReversedMinor - earnedRevenueReversedMinor);
+  const recognizedAfter = Math.max(0, recognizedBefore - earnedRevenueReversedMinor);
+  const nextStatus = totalAfter <= recognizedAfter
+    ? 'completed'
+    : schedule.status === 'cancelled' ? 'cancelled' : 'active';
+  await tx
+    .update(s.revenueRecognitionSchedules)
+    .set({
+      totalDeferredMinor: totalAfter,
+      recognizedMinor: recognizedAfter,
+      status: nextStatus,
+      updatedAt: input.occurredAt ?? new Date(),
+    })
+    .where(eq(s.revenueRecognitionSchedules.id, schedule.id));
+
+  return {
+    taxReversedMinor,
+    deferredReversedMinor,
+    earnedRevenueReversedMinor,
+    residualRevenueReversedMinor,
+    revenueReversedMinor: earnedRevenueReversedMinor + residualRevenueReversedMinor,
+    scheduleId: schedule.id,
+  };
+}
+
 /**
  * Release earned subscription revenue straight-line up to `now`. Each schedule
  * is locked, the cumulative earned target is calculated from elapsed service

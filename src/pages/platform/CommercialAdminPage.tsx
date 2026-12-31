@@ -2448,6 +2448,38 @@ export function CommercialAdminPage() {
                 })() : <p className="text-xs text-ink-muted">No MRR movement history yet.</p>}
               </Surface>
               <Surface className="space-y-2">
+                <h2 className="text-sm font-semibold text-ink">Deferred revenue roll-forward (month to date)</h2>
+                {analytics.deferredRevenueRollForward ? (() => {
+                  const roll = analytics.deferredRevenueRollForward as {
+                    periodLabel: string;
+                    openingDeferredUsdMinor: number;
+                    additionsUsdMinor: number;
+                    recognizedUsdMinor: number;
+                    refundClearedUsdMinor: number;
+                    otherAdjustmentsUsdMinor: number;
+                    closingDeferredUsdMinor: number;
+                    activeScheduleRemainingUsdMinor: number;
+                    ledgerLessActiveSchedulesUsdMinor: number;
+                    activeScheduleCount: number;
+                    completedScheduleCount: number;
+                    cancelledScheduleCount: number;
+                    note: string;
+                  };
+                  return (
+                    <>
+                      <p className="text-xs text-ink-muted">{roll.periodLabel} · schedules active {roll.activeScheduleCount} · completed {roll.completedScheduleCount} · cancelled {roll.cancelledScheduleCount}</p>
+                      <div className="space-y-1 text-xs">
+                        <p>Opening {formatCurrencyMinor(roll.openingDeferredUsdMinor, 'USD')} · Additions {formatCurrencyMinor(roll.additionsUsdMinor, 'USD')} · Other adjustments {formatCurrencyMinor(roll.otherAdjustmentsUsdMinor, 'USD')}</p>
+                        <p>Recognized {formatCurrencyMinor(-roll.recognizedUsdMinor, 'USD')} · Refund clearing {formatCurrencyMinor(-roll.refundClearedUsdMinor, 'USD')}</p>
+                        <p className="font-medium text-ink">Closing deferred revenue {formatCurrencyMinor(roll.closingDeferredUsdMinor, 'USD')}</p>
+                        <p>Active schedule remaining {formatCurrencyMinor(roll.activeScheduleRemainingUsdMinor, 'USD')} · Ledger less active schedules {formatCurrencyMinor(roll.ledgerLessActiveSchedulesUsdMinor, 'USD')}</p>
+                      </div>
+                      <p className="text-xs text-ink-muted">{roll.note}</p>
+                    </>
+                  );
+                })() : <p className="text-xs text-ink-muted">No deferred-revenue roll-forward yet.</p>}
+              </Surface>
+              <Surface className="space-y-2">
                 <h2 className="text-sm font-semibold text-ink">Feature profitability</h2>
                 {Array.isArray(analytics.featureProfitability) && (analytics.featureProfitability as Array<{ featureKey: string; usageCount: number; uniqueOrganizations?: number; adoptionRatePercent?: number | null; directCostUsd: number; directCostPerUseUsd?: number | null; directCostPerOrganizationUsd?: number | null; note: string }>).length > 0 ? (analytics.featureProfitability as Array<{ featureKey: string; usageCount: number; uniqueOrganizations?: number; adoptionRatePercent?: number | null; directCostUsd: number; directCostPerUseUsd?: number | null; directCostPerOrganizationUsd?: number | null; note: string }>).map((row) => (
                   <div key={row.featureKey} className="flex flex-wrap justify-between gap-2 border-b border-line py-2 text-xs last:border-0">
