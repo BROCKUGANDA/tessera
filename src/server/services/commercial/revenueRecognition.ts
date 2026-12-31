@@ -9,11 +9,58 @@ type ScheduleTx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 export interface CreateRevenueScheduleInput {
   organizationId: string;
   invoiceId: string;
-  subscriptionId: string;
+  subscriptionId: string | null;
   currency: string;
   totalDeferredMinor: number;
   periodStart: Date;
   periodEnd: Date;
+}
+
+export interface ManualInvoicePeriodSource {
+  servicePeriodStart?: Date | string | null;
+  servicePeriodEnd?: Date | string | null;
+  periodLabel?: string | null;
+  billingCycle?: string | null;
+}
+
+function addUtcMonths(date: Date, months: number): Date {
+  return new Date(Date.UTC(
+    date.getUTCFullYear(),
+    date.getUTCMonth() + months,
+    date.getUTCDate(),
+    date.getUTCHours(),
+    date.getUTCMinutes(),
+    date.getUTCSeconds(),
+    date.getUTCMilliseconds(),
+  ));
+}
+
+/**
+ * Resolve the service period for a manual (non-subscription) invoice.
+ * Preference order: explicit service-period columns (set by createInvoice),
+ * then the "YYYY-MM-DD to YYYY-MM-DD" period label createInvoice writes for
+ * legacy drafts, then the billing cycle from the issue date (monthly = one
+ * calendar month, otherwise twelve). The result is always a positive span.
+ */
+export function resolveManualInvoiceServicePeriod(
+  source: ManualInvoicePeriodSource,
+  issuedAt: Date,
+): { periodStart: Date; periodEnd: Date } {
+  const explicitStart = source.servicePeriodStart ? new Date(source.servicePeriodStart) : null;
+  const explicitEnd = source.servicePeriodEnd ? new Date(source.servicePeriodEnd) : null;
+  if (explicitStart && explicitEnd && Number.isFinite(explicitStart.getTime()) && Number.isFinite(explicitEnd.getTime()) && explicitEnd.getTime() > explicitStart.getTime()) {
+    return { periodStart: explicitStart, periodEnd: explicitEnd };
+  }
+  const labelMatch = source.periodLabel?.match(/(\d{4}-\d{2}-\d{2})\s+to\s+(\d{4}-\d{2}-\d{2})/);
+  if (labelMatch) {
+    const labelStart = new Date(`${labelMatch[1]}T00:00:00.000Z`);
+    const labelEnd = new Date(`${labelMatch[2]}T00:00:00.000Z`);
+    if (Number.isFinite(labelStart.getTime()) && Number.isFinite(labelEnd.getTime()) && labelEnd.getTime() > labelStart.getTime()) {
+      return { periodStart: labelStart, periodEnd: labelEnd };
+    }
+  }
+  const months = (source.billingCycle || '').trim().toLowerCase() === 'monthly' ? 1 : 12;
+  return { periodStart: issuedAt, periodEnd: addUtcMonths(issuedAt, months) };
 }
 
 /**

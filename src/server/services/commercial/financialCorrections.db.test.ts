@@ -35,6 +35,7 @@ async function cleanupOrganization(orgId: string): Promise<void> {
     await client.query('ALTER TABLE invoices DISABLE TRIGGER trg_invoices_immutable');
     await client.query('ALTER TABLE credit_notes DISABLE TRIGGER trg_credit_notes_immutable');
     for (const table of [
+      'revenue_recognition_schedules',
       'webhook_events',
       'audit_events',
       'security_events',

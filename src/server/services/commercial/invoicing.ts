@@ -5,7 +5,7 @@ import { db } from '../../../db/index.ts';
 import * as s from '../../../db/schema.ts';
 import { calculateTax, type TaxConfiguration } from '../../../domain/commercial/tax.ts';
 import { postLedgerEvent } from './ledger.ts';
-import { settleCreditNoteRecognitionInTransaction } from './revenueRecognition.ts';
+import { createRevenueRecognitionScheduleInTransaction, resolveManualInvoiceServicePeriod, settleCreditNoteRecognitionInTransaction } from './revenueRecognition.ts';
 import { getPaymentProvider } from './paystackProvider.ts';
 
 export interface InvoiceItemInput {
@@ -78,6 +78,8 @@ export async function createInvoice(input: CreateInvoiceInput): Promise<typeof s
         periodLabel: `${input.periodStart.toISOString().slice(0, 10)} to ${input.periodEnd.toISOString().slice(0, 10)}`,
         subtotalMinor: subtotal,
         amountDueMinor: subtotal,
+        servicePeriodStart: input.periodStart,
+        servicePeriodEnd: input.periodEnd,
         dueAt: input.dueAt ?? null,
         isDemo: Boolean(input.isDemo),
       })
@@ -137,6 +139,23 @@ export async function issueInvoice(invoiceId: string, taxConfig?: TaxConfigurati
         { account: 'tax_payable', creditMinor: Number(updated.taxMinor), description: `Tax on ${updated.invoiceNumber}` },
       ],
     }, tx);
+    // Manual invoices defer their subtotal at issue (above) but previously
+    // had no recognition schedule, so the deferred balance could never be
+    // released to revenue or cleared unearned-first by a credit note.
+    // Create the schedule in the same transaction, mirroring subscription
+    // invoices; demo invoices stay schedule-free like subscription demos.
+    if (!updated.isDemo) {
+      const period = resolveManualInvoiceServicePeriod(updated, now);
+      await createRevenueRecognitionScheduleInTransaction(tx, {
+        organizationId: updated.organizationId,
+        invoiceId: updated.id,
+        subscriptionId: null,
+        currency: updated.currency,
+        totalDeferredMinor: Number(updated.subtotalMinor),
+        periodStart: period.periodStart,
+        periodEnd: period.periodEnd,
+      });
+    }
     return updated;
   });
 }

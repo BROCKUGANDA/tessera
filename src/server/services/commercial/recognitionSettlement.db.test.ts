@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { pool, withSystemDb } from '../../../db/index.ts';
 import { getCommercialAnalytics } from './analytics.ts';
-import { issueCreditNote } from './invoicing.ts';
+import { createInvoice, issueCreditNote, issueInvoice, recordPayment } from './invoicing.ts';
+import { processDueRevenueRecognition } from './revenueRecognition.ts';
 
 const dbTestsEnabled = process.env['TESSERA_DB_TESTS'] === '1';
 
@@ -182,6 +183,87 @@ test('deferred revenue roll-forward proves opening, additions, recognition, refu
     assert.equal(orgAfter.refundClearedUsdMinor, 3000);
     assert.equal(orgAfter.otherAdjustmentsUsdMinor, -1000);
     assert.equal(orgAfter.closingDeferredUsdMinor, 21250);
+  } finally {
+    await cleanupOrganization(orgId);
+  }
+});
+
+test('manual invoice creates a recognition schedule that releases straight-line and clears deferred on credit note', { skip: !dbTestsEnabled }, async () => {
+  const suffix = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const orgId = `org_test_manualrec_${suffix}`;
+  const now = new Date();
+  const day = 86_400_000;
+  const periodStart = new Date(Math.floor((now.getTime() - 15 * day) / 1000) * 1000);
+  const periodEnd = new Date(Math.floor((now.getTime() + 15 * day) / 1000) * 1000);
+  try {
+    await pool.query(`INSERT INTO organizations (id, slug, name, plan_tier) VALUES ($1, $1, 'Manual recognition test', 'pro')`, [orgId]);
+    const draft = await withSystemDb(() => createInvoice({
+      organizationId: orgId,
+      periodStart,
+      periodEnd,
+      items: [{ description: 'Manual service', unitAmountMinor: 10000 }],
+      currency: 'USD',
+      billingCycle: 'monthly',
+    }));
+    // NB: timestamp-without-tz columns round-trip through the session timezone
+    // (UTC+3 here), so assert spans rather than exact instants.
+    assert.ok(draft.servicePeriodStart && Math.abs(draft.servicePeriodStart.getTime() - periodStart.getTime()) < 12 * 3_600_000, 'explicit service period is persisted on the invoice');
+
+    const issued = await withSystemDb(() => issueInvoice(draft.id));
+    assert.equal(issued.status, 'issued');
+    const scheduleRows = await pool.query(
+      `SELECT subscription_id, total_deferred_minor::text AS total, recognized_minor::text AS recognized, period_start, period_end, status
+       FROM revenue_recognition_schedules WHERE invoice_id = $1`,
+      [draft.id],
+    );
+    assert.equal(scheduleRows.rows.length, 1, 'issuing a manual invoice creates its recognition schedule');
+    assert.equal(scheduleRows.rows[0].subscription_id, null, 'manual schedules have no subscription');
+    assert.equal(scheduleRows.rows[0].total, '10000');
+    const scheduleSpan = new Date(scheduleRows.rows[0].period_end).getTime() - new Date(scheduleRows.rows[0].period_start).getTime();
+    assert.equal(scheduleSpan, periodEnd.getTime() - periodStart.getTime(), 'schedule spans the explicit service period');
+
+    await withSystemDb(() => recordPayment({ invoiceId: draft.id, amountMinor: Number(issued.amountMinor), providerReference: `manual-pay-${suffix}` }));
+    const recognizedNow = await withSystemDb(() => processDueRevenueRecognition(new Date(now.getTime() + day)));
+    assert.ok(recognizedNow > 0);
+    const afterRelease = await pool.query(
+      `SELECT total_deferred_minor::text AS total, recognized_minor::text AS recognized FROM revenue_recognition_schedules WHERE invoice_id = $1`,
+      [draft.id],
+    );
+    const recognizedMinor = Number(afterRelease.rows[0].recognized);
+    assert.ok(recognizedMinor > 4000 && recognizedMinor < 6500, `about half the 30-day period elapsed, recognized=${recognizedMinor}`);
+    const revenueLedger = await pool.query(
+      `SELECT COALESCE(SUM(credit_minor),0)::text AS credited FROM financial_ledger_entries
+       WHERE organization_id = $1 AND account = 'subscription_revenue'`,
+      [orgId],
+    );
+    assert.equal(revenueLedger.rows[0].credited, String(recognizedMinor), 'release posts subscription_revenue credit');
+
+    const note = await withSystemDb(() => issueCreditNote({ invoiceId: draft.id, amountMinor: 2000, reason: 'Manual service partial refund', sourceRef: `manual-refund-${suffix}` }));
+    assert.equal(Number(note.taxReversedMinor), 0);
+    assert.equal(Number(note.deferredReversedMinor), 2000, 'unearned manual-invoice deferred clears first');
+    assert.equal(Number(note.revenueReversedMinor), 0);
+    const afterNote = await pool.query(
+      `SELECT total_deferred_minor::text AS total, recognized_minor::text AS recognized FROM revenue_recognition_schedules WHERE invoice_id = $1`,
+      [draft.id],
+    );
+    assert.equal(afterNote.rows[0].total, '8000');
+    assert.equal(Number(afterNote.rows[0].recognized), recognizedMinor);
+
+    // Legacy draft without explicit period columns: annual cycle fallback.
+    const legacyInvoiceId = `inv_test_manualrec_legacy_${suffix}`;
+    await pool.query(
+      `INSERT INTO invoices (id, organization_id, invoice_number, amount_usd, currency, amount_minor, plan_name, billing_cycle, status, period_label, subtotal_minor, is_demo)
+       VALUES ($1, $2, $3, 120, 'USD', 12000, 'Legacy manual', 'annual', 'draft', 'legacy', 12000, false)`,
+      [legacyInvoiceId, orgId, `INV-TEST-MANUALREC-${suffix}`],
+    );
+    await withSystemDb(() => issueInvoice(legacyInvoiceId));
+    const legacySchedule = await pool.query(
+      `SELECT total_deferred_minor::text AS total, period_start, period_end FROM revenue_recognition_schedules WHERE invoice_id = $1`,
+      [legacyInvoiceId],
+    );
+    assert.equal(legacySchedule.rows[0].total, '12000');
+    const spanDays = (new Date(legacySchedule.rows[0].period_end).getTime() - new Date(legacySchedule.rows[0].period_start).getTime()) / day;
+    assert.ok(spanDays >= 364 && spanDays <= 367, `annual fallback spans ~12 months, got ${spanDays}d`);
   } finally {
     await cleanupOrganization(orgId);
   }

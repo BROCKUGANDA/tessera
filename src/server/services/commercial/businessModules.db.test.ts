@@ -623,6 +623,7 @@ test('checkout verify settles a marketplace purchase once even if the listing is
 
 async function cleanupBillingVerifyFixture(orgId: string, ids: { creditPackageId: string | null; marketplaceListingId: string | null }): Promise<void> {
   for (const table of [
+    'revenue_recognition_schedules',
     'credit_transactions',
     'credit_recognition_schedules',
     'financial_ledger_entries',
