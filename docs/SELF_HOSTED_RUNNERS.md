@@ -1,29 +1,94 @@
-# Self-Hosted Runners (OVH / Hetzner VPS)
+# Self-Hosted GitHub Actions Runner (UpCloud)
 
-Tessera uses a self-hosted GitHub Actions runner on a VPS for deployment and
-heavy workloads. Any OVH or Hetzner VPS running Ubuntu 22.04+ works.
+Tessera's CI runs on a self-hosted GitHub Actions runner hosted on UpCloud.
+Production deployment remains on Render (auto-deploy from `main`); the runner is
+only for CI and heavy verification jobs.
 
-## Provision a VPS
-1. Create a VPS (minimum 2 vCPU / 4 GB RAM) on OVH or Hetzner.
-2. Point a DNS A record (e.g. `runner.tessera.example`) to the VPS IP.
-3. SSH in as root.
+## Current runner
 
-## Install the runner
-```bash
-sudo apt-get update && sudo apt-get install -y curl
-export RUNNER_TOKEN=<token from GitHub Settings -> Actions -> Runners -> New self-hosted runner>
-export REPO_URL=https://github.com/<org>/tessera
-curl -O https://raw.githubusercontent.com/<org>/tessera/main/scripts/setup-self-hosted-runner.sh
-sudo bash setup-self-hosted-runner.sh
+| Item | Value |
+| --- | --- |
+| UpCloud zone | `de-fra1` |
+| Host | `ubuntu-4cpu-8gb-de-fra1` (`94.237.102.243`) |
+| Size | 4 vCPU / 8 GB RAM / 100 GB disk |
+| OS | Ubuntu 26.04 LTS |
+| Runner name | `tessera-upcloud-1` |
+| Labels | `self-hosted`, `linux`, `upcloud`, `tessera` |
+| Runner user | `runner` (non-root) |
+| Runner directory | `/opt/actions-runner` |
+| Service | `actions.runner.BROCKUGANDA-tessera.tessera-upcloud-1.service` |
+| Preinstalled | Node 22, npm, git, PostgreSQL 18, Redis, Caddy |
+
+The host also serves other applications, so CI must not stop or reconfigure
+those services and must not use their databases. The current CI jobs run
+without a database (`TESSERA_DB_TESTS` is unset, so DB-gated tests skip). Any
+future DB-gated or commercial E2E job should use its own isolated test database
+on this host (e.g. a dedicated `tessera_ci` database and role), never an existing
+application database.
+
+## Install or reinstall the runner
+
+1. On a machine with repository admin access, create a short-lived registration
+   token (never commit it or store it in the repo):
+
+   ```bash
+   gh api -X POST repos/BROCKUGANDA/tessera/actions/runners/registration-token \
+     --jq .token
+   ```
+
+   You can also use GitHub → Settings → Actions → Runners → New self-hosted runner.
+
+2. SSH to the UpCloud host as `root` and run the setup script with the token:
+
+   ```bash
+   RUNNER_TOKEN='<registration-token>' \
+   REPO_URL='https://github.com/BROCKUGANDA/tessera' \
+   bash scripts/setup-self-hosted-runner.sh
+   ```
+
+   The script installs missing runner dependencies (`curl`, `tar`, `git`,
+   `libicu-dev`), creates the non-root `runner` user, downloads runner
+   `v2.339.1`, configures it with labels `upcloud,tessera`, and installs/starts
+   the systemd service.
+
+3. Verify the runner is online and idle:
+
+   ```bash
+   gh api repos/BROCKUGANDA/tessera/actions/runners \
+     --jq '.runners[] | {name, status, busy, labels: [.labels[].name]}'
+   ```
+
+   The `actions-runner` registration token expires quickly; it is only needed
+   for `config.sh` and is not the same as a GitHub PAT.
+
+## CI workflow
+
+`.github/workflows/ci.yml` targets:
+
+```yaml
+runs-on: [self-hosted, linux, upcloud, tessera]
 ```
 
-## GitHub configuration
-- Settings → Actions → Runners → New self-hosted runner → copy token.
-- Add repository secret `RUNNER_TOKEN` (rotated regularly).
-- The deploy workflow (`.github/workflows/deploy.yml`) targets `runs-on: [self-hosted, linux, tessera]`.
+`lint-and-test` runs secret scan, typecheck, tests and build; `security-scan`
+runs `npm audit` and the SBOM step. Deployment stays with Render; do not add a
+runner-based deploy unless the deployment model changes.
 
-## Security
-- Runner runs as non-root `runner` user.
-- Restrict inbound firewall to SSH + HTTPS only.
-- Enable unattended-upgrades.
-- Rotate runner token quarterly.
+## Operations
+
+```bash
+systemctl status 'actions.runner.BROCKUGANDA-tessera.tessera-upcloud-1.service'
+journalctl -u 'actions.runner.BROCKUGANDA-tessera.tessera-upcloud-1.service' -f
+sudo -u runner /opt/actions-runner/run.sh --once   # foreground diagnostics after stopping the service
+```
+
+- To rotate the registration token, generate a new one and rerun the setup
+  script; it removes the old configuration and re-registers with `--replace`.
+- The host firewall allows inbound SSH, HTTP and HTTPS only; the runner needs
+  outbound HTTPS to GitHub and npm/PyPI-style registries. Do not open runner
+  ports inbound.
+- Keep the runner user unprivileged. Avoid checking secrets into the workspace;
+  use repository/organization secrets and environment protection for any
+  sensitive jobs.
+- GitHub Actions must be enabled for the repository (`Settings → Actions →
+  General`) and the GitHub account must not be billing-locked; otherwise queued
+  workflow runs do not start even when the runner is online.
