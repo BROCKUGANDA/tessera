@@ -5,6 +5,7 @@ import clsx from 'clsx';
 import { apiJson } from '../../lib/firebase';
 import { BILLING_PLANS, CURRENCIES, PUBLIC_PLAN_KEYS, formatCurrencyMinor, type CurrencyCode, type PlanKey } from '../../domain/billingAndTools';
 import { PLAN_FEATURE_MIN_PLAN } from '../../domain/entitlements';
+import { buildReconciliationMismatchCsv } from '../../domain/financeReconciliation';
 import { Alert, Button, Dialog, Field, Input, PageHeader, Select, Skeleton, StatusLine, Surface, Textarea, useToast } from '../../components/ui';
 
 /** Analytics intentionally reports every monetary total in USD cents. */
@@ -2564,6 +2565,16 @@ export function CommercialAdminPage() {
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="min-w-0 break-words font-medium text-ink">{run.provider} · window {dateLabel(run.windowFrom)} → {dateLabel(run.windowTo)} · recorded {dateLabel(run.reconciledAt)}</span>
                   <StatusLine tone={run.reconciled ? 'ok' : 'danger'} label={run.reconciled ? 'reconciled' : 'mismatches'} />
+                  <Button size="sm" variant="secondary" onClick={() => {
+                    const csv = buildReconciliationMismatchCsv(summary);
+                    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+                    const url = URL.createObjectURL(blob);
+                    const link = document.createElement('a');
+                    link.href = url;
+                    link.download = `reconciliation-${run.id}.csv`;
+                    link.click();
+                    URL.revokeObjectURL(url);
+                  }}>Export mismatches CSV</Button>
                 </div>
                 <p>Local settled {run.localSettled} · provider settled {run.remoteSettled} · matched {run.matched} · fees compared {run.feeComparable} · fees unknown {run.feeUnknown}</p>
                 {summary.transfers && (

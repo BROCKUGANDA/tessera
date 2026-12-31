@@ -1,3 +1,5 @@
+import { serializeCsvSafe } from './billingAndTools.ts';
+
 export interface SettlementRecord {
   reference: string;
   status: string;
@@ -128,4 +130,35 @@ export function reconcilePaystackSettlements(
     mismatches,
     reconciled: mismatches.length === 0,
   };
+}
+
+/**
+ * Render a run's mismatches as CSV for finance export. Uses the shared
+ * spreadsheet-safe serializer (formula-prefix neutralization + quoting), so
+ * provider references can never inject formulas into an analyst's sheet.
+ */
+export function buildReconciliationMismatchCsv(summary: {
+  mismatches?: ReadonlyArray<{
+    reference: string;
+    type: string;
+    localAmountMinor?: number;
+    remoteAmountMinor?: number;
+    localCurrency?: string;
+    remoteCurrency?: string;
+    localFeeMinor?: number;
+    remoteFeeMinor?: number;
+  }>;
+}): string {
+  const headers = ['reference', 'type', 'localAmountMinor', 'remoteAmountMinor', 'localCurrency', 'remoteCurrency', 'localFeeMinor', 'remoteFeeMinor'];
+  const rows = (summary.mismatches ?? []).map((mismatch) => [
+    mismatch.reference,
+    mismatch.type,
+    mismatch.localAmountMinor ?? '',
+    mismatch.remoteAmountMinor ?? '',
+    mismatch.localCurrency ?? '',
+    mismatch.remoteCurrency ?? '',
+    mismatch.localFeeMinor ?? '',
+    mismatch.remoteFeeMinor ?? '',
+  ]);
+  return serializeCsvSafe(headers, rows);
 }
