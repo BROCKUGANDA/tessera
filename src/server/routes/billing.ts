@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { Router, type Request, type Response } from 'express';
+import { createSafeRouter } from '../middleware/safeRouter.ts';
 import { and, desc, eq, like, lt, ne, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { firstFieldMessage } from '../zodFriendly.ts';
@@ -603,7 +604,7 @@ const idParamSchema = z.object({
 });
 
 export function createBillingRouter(): Router {
-  const router = Router();
+  const router = createSafeRouter();
 
   router.get('/billing/overview', requireBillingAccess, async (req: AuthedRequest, res) => {
     try {

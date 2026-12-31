@@ -61,6 +61,8 @@ export function RelationshipsPage({ mode }: { mode: 'relationships' | 'opportuni
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [relationships, setRelationships] = useState<RelationshipRecord[]>([]);
+  const [relationshipsTruncated, setRelationshipsTruncated] = useState(false);
+  const [loadingMoreRelationships, setLoadingMoreRelationships] = useState(false);
   const [healthMap, setHealthMap] = useState<Record<string, RelationshipHealth>>({});
   const [opportunities, setOpportunities] = useState<OpportunityRecord[]>([]);
   const [category, setCategory] = useState('all');
@@ -112,10 +114,11 @@ export function RelationshipsPage({ mode }: { mode: 'relationships' | 'opportuni
     try {
       if (mode === 'relationships') {
         const [res, hRes] = await Promise.all([
-          apiJson<{ relationships: RelationshipRecord[] }>('/api/v1/relationships'),
+          apiJson<{ relationships: RelationshipRecord[]; truncated?: boolean }>('/api/v1/relationships'),
           apiJson<{ health: Record<string, RelationshipHealth> }>('/api/v1/relationships/health').catch(() => ({ health: {} })),
         ]);
         setRelationships(res.relationships);
+        setRelationshipsTruncated(Boolean(res.truncated));
         setHealthMap(hRes.health);
       } else {
         const res = await apiJson<{ opportunities: OpportunityRecord[] }>('/api/v1/opportunities');
@@ -131,6 +134,25 @@ export function RelationshipsPage({ mode }: { mode: 'relationships' | 'opportuni
   useEffect(() => {
     void loadData();
   }, [loadData]);
+
+  const loadMoreRelationships = async () => {
+    if (loadingMoreRelationships || !relationshipsTruncated) return;
+    setLoadingMoreRelationships(true);
+    try {
+      const res = await apiJson<{ relationships: RelationshipRecord[]; truncated?: boolean }>(
+        `/api/v1/relationships?limit=100&offset=${relationships.length}`,
+      );
+      setRelationships((prev) => {
+        const seen = new Set(prev.map((row) => row.id));
+        return [...prev, ...res.relationships.filter((row) => !seen.has(row.id))];
+      });
+      setRelationshipsTruncated(Boolean(res.truncated));
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Unable to load more relationships.', 'danger');
+    } finally {
+      setLoadingMoreRelationships(false);
+    }
+  };
 
   const handleSaveRel = async () => {
     if (!selectedRel) return;
@@ -425,6 +447,14 @@ export function RelationshipsPage({ mode }: { mode: 'relationships' | 'opportuni
               </tbody>
             </table>
           </Surface>
+        )}
+
+        {relationshipsTruncated && (
+          <div className="flex justify-center">
+            <Button variant="secondary" loading={loadingMoreRelationships} onClick={() => void loadMoreRelationships()}>
+              Load more relationships
+            </Button>
+          </div>
         )}
 
         <Drawer

@@ -1,6 +1,7 @@
-// Lightweight same-origin API client and session-token storage.
+// Lightweight same-origin API client and cookie-backed session transport.
 // Interactive authentication is handled by first-party email/password auth with
-// signed bearer session tokens; sandbox previews use their own isolated token.
+// signed session cookies; sandbox previews use their own isolated memory token.
+import { backoffDelayMs } from '../domain/backoff';
 
 let sandboxTokenMemory: string | null = null;
 
@@ -12,34 +13,47 @@ export function getSandboxToken(): string | null {
   return sandboxTokenMemory;
 }
 
-const SESSION_TOKEN_KEY = 'tessera_session_token';
-let sessionTokenMemory: string | null = null;
-
-export function setSsoSessionToken(token: string | null): void {
-  sessionTokenMemory = token;
-  try {
-    if (token) window.sessionStorage.setItem(SESSION_TOKEN_KEY, token);
-    else window.sessionStorage.removeItem(SESSION_TOKEN_KEY);
-  } catch {
-    // Storage restricted: memory-only fallback.
-  }
-}
-
-export function getSsoSessionToken(): string | null {
-  if (sessionTokenMemory) return sessionTokenMemory;
-  try {
-    sessionTokenMemory = window.sessionStorage.getItem(SESSION_TOKEN_KEY);
-  } catch {
-    sessionTokenMemory = null;
-  }
-  return sessionTokenMemory;
-}
-
 export async function logOut(): Promise<void> {
-  // B-10/G-04: revoke the server session while the bearer token is still present.
+  // B-10/G-04: revoke the server session; the server also clears the session cookie.
   await apiFetch('/api/v1/auth/logout', { method: 'POST' }).catch(() => undefined);
   setSandboxToken(null);
-  setSsoSessionToken(null);
+}
+
+function retryableClientStatus(status: number): boolean {
+  return status === 408 || status === 425 || status === 429 || (status >= 500 && status <= 599);
+}
+
+function retryAfterMs(response: Response): number {
+  const raw = response.headers.get('Retry-After');
+  if (!raw) return 0;
+  const seconds = Number(raw);
+  if (!Number.isFinite(seconds) || seconds <= 0) return 0;
+  return Math.min(5_000, Math.floor(seconds * 1_000));
+}
+
+function abortError(): Error {
+  const error = new Error('The operation was aborted.');
+  error.name = 'AbortError';
+  return error;
+}
+
+function wait(ms: number, signal?: AbortSignal | null): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(abortError());
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(abortError());
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
 }
 
 export async function apiFetch(input: string, init: RequestInit = {}): Promise<Response> {
@@ -50,12 +64,28 @@ export async function apiFetch(input: string, init: RequestInit = {}): Promise<R
 
   if (sandboxTokenMemory) {
     headers.set('Authorization', `Bearer ${sandboxTokenMemory}`);
-  } else {
-    const sessionToken = getSsoSessionToken();
-    if (sessionToken) headers.set('Authorization', `Bearer ${sessionToken}`);
   }
 
-  return fetch(input, { ...init, headers, credentials: init.credentials ?? 'same-origin' });
+  const method = (init.method || 'GET').toUpperCase();
+  const canRetry = method === 'GET' || method === 'HEAD';
+  const attempts = canRetry ? 3 : 1;
+  const requestInit: RequestInit = { ...init, headers, credentials: init.credentials ?? 'same-origin' };
+
+  let lastError: unknown;
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    if (init.signal?.aborted) throw abortError();
+    try {
+      const response = await fetch(input, requestInit);
+      if (!canRetry || attempt >= attempts || !retryableClientStatus(response.status)) return response;
+      const delay = Math.max(backoffDelayMs(attempt, 250, 2000), retryAfterMs(response));
+      await wait(delay, init.signal);
+    } catch (error) {
+      lastError = error;
+      if ((error as Error)?.name === 'AbortError' || !canRetry || attempt >= attempts) throw error;
+      await wait(backoffDelayMs(attempt, 250, 2000), init.signal);
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error('Request failed.');
 }
 
 export async function apiJson<T>(input: string, init: RequestInit = {}): Promise<T> {

@@ -1,9 +1,11 @@
+import { APP_VERSION } from '../version.ts';
+
 export function buildOpenApiSpec() {
   return {
     openapi: '3.1.0',
     info: {
       title: 'Tessera Relationship Intelligence API',
-      version: '1.0.0',
+      version: APP_VERSION,
       description:
         'Enterprise agentic relationship intelligence and mutual-consent introduction infrastructure by AI Azimara.',
     },
@@ -14,7 +16,13 @@ export function buildOpenApiSpec() {
           type: 'http',
           scheme: 'bearer',
           bearerFormat: 'JWT',
-          description: 'Firebase Auth ID token (real workspaces) or ephemeral HMAC sandbox token (demo workspace).',
+          description: 'Tessera session JWT for API clients, or ephemeral HMAC sandbox token (demo workspace).',
+        },
+        cookieAuth: {
+          type: 'apiKey',
+          in: 'cookie',
+          name: 'tessera_session',
+          description: 'HttpOnly browser session cookie issued after password or passkey sign-in.',
         },
       },
     },

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { Check, CheckCheck, ExternalLink, KeyRound, MailCheck, Shield, Trash2 } from 'lucide-react';
 import { apiJson } from '../../lib/firebase';
 import { useAuth } from '../../lib/auth';
@@ -30,12 +30,15 @@ export function NotificationsPage() {
   const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState<'all' | 'unread'>('all');
   const [markingAll, setMarkingAll] = useState(false);
+  const [truncated, setTruncated] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await apiJson<{ notifications: NotificationItem[] }>('/api/v1/notifications');
+      const res = await apiJson<{ notifications: NotificationItem[]; truncated?: boolean }>('/api/v1/notifications');
       setItems(res.notifications);
+      setTruncated(Boolean(res.truncated));
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load notifications.');
     } finally {
@@ -46,6 +49,25 @@ export function NotificationsPage() {
   useEffect(() => {
     void load();
   }, [load]);
+
+  const loadMore = async () => {
+    if (loadingMore || !truncated) return;
+    setLoadingMore(true);
+    try {
+      const res = await apiJson<{ notifications: NotificationItem[]; truncated?: boolean }>(
+        `/api/v1/notifications?limit=50&offset=${items.length}`,
+      );
+      setItems((prev) => {
+        const seen = new Set(prev.map((row) => row.id));
+        return [...prev, ...res.notifications.filter((row) => !seen.has(row.id))];
+      });
+      setTruncated(Boolean(res.truncated));
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Unable to load more notifications.', 'danger');
+    } finally {
+      setLoadingMore(false);
+    }
+  };
 
 
   const markRead = async (id: string) => {
@@ -150,6 +172,13 @@ export function NotificationsPage() {
           })}
         </Surface>
       )}
+      {truncated && (
+        <div className="flex justify-center">
+          <Button variant="secondary" loading={loadingMore} onClick={() => void loadMore()}>
+            Load more notifications
+          </Button>
+        </div>
+      )}
     </div>
   );
 }
@@ -163,9 +192,10 @@ interface SessionRow {
 }
 
 export function SettingsPage() {
-  const { me, refreshMe } = useAuth();
+  const { me, refreshMe, signOutAll } = useAuth();
   const { theme, setTheme } = useTheme();
   const { pushToast } = useToast();
+  const navigate = useNavigate();
   const [prefs, setPrefs] = useState<NotificationPrefs>(
     me?.notificationPreferences ?? {
       introProposals: true,
@@ -410,6 +440,10 @@ export function SettingsPage() {
       await apiJson(`/api/v1/me/sessions/${id}`, { method: 'DELETE' });
       setSessions((prev) => prev.map((s) => (s.id === id ? { ...s, revoked: true } : s)));
       pushToast('Session revoked.', 'ok');
+      if (id === me?.session?.id) {
+        await signOutAll();
+        navigate('/auth/sign-in', { replace: true });
+      }
     } catch {
       pushToast('Unable to revoke session.', 'danger');
     }
@@ -514,12 +548,13 @@ export function SettingsPage() {
             <div className="divide-y divide-line border-t border-line">
               {sessions.map((s) => (
                 <div key={s.id} className="flex flex-wrap items-center justify-between gap-3 py-3 text-xs">
-                  <div className="space-y-0.5">
-                    <p className="font-medium text-ink">{s.deviceLabel || 'Web browser'}</p>
-                    <MetaLine items={[`Last seen ${formatDateTime(s.lastSeenAt)}`, `Expires ${formatDateTime(s.expiresAt)}`]} />
-                  </div>
-                  <div className="flex items-center gap-3">
-                    <StatusLine tone={s.revoked ? 'neutral' : 'ok'} label={s.revoked ? 'Revoked' : 'Active'} />
+                   <div className="space-y-0.5">
+                     <p className="font-medium text-ink">{s.deviceLabel || 'Web browser'}</p>
+                     <MetaLine items={[`Last seen ${formatDateTime(s.lastSeenAt)}`, `Expires ${formatDateTime(s.expiresAt)}`]} />
+                   </div>
+                   <div className="flex items-center gap-3">
+                     <StatusLine tone={s.revoked ? 'neutral' : 'ok'} label={s.revoked ? 'Revoked' : s.id === me?.session?.id ? 'Current' : 'Active'} />
+                     {s.id === me?.session?.id && <StatusLine tone="blind" label="This device" />}
                     {!s.revoked && (
                       <Button size="sm" variant="ghost" onClick={() => revokeSession(s.id)}>
                         Revoke

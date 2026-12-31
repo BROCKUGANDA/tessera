@@ -76,6 +76,14 @@ export interface BillingAccess {
   upgradeRequired: boolean;
 }
 
+export interface SessionInfo {
+  id: string;
+  authMethod: string;
+  deviceLabel: string;
+  expiresAt: string;
+  lastSeenAt: string;
+}
+
 export interface MeResponse {
   actor: ActorContext;
   user: UserRecord | null;
@@ -85,6 +93,7 @@ export interface MeResponse {
   unreadNotifications: number;
   aiConfigured: boolean;
   billingAccess?: BillingAccess;
+  session: SessionInfo | null;
 }
 
 export interface IntentExclusion {

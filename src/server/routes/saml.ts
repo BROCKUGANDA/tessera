@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import express from 'express';
 import { Router } from 'express';
+import { createSafeRouter } from '../middleware/safeRouter.ts';
 import { SAML } from '@node-saml/node-saml';
 import { eq, and } from 'drizzle-orm';
 import { db, bypassScope } from '../../db/index.ts';
@@ -16,7 +17,7 @@ function getAppOrigin(req: any): string {
 }
 
 export function createSamlRouter(): Router {
-  const router = Router();
+  const router = createSafeRouter();
   router.use(express.urlencoded({ extended: false }));
 
   async function loadConfig(orgId: string) {

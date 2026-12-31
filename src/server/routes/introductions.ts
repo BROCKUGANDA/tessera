@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { Router, type Response } from 'express';
+import { createSafeRouter } from '../middleware/safeRouter.ts';
 import { and, asc, desc, eq, inArray, isNull, ne, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { firstFieldMessage } from '../zodFriendly.ts';
@@ -87,7 +88,7 @@ async function participantRoleFor(
 }
 
 export function createIntroductionsRouter(): Router {
-  const router = Router();
+  const router = createSafeRouter();
 
   /** Distinct deliverable participant emails (skips synthetic/example addresses). */
   async function participantEmails(proposalId: string): Promise<string[]> {

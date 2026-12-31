@@ -1,5 +1,6 @@
 
 import { Router, type Response } from 'express';
+import { createSafeRouter } from '../middleware/safeRouter.ts';
 import { eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { firstFieldMessage } from '../zodFriendly.ts';
@@ -24,7 +25,7 @@ function mfaUnconfigured(res: Response): void {
 }
 
 export function createMfaRouter(): Router {
-  const router = Router();
+  const router = createSafeRouter();
 
   // GET /api/v1/me/mfa/status — enrollment state for the signed-in actor (no secret material)
   router.get('/me/mfa/status', async (req: AuthedRequest, res) => {

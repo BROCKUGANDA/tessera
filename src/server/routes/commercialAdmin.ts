@@ -1,10 +1,12 @@
 import crypto from 'node:crypto';
 import { Router } from 'express';
-import { desc, eq } from 'drizzle-orm';
+import { createSafeRouter } from '../middleware/safeRouter.ts';
+import { asc, desc, eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { db, platformQuery } from '../../db/index.ts';
 import * as s from '../../db/schema.ts';
 import { requireRole, type AuthedRequest } from '../middleware/auth.ts';
+import { parsePageQuery } from '../pagination.ts';
 import { appendAuditEvent } from '../services/audit.ts';
 import { verifyMfaStepUpCode } from '../services/mfaStepUp.ts';
 import { createPlanVersion, listPublicPlans } from '../services/commercial/catalog.ts';
@@ -35,31 +37,36 @@ async function requireStepUp(req: AuthedRequest, res: { status: (code: number) =
 }
 
 export function createCommercialAdminRouter(): Router {
-  const router = Router();
+  const router = createSafeRouter();
 
   router.get('/platform/commercial/overview', requireRole('platform_admin'), async (req: AuthedRequest, res) => {
     await platformQuery(async () => {
       try {
         const actor = req.actor!;
+        const page = parsePageQuery(req.query, { defaultLimit: 50, maxLimit: 200 });
+        if (!page.ok) {
+          res.status(400).json({ error: page.error });
+          return;
+        }
         const [plans, versions, subs, invoices, wallets, dunning, ledger, webhooks, packages, taxes, coupons, adjustments, enterpriseContracts, partners, marketplaceListings, partnerCommissions, partnerPayouts, marketplacePurchases] = await Promise.all([
           db.select().from(s.plans).orderBy(s.plans.sortOrder),
           db.select().from(s.planVersions).orderBy(desc(s.planVersions.createdAt)),
-          db.select().from(s.subscriptions).orderBy(desc(s.subscriptions.updatedAt)).limit(200),
-          db.select().from(s.invoices).orderBy(desc(s.invoices.issuedAt)).limit(200),
-          db.select().from(s.creditWallets),
-          db.select().from(s.dunningAttempts).orderBy(desc(s.dunningAttempts.scheduledAt)).limit(200),
-          db.select().from(s.financialLedgerEntries).orderBy(desc(s.financialLedgerEntries.createdAt)).limit(200),
-          db.select().from(s.webhookEvents).orderBy(desc(s.webhookEvents.createdAt)).limit(200),
+          db.select().from(s.subscriptions).orderBy(desc(s.subscriptions.updatedAt)).limit(page.limit).offset(page.offset),
+          db.select().from(s.invoices).orderBy(desc(s.invoices.issuedAt)).limit(page.limit).offset(page.offset),
+          db.select().from(s.creditWallets).orderBy(asc(s.creditWallets.organizationId)).limit(page.limit).offset(page.offset),
+          db.select().from(s.dunningAttempts).orderBy(desc(s.dunningAttempts.scheduledAt)).limit(page.limit).offset(page.offset),
+          db.select().from(s.financialLedgerEntries).orderBy(desc(s.financialLedgerEntries.createdAt)).limit(page.limit).offset(page.offset),
+          db.select().from(s.webhookEvents).orderBy(desc(s.webhookEvents.createdAt)).limit(page.limit).offset(page.offset),
           db.select().from(s.creditPackages).orderBy(s.creditPackages.sortOrder),
           db.select().from(s.taxConfigurations).orderBy(desc(s.taxConfigurations.effectiveFrom)),
           db.select().from(s.promoCodes).orderBy(desc(s.promoCodes.createdAt)),
-          db.select().from(s.billingAdjustments).orderBy(desc(s.billingAdjustments.createdAt)).limit(200),
-          db.select().from(s.enterpriseContracts).orderBy(desc(s.enterpriseContracts.createdAt)).limit(200),
-          db.select().from(s.partnerAccounts).orderBy(desc(s.partnerAccounts.createdAt)).limit(200),
-          db.select().from(s.marketplaceListings).orderBy(desc(s.marketplaceListings.createdAt)).limit(200),
-          db.select().from(s.partnerCommissions).orderBy(desc(s.partnerCommissions.accruedAt)).limit(200),
-          db.select().from(s.partnerPayouts).orderBy(desc(s.partnerPayouts.createdAt)).limit(200),
-          db.select().from(s.marketplacePurchases).orderBy(desc(s.marketplacePurchases.createdAt)).limit(200),
+          db.select().from(s.billingAdjustments).orderBy(desc(s.billingAdjustments.createdAt)).limit(page.limit).offset(page.offset),
+          db.select().from(s.enterpriseContracts).orderBy(desc(s.enterpriseContracts.createdAt)).limit(page.limit).offset(page.offset),
+          db.select().from(s.partnerAccounts).orderBy(desc(s.partnerAccounts.createdAt)).limit(page.limit).offset(page.offset),
+          db.select().from(s.marketplaceListings).orderBy(desc(s.marketplaceListings.createdAt)).limit(page.limit).offset(page.offset),
+          db.select().from(s.partnerCommissions).orderBy(desc(s.partnerCommissions.accruedAt)).limit(page.limit).offset(page.offset),
+          db.select().from(s.partnerPayouts).orderBy(desc(s.partnerPayouts.createdAt)).limit(page.limit).offset(page.offset),
+          db.select().from(s.marketplacePurchases).orderBy(desc(s.marketplacePurchases.createdAt)).limit(page.limit).offset(page.offset),
         ]);
         const publicPlans = await listPublicPlans();
         res.json({
@@ -84,6 +91,7 @@ export function createCommercialAdminRouter(): Router {
           marketplacePurchases,
           provider: { paystackConfigured: isPaystackConfigured(), paystackMode: getPaystackMode() },
           actor: { id: actor.userId, displayName: actor.displayName },
+          pagination: { limit: page.limit, offset: page.offset },
         });
       } catch (err) {
         console.error('GET /platform/commercial/overview failed:', err instanceof Error ? err.message : err);

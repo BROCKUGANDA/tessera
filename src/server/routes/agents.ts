@@ -1,12 +1,14 @@
 import { friendlyReason } from './introductions.ts';
 import crypto from 'node:crypto';
 import { Router } from 'express';
+import { createSafeRouter } from '../middleware/safeRouter.ts';
 import { and, desc, eq, inArray, ne, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { firstFieldMessage } from '../zodFriendly.ts';
 import { db } from '../../db/index.ts';
 import * as s from '../../db/schema.ts';
 import { requireRole, type AuthedRequest } from '../middleware/auth.ts';
+import { pageMeta, parsePageQuery } from '../pagination.ts';
 import { clampAutonomyLevel, evaluatePolicy } from '../../domain/policyEngine.ts';
 import { validateExternalUrl } from '../../domain/securityGuards.ts';
 import { appendAuditEvent } from '../services/audit.ts';
@@ -18,7 +20,7 @@ import { dispatchA2ADiscovery } from '../services/a2aGateway.ts';
 import { MCP_TOOL_CATALOG, executeMcpTool } from '../services/mcpLayer.ts';
 
 export function createAgentsRouter(): Router {
-  const router = Router();
+  const router = createSafeRouter();
 
   const idField = z.string().min(1).max(256).regex(/^[^\x00-\x1F\x7F]+$/);
 
@@ -26,23 +28,54 @@ export function createAgentsRouter(): Router {
   router.get('/agents', async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
-      const orgAgentIdRows = await db
-        .select({ id: s.agents.id })
-        .from(s.agents)
-        .where(eq(s.agents.organizationId, actor.organizationId));
-      const orgAgentIds = orgAgentIdRows.map((r) => r.id);
-      const [agentRows, authRows, taskRows, memRows] = await Promise.all([
-        db.select().from(s.agents).where(eq(s.agents.organizationId, actor.organizationId)),
+      const page = parsePageQuery(req.query, { defaultLimit: 50, maxLimit: 200 });
+      const taskPage = parsePageQuery({ limit: req.query['taskLimit'], offset: req.query['offset'] }, { defaultLimit: 20, maxLimit: 100 });
+      const memoryPage = parsePageQuery({ limit: req.query['memoryLimit'], offset: req.query['offset'] }, { defaultLimit: 50, maxLimit: 200 });
+      const invalid = !page.ok ? page : !taskPage.ok ? taskPage : !memoryPage.ok ? memoryPage : null;
+      if (invalid) {
+        res.status(400).json({ error: invalid.error });
+        return;
+      }
+      if (!page.ok || !taskPage.ok || !memoryPage.ok) return;
+      const orgId = actor.organizationId;
+      const [agentRows, taskRows, memRows, agentCount, taskCount, memoryCount] = await Promise.all([
+        db
+          .select()
+          .from(s.agents)
+          .where(eq(s.agents.organizationId, orgId))
+          .orderBy(desc(s.agents.createdAt), desc(s.agents.id))
+          .limit(page.limit)
+          .offset(page.offset),
+        db
+          .select()
+          .from(s.agentTasks)
+          .where(eq(s.agentTasks.organizationId, orgId))
+          .orderBy(desc(s.agentTasks.createdAt), desc(s.agentTasks.id))
+          .limit(taskPage.limit)
+          .offset(taskPage.offset),
+        // Private memories strictly belong to their owner!
+        db
+          .select()
+          .from(s.agentMemories)
+          .where(and(eq(s.agentMemories.organizationId, orgId), eq(s.agentMemories.userId, actor.userId)))
+          .orderBy(desc(s.agentMemories.createdAt), desc(s.agentMemories.id))
+          .limit(memoryPage.limit)
+          .offset(memoryPage.offset),
+        db.select({ total: sql<number>`count(*)` }).from(s.agents).where(eq(s.agents.organizationId, orgId)),
+        db.select({ total: sql<number>`count(*)` }).from(s.agentTasks).where(eq(s.agentTasks.organizationId, orgId)),
+        db
+          .select({ total: sql<number>`count(*)` })
+          .from(s.agentMemories)
+          .where(and(eq(s.agentMemories.organizationId, orgId), eq(s.agentMemories.userId, actor.userId))),
+      ]);
+      const orgAgentIds = agentRows.map((row) => row.id);
+      const authRows =
         orgAgentIds.length > 0
-          ? db
+          ? await db
               .select()
               .from(s.agentAuthorizations)
               .where(inArray(s.agentAuthorizations.agentId, orgAgentIds))
-          : [],
-        db.select().from(s.agentTasks).where(eq(s.agentTasks.organizationId, actor.organizationId)).orderBy(desc(s.agentTasks.createdAt)).limit(30),
-        // Private memories strictly belong to their owner!
-        db.select().from(s.agentMemories).where(and(eq(s.agentMemories.organizationId, actor.organizationId), eq(s.agentMemories.userId, actor.userId))).orderBy(desc(s.agentMemories.createdAt)),
-      ]);
+          : [];
       const authByAgent = new Map<string, typeof authRows>();
       for (const a of authRows) {
         const list = authByAgent.get(a.agentId) ?? [];
@@ -54,6 +87,11 @@ export function createAgentsRouter(): Router {
         agents: agentRows.map((a) => ({ ...a, authorizations: authByAgent.get(a.id) ?? [] })),
         tasks: taskRows.map((t) => ({ ...t, agentName: nameMap.get(t.agentId) || 'Agent' })),
         memories: memRows,
+        pagination: {
+          agents: pageMeta(Number(agentCount[0]?.total ?? 0), page.limit, page.offset, agentRows.length),
+          tasks: pageMeta(Number(taskCount[0]?.total ?? 0), taskPage.limit, taskPage.offset, taskRows.length),
+          memories: pageMeta(Number(memoryCount[0]?.total ?? 0), memoryPage.limit, memoryPage.offset, memRows.length),
+        },
       });
     } catch {
       res.status(500).json({ error: 'Unable to load agent registry.' });

@@ -16,11 +16,11 @@ import {
   allowSandbox,
   correlationMiddleware,
   requireAuth,
-  requireOrgAdmin,
-  requirePlatformAdmin,
   mintSandboxToken,
   type AuthedRequest,
 } from './src/server/middleware/auth.ts';
+import { requireAdminSurface } from './src/server/middleware/adminGate.ts';
+import { API_VERSION, APP_VERSION, RELEASE_COMMIT } from './src/server/version.ts';
 import { tenantScope, applyTenant } from './src/db/tenant.ts';
 import { securityHeaders, rateLimit } from './src/server/middleware/rateLimit.ts';
 import { requestMetrics } from './src/server/middleware/metrics.ts';
@@ -193,6 +193,11 @@ async function start() {
     next();
   });
   app.use(correlationMiddleware);
+  app.use((_req, res, next) => {
+    res.setHeader('X-Tessera-API-Version', API_VERSION);
+    res.setHeader('X-Tessera-Release', APP_VERSION);
+    next();
+  });
   // Ephemeral in-memory HTTP request counter by route pattern (Prometheus counter source).
   app.use(requestMetrics());
   // Per-request tenant-scoped DB client wrapper (checked-out pg.Client per request).
@@ -227,6 +232,11 @@ async function start() {
     next();
   });
 
+  app.get('/api/version', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ apiVersion: API_VERSION, appVersion: APP_VERSION, commit: RELEASE_COMMIT });
+  });
+
   // Health probe (lazy DB query ONLY when explicitly hit)
   app.get('/api/health', async (_req, res) => {
     try {
@@ -234,6 +244,9 @@ async function start() {
       res.json({
         status: 'ok',
         service: 'tessera-platform',
+        version: APP_VERSION,
+        apiVersion: API_VERSION,
+        commit: RELEASE_COMMIT,
         timestamp: new Date().toISOString(),
         uptimeSeconds: Math.floor(process.uptime()),
         database: 'connected',
@@ -244,6 +257,9 @@ async function start() {
       res.status(503).json({
         status: 'degraded',
         service: 'tessera-platform',
+        version: APP_VERSION,
+        apiVersion: API_VERSION,
+        commit: RELEASE_COMMIT,
         timestamp: new Date().toISOString(),
         database: 'unavailable',
       });
@@ -572,9 +588,9 @@ async function start() {
       next();
       return;
     }
-    requireOrgAdmin(req, res, next);
+    requireAdminSurface('org')(req, res, next);
   });
-  app.use('/api/v1/platform', requireAuthScoped, requirePlatformAdmin);
+  app.use('/api/v1/platform', requireAuthScoped, requireAdminSurface('platform'));
 
   // Tenant lock gate: suspended / pending-deletion tenants keep read/export
   // access but every write is refused with 423 TENANT_LOCKED.

@@ -8,8 +8,24 @@ import { emitWebhookEvent } from './webhookDispatcher.ts';
 import { fireAndForget, sendBillingReceiptEmail, sendFounderBillingEventEmail } from './email.ts';
 import { currentPeriodLabel, syncSeatsUsed, syncUsageLimits } from './entitlements.ts';
 import { PLAN_RETENTION_DAY_CAPS, clampRetentionDays, planRetentionCapDays } from '../../domain/entitlements.ts';
+import { isRetryableHttpStatus, withRetry } from './retry.ts';
 
 const PAYSTACK_API_BASE = 'https://api.paystack.co';
+
+async function fetchPaystackRead(url: string, init: RequestInit = {}): Promise<Response> {
+  return withRetry(
+    async () => {
+      const resp = await fetch(url, { ...init, signal: AbortSignal.timeout(12_000) });
+      if (isRetryableHttpStatus(resp.status)) {
+        const error = new Error(`Paystack temporarily unavailable (${resp.status}).`) as Error & { status?: number };
+        error.status = resp.status;
+        throw error;
+      }
+      return resp;
+    },
+    { attempts: 3, baseDelayMs: 250, maxDelayMs: 2000 },
+  );
+}
 
 export function getPaystackSecret(): string {
   return (process.env['PAYSTACK_SECRET_KEY'] || '').trim();
@@ -95,7 +111,7 @@ interface PaystackPlanRow { name?: string; plan_code?: string; amount?: number }
 async function lookupPaystackPlanByAmount(name: string, amountMinor: number, secret: string): Promise<string | null> {
   let page = 1;
   for (;;) {
-    const resp = await fetch(`${PAYSTACK_API_BASE}/plan?perPage=100&page=${page}`, { headers: { Authorization: `Bearer ${secret}` }, signal: AbortSignal.timeout(12_000) });
+    const resp = await fetchPaystackRead(`${PAYSTACK_API_BASE}/plan?perPage=100&page=${page}`, { headers: { Authorization: `Bearer ${secret}` } });
     const json = (await resp.json().catch(() => ({}))) as { status?: boolean; message?: string; data?: PaystackPlanRow[]; meta?: { pageCount?: number } };
     if (!resp.ok || !json.status) throw new Error(json.message || 'Paystack plan lookup failed.');
     const rows = json.data || [];
@@ -257,17 +273,14 @@ export async function verifyPaystackTransaction(reference: string): Promise<Pays
     throw new Error('Paystack billing is not configured.');
   }
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 12_000);
-  try {
-    const resp = await fetch(
+  {
+    const resp = await fetchPaystackRead(
       `${PAYSTACK_API_BASE}/transaction/verify/${encodeURIComponent(reference)}`,
       {
         method: 'GET',
         headers: {
           Authorization: `Bearer ${secret}`,
         },
-        signal: controller.signal,
       },
     );
     const json = (await resp.json().catch(() => ({}))) as {
@@ -299,8 +312,6 @@ export async function verifyPaystackTransaction(reference: string): Promise<Pays
       cardLast4: json.data.authorization?.last4 || null,
       cardBank: json.data.authorization?.bank || null,
     };
-  } finally {
-    clearTimeout(timer);
   }
 }
 

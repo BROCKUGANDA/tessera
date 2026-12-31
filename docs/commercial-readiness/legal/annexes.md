@@ -25,7 +25,7 @@ AI is used for intent structuring, summaries, explanations, drafting and supervi
 Customer-authorized connectors operate under customer instructions; provider terms apply; customer must not connect sources they lack rights to; disconnecting stops future sync; existing audit records follow retention; provider outages/degraded mode; OAuth credentials encrypted when key configured.
 
 ## Cookie Policy
-Detailed implementation policy in `cookie_policy.md`: `refc_<referral-id>` first-party referral dedupe cookie (24h), `tessera_session_token` sessionStorage, `tessera_workbench_theme` and `tessera_cookie_notice_v1` localStorage; no advertising/analytics cookies claimed. Public page: `/cookies`. If analytics/marketing tags are added, update policy and provide consent where required.
+Detailed implementation policy in `cookie_policy.md`: `refc_<referral-id>` first-party referral dedupe cookie (24h), `tessera_session` HttpOnly session cookie (7 days), `tessera_workbench_theme` and `tessera_cookie_notice_v1` localStorage; no advertising/analytics cookies claimed. Public page: `/cookies`. If analytics/marketing tags are added, update policy and provide consent where required.
 
 ## Support Policy
 In-product support cases with priorities/SLA targets (urgent 4h, high 12h, normal 48h, low 5 business days); confirmation and ops routing; status/resolution notes; no 24×7 commitment unless contracted.

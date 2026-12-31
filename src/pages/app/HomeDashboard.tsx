@@ -49,7 +49,7 @@ interface HomePayload {
     scheduledSlot: string | null;
     isDemo: boolean;
   }>;
-  activeIntents: IntentRecord[];
+  activeIntents: Array<Pick<IntentRecord, 'id' | 'title' | 'category' | 'autonomyLevel' | 'priority'>>;
   topMatches: Array<{
     id: string;
     intentId: string;

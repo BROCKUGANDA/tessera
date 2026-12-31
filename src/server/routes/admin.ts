@@ -1,11 +1,13 @@
 import crypto from 'node:crypto';
 import { Router } from 'express';
+import { createSafeRouter } from '../middleware/safeRouter.ts';
 import { and, asc, count, desc, eq, gte, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { firstFieldMessage } from '../zodFriendly.ts';
 import { db, platformQuery, pool } from '../../db/index.ts';
 import * as s from '../../db/schema.ts';
 import { requireRole, type AuthedRequest } from '../middleware/auth.ts';
+import { parsePageQuery } from '../pagination.ts';
 import { requestCounters } from '../middleware/metrics.ts';
 import { appendAuditEvent, verifyOrgAuditChain } from '../services/audit.ts';
 import { isAiConfigured } from '../services/ai.ts';
@@ -29,7 +31,7 @@ const idParamSchema = z.object({
 });
 
 export function createAdminRouter(): Router {
-  const router = Router();
+  const router = createSafeRouter();
 
   // ============================================================================
   // ENTERPRISE ADMINISTRATION (/api/v1/org/*)
@@ -37,11 +39,19 @@ export function createAdminRouter(): Router {
   router.get('/org/overview', requireRole('org_admin', 'platform_admin'), async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
+      const page = parsePageQuery(req.query, { defaultLimit: 100, maxLimit: 500 });
+      if (!page.ok) {
+        res.status(400).json({ error: page.error });
+        return;
+      }
       const [org] = await db.select().from(s.organizations).where(eq(s.organizations.id, actor.organizationId));
       const memberRows = await db
         .select()
         .from(s.organizationMembers)
-        .where(eq(s.organizationMembers.organizationId, actor.organizationId));
+        .where(eq(s.organizationMembers.organizationId, actor.organizationId))
+        .orderBy(asc(s.organizationMembers.joinedAt), asc(s.organizationMembers.id))
+        .limit(page.limit)
+        .offset(page.offset);
       const memberUserIds = memberRows.map((m) => m.userId);
       const [teamRows, userRows, subRows, usage, invoiceRows, caseRows, secRows] =
         await Promise.all([
@@ -54,8 +64,20 @@ export function createAdminRouter(): Router {
             : Promise.resolve([]),
           db.select().from(s.subscriptions).where(eq(s.subscriptions.organizationId, actor.organizationId)),
           listUsage(actor.organizationId),
-          db.select().from(s.invoices).where(eq(s.invoices.organizationId, actor.organizationId)).orderBy(desc(s.invoices.issuedAt)),
-          db.select().from(s.supportCases).where(eq(s.supportCases.organizationId, actor.organizationId)).orderBy(desc(s.supportCases.createdAt)),
+          db
+            .select()
+            .from(s.invoices)
+            .where(eq(s.invoices.organizationId, actor.organizationId))
+            .orderBy(desc(s.invoices.issuedAt), desc(s.invoices.id))
+            .limit(page.limit)
+            .offset(page.offset),
+          db
+            .select()
+            .from(s.supportCases)
+            .where(eq(s.supportCases.organizationId, actor.organizationId))
+            .orderBy(desc(s.supportCases.createdAt), desc(s.supportCases.id))
+            .limit(page.limit)
+            .offset(page.offset),
           db.select().from(s.securityEvents).where(eq(s.securityEvents.organizationId, actor.organizationId)).orderBy(desc(s.securityEvents.createdAt)).limit(15),
         ]);
       const uMap = new Map(userRows.map((u) => [u.id, u]));
@@ -76,6 +98,7 @@ export function createAdminRouter(): Router {
         invoices: invoiceRows,
         supportCases: caseRows,
         securityEvents: secRows,
+        pagination: { limit: page.limit, offset: page.offset },
       });
     } catch {
       res.status(500).json({ error: 'Unable to load organization workspace.' });

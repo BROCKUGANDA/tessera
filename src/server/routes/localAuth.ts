@@ -1,6 +1,7 @@
 import { friendlyReason } from './introductions.ts';
 import crypto from 'node:crypto';
 import { Router } from 'express';
+import { createSafeRouter } from '../middleware/safeRouter.ts';
 import { and, asc, eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { firstFieldMessage } from '../zodFriendly.ts';
@@ -17,6 +18,7 @@ import { verifyMfaStepUpCode } from '../services/mfaStepUp.ts';
 import { rateLimit } from '../middleware/rateLimit.ts';
 import { mintBoundSessionJwt } from '../services/sessionJwt.ts';
 import { creditReferralSignup } from '../services/referral.ts';
+import { buildSessionCookie } from '../cookies.ts';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -78,7 +80,7 @@ async function findUserByEmail(email: string) {
 }
 
 export function createLocalAuthRouter(): Router {
-  const router = Router();
+  const router = createSafeRouter();
 
   // POST /api/public/auth/sign-up
   router.post('/sign-up', rateLimit({ name: 'auth.signup', capacity: 10, refillPerSecond: 0.2 }), async (req, res) => {
@@ -285,6 +287,7 @@ export function createLocalAuthRouter(): Router {
         isDemo: false,
       }).catch(() => undefined);
       const { token } = await mintBoundSessionJwt({ sub: user.id, org: orgId, role, name: user.displayName, email: user.email }, 'password');
+      res.append('Set-Cookie', buildSessionCookie(token));
       res.json({
         token,
         user: { id: user.id, email: user.email, displayName: user.displayName, organizationId: orgId, role, platformRole },

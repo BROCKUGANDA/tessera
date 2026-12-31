@@ -3,14 +3,21 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useReducer,
   useRef,
-  useState,
   type ReactNode,
 } from 'react';
-import { apiJson, logOut, setSandboxToken, setSsoSessionToken } from './firebase';
+import { apiJson, logOut, setSandboxToken } from './firebase';
+import { publishAuthEvent, subscribeAuthEvents } from './sessionSync';
 import type { MeResponse } from './types';
 import type { RoleKey } from '../domain/policyEngine';
 import type { SignupRole } from '../domain/signupRoles';
+
+interface MfaPending {
+  email: string;
+  password: string;
+  refCode: string;
+}
 
 interface AuthContextValue {
   loading: boolean;
@@ -19,7 +26,7 @@ interface AuthContextValue {
   error: string | null;
   refreshMe: () => Promise<MeResponse | null>;
   signInEmail: (email: string, password: string, refCode?: string, code?: string) => Promise<MeResponse | null>;
-  mfaPending: { email: string; password: string; refCode: string } | null;
+  mfaPending: MfaPending | null;
   submitMfaCode: (code: string) => Promise<MeResponse | null>;
   clearMfaPending: () => void;
   signUpEmail: (
@@ -38,15 +45,83 @@ interface AuthContextValue {
   clearError: () => void;
 }
 
+type AuthStatus = 'loading' | 'anonymous' | 'authenticated' | 'expired';
+
+interface AuthState {
+  status: AuthStatus;
+  authenticating: boolean;
+  me: MeResponse | null;
+  error: string | null;
+  mfaPending: MfaPending | null;
+}
+
+type AuthAction =
+  | { type: 'auth_start' }
+  | { type: 'auth_end' }
+  | { type: 'success'; me: MeResponse }
+  | { type: 'error'; message: string | null; clearMe?: boolean }
+  | { type: 'mfa_required'; pending: MfaPending }
+  | { type: 'mfa_clear' }
+  | { type: 'sign_out' }
+  | { type: 'expired'; message?: string }
+  | { type: 'clear_error' };
+
+const initialState: AuthState = {
+  status: 'loading',
+  authenticating: false,
+  me: null,
+  error: null,
+  mfaPending: null,
+};
+
+function authReducer(state: AuthState, action: AuthAction): AuthState {
+  switch (action.type) {
+    case 'auth_start':
+      return { ...state, authenticating: true, error: null };
+    case 'auth_end':
+      return { ...state, authenticating: false };
+    case 'success':
+      return {
+        ...state,
+        status: 'authenticated',
+        authenticating: false,
+        me: action.me,
+        error: null,
+        mfaPending: null,
+      };
+    case 'error':
+      return {
+        ...state,
+        status: action.clearMe ? 'anonymous' : state.status,
+        authenticating: false,
+        me: action.clearMe ? null : state.me,
+        error: action.message,
+      };
+    case 'mfa_required':
+      return { ...state, authenticating: false, error: null, mfaPending: action.pending };
+    case 'mfa_clear':
+      return { ...state, mfaPending: null };
+    case 'sign_out':
+      return { ...initialState, status: 'anonymous' };
+    case 'expired':
+      return {
+        ...initialState,
+        status: 'expired',
+        error: action.message ?? 'Your session has expired. Please sign in again.',
+      };
+    case 'clear_error':
+      return { ...state, error: null };
+    default:
+      return state;
+  }
+}
+
 const AuthContext = createContext<AuthContextValue | null>(null);
 
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const [loading, setLoading] = useState(true);
-  const [authenticating, setAuthenticating] = useState(false);
-  const [me, setMe] = useState<MeResponse | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [mfaPending, setMfaPending] = useState<{ email: string; password: string; refCode: string } | null>(null);
+  const [state, dispatch] = useReducer(authReducer, initialState);
   const mountedRef = useRef(true);
+  const lastRefreshRef = useRef(0);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -55,42 +130,26 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
-  useEffect(() => {
-    const onExpired = () => {
-      setSandboxToken(null);
-      setSsoSessionToken(null);
-      if (mountedRef.current) {
-        setMe(null);
-        setError('Your session has expired. Please sign in again.');
-      }
-    };
-    window.addEventListener('tessera:session-expired', onExpired);
-    return () => window.removeEventListener('tessera:session-expired', onExpired);
-  }, []);
-
   const refreshMe = useCallback(async (): Promise<MeResponse | null> => {
     try {
       const data = await apiJson<MeResponse>('/api/v1/me');
-      if (mountedRef.current) {
-        setMe(data);
-        setError(null);
-      }
+      lastRefreshRef.current = Date.now();
+      if (mountedRef.current) dispatch({ type: 'success', me: data });
       return data;
     } catch (err) {
       const status = (err as { status?: number })?.status;
       if (mountedRef.current) {
-        setMe(null);
-        if (status === 401 || status === 403) {
-          setSandboxToken(null);
-          setSsoSessionToken(null);
-        }
-        setError(
-          status === 401
-            ? null
-            : err instanceof Error
-              ? err.message
-              : 'Unable to verify session.',
-        );
+        if (status === 401 || status === 403) setSandboxToken(null);
+        dispatch({
+          type: 'error',
+          message:
+            status === 401
+              ? null
+              : err instanceof Error
+                ? err.message
+                : 'Unable to verify session.',
+          clearMe: true,
+        });
       }
       return null;
     }
@@ -99,38 +158,86 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     let active = true;
     void refreshMe().finally(() => {
-      if (active && mountedRef.current) setLoading(false);
+      if (active && mountedRef.current) dispatch({ type: 'auth_end' });
     });
     return () => {
       active = false;
     };
   }, [refreshMe]);
 
+  useEffect(() => {
+    const onExpired = () => {
+      setSandboxToken(null);
+      if (mountedRef.current) dispatch({ type: 'expired' });
+      publishAuthEvent('expired');
+    };
+    window.addEventListener('tessera:session-expired', onExpired);
+    return () => window.removeEventListener('tessera:session-expired', onExpired);
+  }, []);
+
+  useEffect(() => {
+    return subscribeAuthEvents((event) => {
+      if (!mountedRef.current) return;
+      if (event.type === 'logout') dispatch({ type: 'sign_out' });
+      else dispatch({ type: 'expired' });
+    });
+  }, []);
+
+  useEffect(() => {
+    const expiresAt = state.me?.session?.expiresAt;
+    if (!expiresAt || state.me?.actor.isSandbox) return;
+    const remainingMs = new Date(expiresAt).getTime() - Date.now();
+    if (!Number.isFinite(remainingMs)) return;
+    const timer = window.setTimeout(() => {
+      if (!mountedRef.current) return;
+      dispatch({ type: 'expired' });
+      publishAuthEvent('expired');
+    }, Math.max(0, remainingMs));
+    return () => window.clearTimeout(timer);
+  }, [state.me?.session?.expiresAt, state.me?.actor.isSandbox]);
+
+  useEffect(() => {
+    const onVisibility = () => {
+      if (document.visibilityState !== 'visible') return;
+      const expiresAt = state.me?.session?.expiresAt;
+      if (expiresAt && new Date(expiresAt).getTime() <= Date.now()) {
+        dispatch({ type: 'expired' });
+        publishAuthEvent('expired');
+        return;
+      }
+      if (state.me && !state.me.actor.isSandbox && Date.now() - lastRefreshRef.current > 5 * 60 * 1000) {
+        void refreshMe();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, [state.me, refreshMe]);
+
   const signInEmail = useCallback(
     async (email: string, password: string, refCode?: string, code?: string): Promise<MeResponse | null> => {
-      setAuthenticating(true);
-      setError(null);
+      dispatch({ type: 'auth_start' });
       try {
         setSandboxToken(null);
-        setSsoSessionToken(null);
         const data = await apiJson<{ token?: string; mfaRequired?: boolean }>('/api/public/auth/sign-in', {
           method: 'POST',
           body: JSON.stringify({ email, password, ref: refCode || '', ...(code ? { code } : {}) }),
         });
         if (!data.token) throw new Error('Sign-in did not return a session token.');
-        setSsoSessionToken(data.token);
         return await refreshMe();
       } catch (err) {
         const details = (err as { details?: { mfaRequired?: boolean } })?.details;
         if (details?.mfaRequired) {
-          if (mountedRef.current) setMfaPending({ email, password, refCode: refCode || '' });
-          setAuthenticating(false);
+          if (mountedRef.current) {
+            dispatch({ type: 'mfa_required', pending: { email, password, refCode: refCode || '' } });
+          }
           return null;
         }
-        if (mountedRef.current) setError(err instanceof Error ? err.message : 'Unable to sign in.');
+        if (mountedRef.current) {
+          dispatch({ type: 'error', message: err instanceof Error ? err.message : 'Unable to sign in.' });
+        }
         return null;
       } finally {
-        if (mountedRef.current) setAuthenticating(false);
+        if (mountedRef.current) dispatch({ type: 'auth_end' });
       }
     },
     [refreshMe],
@@ -138,17 +245,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const submitMfaCode = useCallback(
     async (code: string): Promise<MeResponse | null> => {
-      const pending = mfaPending;
+      const pending = state.mfaPending;
       if (!pending) return null;
       const result = await signInEmail(pending.email, pending.password, pending.refCode, code);
-      if (result) setMfaPending(null);
+      if (result && mountedRef.current) dispatch({ type: 'mfa_clear' });
       return result;
     },
-    [signInEmail, mfaPending],
+    [signInEmail, state.mfaPending],
   );
 
   const clearMfaPending = useCallback(() => {
-    setMfaPending(null);
+    dispatch({ type: 'mfa_clear' });
   }, []);
 
   const signUpEmail = useCallback(
@@ -159,31 +266,29 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       refCode?: string,
       role: SignupRole = 'member',
     ): Promise<MeResponse | 'verification_sent' | null> => {
-      setAuthenticating(true);
-      setError(null);
+      dispatch({ type: 'auth_start' });
       try {
         setSandboxToken(null);
-        setSsoSessionToken(null);
         const data = await apiJson<{ token?: string; accepted?: boolean }>('/api/public/auth/sign-up', {
           method: 'POST',
           body: JSON.stringify({ fullName: displayName, email, password, role, ref: refCode || '' }),
         });
         if (!data.token) return 'verification_sent';
-        setSsoSessionToken(data.token);
         return await refreshMe();
       } catch (err) {
-        if (mountedRef.current) setError(err instanceof Error ? err.message : 'Unable to create your account.');
+        if (mountedRef.current) {
+          dispatch({ type: 'error', message: err instanceof Error ? err.message : 'Unable to create your account.' });
+        }
         return null;
       } finally {
-        if (mountedRef.current) setAuthenticating(false);
+        if (mountedRef.current) dispatch({ type: 'auth_end' });
       }
     },
     [refreshMe],
   );
 
   const sendResetEmail = useCallback(async (email: string): Promise<boolean> => {
-    setAuthenticating(true);
-    setError(null);
+    dispatch({ type: 'auth_start' });
     try {
       await apiJson('/api/public/auth/forgot-password', {
         method: 'POST',
@@ -191,16 +296,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       });
       return true;
     } catch (err) {
-      if (mountedRef.current) setError(err instanceof Error ? err.message : 'Unable to send password reset email.');
+      if (mountedRef.current) {
+        dispatch({ type: 'error', message: err instanceof Error ? err.message : 'Unable to send password reset email.' });
+      }
       return false;
     } finally {
-      if (mountedRef.current) setAuthenticating(false);
+      if (mountedRef.current) dispatch({ type: 'auth_end' });
     }
   }, []);
 
   const resetPassword = useCallback(async (token: string, password: string): Promise<boolean> => {
-    setAuthenticating(true);
-    setError(null);
+    dispatch({ type: 'auth_start' });
     try {
       await apiJson('/api/public/auth/reset-password', {
         method: 'POST',
@@ -208,17 +314,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       });
       return true;
     } catch (err) {
-      if (mountedRef.current) setError(err instanceof Error ? err.message : 'Unable to reset your password.');
+      if (mountedRef.current) {
+        dispatch({ type: 'error', message: err instanceof Error ? err.message : 'Unable to reset your password.' });
+      }
       return false;
     } finally {
-      if (mountedRef.current) setAuthenticating(false);
+      if (mountedRef.current) dispatch({ type: 'auth_end' });
     }
   }, []);
 
   const startSandbox = useCallback(
     async (persona: RoleKey = 'org_admin'): Promise<MeResponse | null> => {
-      setAuthenticating(true);
-      setError(null);
+      dispatch({ type: 'auth_start' });
       try {
         const res = await fetch('/api/sandbox/session', {
           method: 'POST',
@@ -229,16 +336,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (!res.ok || !data.token) {
           throw new Error(data.error || 'Unable to start demonstration workspace.');
         }
-        setSsoSessionToken(null);
         setSandboxToken(data.token);
         return await refreshMe();
       } catch (err) {
         if (mountedRef.current) {
-          setError(err instanceof Error ? err.message : 'Unable to start demonstration workspace.');
+          dispatch({ type: 'error', message: err instanceof Error ? err.message : 'Unable to start demonstration workspace.' });
         }
         return null;
       } finally {
-        if (mountedRef.current) setAuthenticating(false);
+        if (mountedRef.current) dispatch({ type: 'auth_end' });
       }
     },
     [refreshMe],
@@ -246,7 +352,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const switchSandboxPersona = useCallback(
     async (persona: RoleKey) => {
-      setAuthenticating(true);
+      dispatch({ type: 'auth_start' });
       try {
         const data = await apiJson<{ token: string }>('/api/sandbox/role', {
           method: 'POST',
@@ -255,40 +361,37 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setSandboxToken(data.token);
         await refreshMe();
       } finally {
-        if (mountedRef.current) setAuthenticating(false);
+        if (mountedRef.current) dispatch({ type: 'auth_end' });
       }
     },
     [refreshMe],
   );
 
   const resetSandbox = useCallback(async () => {
-    setAuthenticating(true);
+    dispatch({ type: 'auth_start' });
     try {
       await apiJson('/api/sandbox/reset', { method: 'POST' });
       await refreshMe();
     } finally {
-      if (mountedRef.current) setAuthenticating(false);
+      if (mountedRef.current) dispatch({ type: 'auth_end' });
     }
   }, [refreshMe]);
 
   const signOutAll = useCallback(async () => {
-    // logOut() calls the server revoke endpoint before clearing the local tokens.
     await logOut().catch((e) => console.error('[Tessera] sign-out failed:', e));
-    if (mountedRef.current) {
-      setMe(null);
-      setError(null);
-    }
+    if (mountedRef.current) dispatch({ type: 'sign_out' });
+    publishAuthEvent('logout');
   }, []);
 
-  const clearError = useCallback(() => setError(null), []);
+  const clearError = useCallback(() => dispatch({ type: 'clear_error' }), []);
 
   return (
     <AuthContext.Provider
       value={{
-        loading,
-        authenticating,
-        me,
-        error,
+        loading: state.status === 'loading',
+        authenticating: state.authenticating,
+        me: state.me,
+        error: state.error,
         refreshMe,
         signInEmail,
         signUpEmail,
@@ -299,7 +402,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         resetSandbox,
         signOutAll,
         clearError,
-        mfaPending,
+        mfaPending: state.mfaPending,
         submitMfaCode,
         clearMfaPending,
       }}

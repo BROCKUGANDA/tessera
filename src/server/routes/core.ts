@@ -1,10 +1,11 @@
 import crypto from 'node:crypto';
 import { Router } from 'express';
-import { and, desc, eq, inArray, sql } from 'drizzle-orm';
+import { createSafeRouter } from '../middleware/safeRouter.ts';
+import { and, desc, eq, inArray, ne, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { firstFieldMessage } from '../zodFriendly.ts';
 import { localDevOrigin } from '../devOrigin.ts';
-import { db } from '../../db/index.ts';
+import { db, bypassScope } from '../../db/index.ts';
 import * as s from '../../db/schema.ts';
 import type { AuthedRequest } from '../middleware/auth.ts';
 import { validateIntentDraft } from '../../domain/intentValidator.ts';
@@ -14,6 +15,8 @@ import { tenantSubscriptionRow } from '../services/subscriptionGate.ts';
 import { appendAuditEvent } from '../services/audit.ts';
 import { fireAndForget, sendVerificationEmail } from '../services/email.ts';
 import { mintEmailVerificationToken } from '../services/localAuth.ts';
+import { buildClearSessionCookie } from '../cookies.ts';
+import { pageMeta, parsePageQuery } from '../pagination.ts';
 import { consumeUsage, requireIntentRoom, usageGate } from '../services/entitlements.ts';
 import {
   extractIntentWithAi,
@@ -74,7 +77,7 @@ const idParamSchema = z.object({
 });
 
 export function createCoreRouter(): Router {
-  const router = Router();
+  const router = createSafeRouter();
 
   // POST /api/v1/auth/logout — revoke the current server session (B-10/G-04).
   // Client sign-out alone left the 7-day JWT valid; the auth middleware already
@@ -88,6 +91,7 @@ export function createCoreRouter(): Router {
           .set({ revoked: true })
           .where(and(eq(s.sessions.id, actor.sessionId), eq(s.sessions.userId, actor.userId)));
       }
+      res.append('Set-Cookie', buildClearSessionCookie());
       res.json({ ok: true });
     } catch {
       res.status(500).json({ error: 'Unable to sign out right now.' });
@@ -129,6 +133,21 @@ export function createCoreRouter(): Router {
         .select()
         .from(s.notificationPreferences)
         .where(eq(s.notificationPreferences.userId, actor.userId));
+      const [sessionRow] = actor.sessionId
+        ? await bypassScope(() =>
+            db
+              .select({
+                id: s.sessions.id,
+                authMethod: s.sessions.authMethod,
+                deviceLabel: s.sessions.deviceLabel,
+                expiresAt: s.sessions.expiresAt,
+                lastSeenAt: s.sessions.lastSeenAt,
+              })
+              .from(s.sessions)
+              .where(and(eq(s.sessions.id, actor.sessionId as string), eq(s.sessions.userId, actor.userId)))
+              .limit(1),
+          )
+        : [];
       const unreadNotifs = await db
         .select({ id: s.notifications.id })
         .from(s.notifications)
@@ -169,6 +188,15 @@ export function createCoreRouter(): Router {
         notificationPreferences: notifPrefs ?? null,
         unreadNotifications: unreadNotifs.length,
         aiConfigured: isAiConfigured(),
+        session: sessionRow
+          ? {
+              id: sessionRow.id,
+              authMethod: sessionRow.authMethod,
+              deviceLabel: sessionRow.deviceLabel,
+              expiresAt: sessionRow.expiresAt.toISOString(),
+              lastSeenAt: sessionRow.lastSeenAt.toISOString(),
+            }
+          : null,
       });
     } catch (err) {
       console.error('GET /me failed:', err instanceof Error ? err.message : err);
@@ -327,74 +355,159 @@ export function createCoreRouter(): Router {
   router.get('/home', async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
-      const [allIntents, allMatches, allIntros, allTasks, allAgents, allNotifs, allPeople] =
+      const orgId = actor.organizationId;
+      const [intentCounts, introCounts, matchCounts, agentCounts, pendingDecisions, activeRooms, activeIntents, topMatches, recentTasks, networkCoverage] =
         await Promise.all([
-          db.select().from(s.intents).where(eq(s.intents.organizationId, actor.organizationId)).orderBy(desc(s.intents.createdAt)).limit(500),
-          db.select().from(s.matchCandidates).where(eq(s.matchCandidates.organizationId, actor.organizationId)).orderBy(desc(s.matchCandidates.compositeScore)).limit(6),
-          db.select().from(s.introductionProposals).where(eq(s.introductionProposals.organizationId, actor.organizationId)).orderBy(desc(s.introductionProposals.updatedAt)).limit(500),
-          db.select().from(s.agentTasks).where(eq(s.agentTasks.organizationId, actor.organizationId)).orderBy(desc(s.agentTasks.createdAt)).limit(6),
-          db.select().from(s.agents).where(eq(s.agents.organizationId, actor.organizationId)).limit(200),
-          db.select().from(s.notifications).where(eq(s.notifications.userId, actor.userId)).orderBy(desc(s.notifications.createdAt)).limit(5),
-          db.select({ id: s.people.id, industry: s.people.industry, visibilityScope: s.people.visibilityScope }).from(s.people).where(eq(s.people.organizationId, actor.organizationId)).limit(1000),
+          db
+            .select({
+              activeIntents: sql<number>`count(*) filter (where ${s.intents.status} = 'active')`,
+            })
+            .from(s.intents)
+            .where(eq(s.intents.organizationId, orgId)),
+          db
+            .select({
+              pendingApprovals: sql<number>`count(*) filter (where ${s.introductionProposals.state} = 'awaiting_participant_approvals')`,
+              awaitingConnector: sql<number>`count(*) filter (where ${s.introductionProposals.state} = 'awaiting_connector_approval')`,
+              activeRooms: sql<number>`count(*) filter (where ${s.introductionProposals.state} in ('introduction_active', 'meeting_scheduled'))`,
+              completedIntros: sql<number>`count(*) filter (where ${s.introductionProposals.state} = 'completed')`,
+            })
+            .from(s.introductionProposals)
+            .where(eq(s.introductionProposals.organizationId, orgId)),
+          db
+            .select({ newMatches: sql<number>`count(*) filter (where ${s.matchCandidates.status} = 'new')` })
+            .from(s.matchCandidates)
+            .where(eq(s.matchCandidates.organizationId, orgId)),
+          db
+            .select({ activeAgents: sql<number>`count(*) filter (where ${s.agents.status} = 'active')` })
+            .from(s.agents)
+            .where(eq(s.agents.organizationId, orgId)),
+          db
+            .select({
+              id: s.introductionProposals.id,
+              title: s.introductionProposals.title,
+              anonymizedHeadline: s.introductionProposals.anonymizedHeadline,
+              sectorLabel: s.introductionProposals.sectorLabel,
+              regionLabel: s.introductionProposals.regionLabel,
+              state: s.introductionProposals.state,
+              requiresConnector: s.introductionProposals.requiresConnector,
+              version: s.introductionProposals.version,
+              expiresAt: s.introductionProposals.expiresAt,
+              isDemo: s.introductionProposals.isDemo,
+            })
+            .from(s.introductionProposals)
+            .where(
+              and(
+                eq(s.introductionProposals.organizationId, orgId),
+                inArray(s.introductionProposals.state, ['awaiting_participant_approvals', 'awaiting_connector_approval']),
+              ),
+            )
+            .orderBy(desc(s.introductionProposals.updatedAt))
+            .limit(4),
+          db
+            .select({
+              id: s.introductionProposals.id,
+              title: s.introductionProposals.title,
+              state: s.introductionProposals.state,
+              sectorLabel: s.introductionProposals.sectorLabel,
+              regionLabel: s.introductionProposals.regionLabel,
+              scheduledSlot: s.introductionProposals.scheduledSlot,
+              isDemo: s.introductionProposals.isDemo,
+            })
+            .from(s.introductionProposals)
+            .where(
+              and(
+                eq(s.introductionProposals.organizationId, orgId),
+                inArray(s.introductionProposals.state, ['introduction_active', 'meeting_scheduled']),
+              ),
+            )
+            .orderBy(desc(s.introductionProposals.updatedAt))
+            .limit(3),
+          db
+            .select({
+              id: s.intents.id,
+              title: s.intents.title,
+              category: s.intents.category,
+              autonomyLevel: s.intents.autonomyLevel,
+              priority: s.intents.priority,
+            })
+            .from(s.intents)
+            .where(and(eq(s.intents.organizationId, orgId), eq(s.intents.status, 'active')))
+            .orderBy(desc(s.intents.updatedAt))
+            .limit(4),
+          db
+            .select({
+              id: s.matchCandidates.id,
+              intentId: s.matchCandidates.intentId,
+              discoveryMode: s.matchCandidates.discoveryMode,
+              compositeScore: s.matchCandidates.compositeScore,
+              confidenceBand: s.matchCandidates.confidenceBand,
+              provenanceTier: s.matchCandidates.provenanceTier,
+              freshnessDays: s.matchCandidates.freshnessDays,
+              anonymizedSummary: s.matchCandidates.anonymizedSummary,
+              status: s.matchCandidates.status,
+              isDemo: s.matchCandidates.isDemo,
+            })
+            .from(s.matchCandidates)
+            .where(eq(s.matchCandidates.organizationId, orgId))
+            .orderBy(desc(s.matchCandidates.compositeScore))
+            .limit(3),
+          db
+            .select({
+              id: s.agentTasks.id,
+              agentId: s.agentTasks.agentId,
+              taskType: s.agentTasks.taskType,
+              purpose: s.agentTasks.purpose,
+              source: s.agentTasks.source,
+              status: s.agentTasks.status,
+              policyCheckResult: s.agentTasks.policyCheckResult,
+              summary: s.agentTasks.summary,
+              modelUsed: s.agentTasks.modelUsed,
+              latencyMs: s.agentTasks.latencyMs,
+              createdAt: s.agentTasks.createdAt,
+            })
+            .from(s.agentTasks)
+            .where(eq(s.agentTasks.organizationId, orgId))
+            .orderBy(desc(s.agentTasks.createdAt))
+            .limit(6),
+          db
+            .select({ industry: s.people.industry, count: sql<number>`count(*)` })
+            .from(s.people)
+            .where(and(eq(s.people.organizationId, orgId), ne(s.people.visibilityScope, 'never_match')))
+            .groupBy(s.people.industry)
+            .orderBy(desc(sql`count(*)`))
+            .limit(5),
         ]);
 
-      const activeIntents = allIntents.filter((i) => i.status === 'active');
-      const pendingApprovals = allIntros.filter((p) => p.state === 'awaiting_participant_approvals');
-      const awaitingConnector = allIntros.filter((p) => p.state === 'awaiting_connector_approval');
-      const activeRooms = allIntros.filter((p) => p.state === 'introduction_active' || p.state === 'meeting_scheduled');
-      const completedIntros = allIntros.filter((p) => p.state === 'completed');
-
-      const coverageMap = new Map<string, number>();
-      for (const p of allPeople) {
-        if (p.visibilityScope === 'never_match') continue;
-        coverageMap.set(p.industry, (coverageMap.get(p.industry) ?? 0) + 1);
-      }
-      const networkCoverage = Array.from(coverageMap.entries())
-        .map(([industry, count]) => ({ industry, count }))
-        .sort((a, b) => b.count - a.count)
-        .slice(0, 5);
-
-      const agentMap = new Map(allAgents.map((a) => [a.id, a.name]));
+      const taskAgentIds = Array.from(new Set(recentTasks.map((task) => task.agentId)));
+      const taskAgents =
+        taskAgentIds.length > 0
+          ? await db
+              .select({ id: s.agents.id, name: s.agents.name })
+              .from(s.agents)
+              .where(and(eq(s.agents.organizationId, orgId), inArray(s.agents.id, taskAgentIds)))
+          : [];
+      const agentMap = new Map(taskAgents.map((agent) => [agent.id, agent.name]));
+      const intentCount = intentCounts[0];
+      const introCount = introCounts[0];
+      const matchCount = matchCounts[0];
+      const agentCount = agentCounts[0];
 
       res.json({
         counts: {
-          activeIntents: activeIntents.length,
-          pendingApprovals: pendingApprovals.length,
-          awaitingConnector: awaitingConnector.length,
-          activeRooms: activeRooms.length,
-          completedIntros: completedIntros.length,
-          newMatches: allMatches.filter((m) => m.status === 'new').length,
-          activeAgents: allAgents.filter((a) => a.status === 'active').length,
+          activeIntents: Number(intentCount?.activeIntents ?? 0),
+          pendingApprovals: Number(introCount?.pendingApprovals ?? 0),
+          awaitingConnector: Number(introCount?.awaitingConnector ?? 0),
+          activeRooms: Number(introCount?.activeRooms ?? 0),
+          completedIntros: Number(introCount?.completedIntros ?? 0),
+          newMatches: Number(matchCount?.newMatches ?? 0),
+          activeAgents: Number(agentCount?.activeAgents ?? 0),
         },
-        pendingDecisions: [...pendingApprovals, ...awaitingConnector].slice(0, 4).map((p) => ({
-          id: p.id,
-          title: p.title,
-          anonymizedHeadline: p.anonymizedHeadline,
-          sectorLabel: p.sectorLabel,
-          regionLabel: p.regionLabel,
-          state: p.state,
-          requiresConnector: p.requiresConnector,
-          version: p.version,
-          expiresAt: p.expiresAt,
-          isDemo: p.isDemo,
-        })),
-        activeRooms: activeRooms.slice(0, 3),
-        activeIntents: activeIntents.slice(0, 4),
-        topMatches: allMatches.slice(0, 3).map((m) => ({
-          id: m.id,
-          intentId: m.intentId,
-          discoveryMode: m.discoveryMode,
-          compositeScore: m.compositeScore,
-          confidenceBand: m.confidenceBand,
-          provenanceTier: m.provenanceTier,
-          freshnessDays: m.freshnessDays,
-          anonymizedSummary: m.anonymizedSummary,
-          status: m.status,
-          isDemo: m.isDemo,
-        })),
-        recentTasks: allTasks.map((t) => ({ ...t, agentName: agentMap.get(t.agentId) || 'Agent' })),
-        notifications: allNotifs,
-        networkCoverage,
+        pendingDecisions,
+        activeRooms,
+        activeIntents,
+        topMatches,
+        recentTasks: recentTasks.map((task) => ({ ...task, agentName: agentMap.get(task.agentId) || 'Agent' })),
+        networkCoverage: networkCoverage.map((row) => ({ industry: row.industry, count: Number(row.count) })),
         aiConfigured: isAiConfigured(),
       });
     } catch (err) {
@@ -892,11 +1005,38 @@ export function createCoreRouter(): Router {
   router.get('/relationships', async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
-      const [rels, ppl, cos] = await Promise.all([
-        db.select().from(s.relationships).where(eq(s.relationships.organizationId, actor.organizationId)),
-        db.select().from(s.people).where(eq(s.people.organizationId, actor.organizationId)).limit(1000),
-        db.select().from(s.companies).where(eq(s.companies.organizationId, actor.organizationId)),
-      ]);
+      const page = parsePageQuery(req.query, { defaultLimit: 100, maxLimit: 500 });
+      if (!page.ok) {
+        res.status(400).json({ error: page.error });
+        return;
+      }
+      const [totalRow] = await db
+        .select({ total: sql<number>`count(*)` })
+        .from(s.relationships)
+        .where(eq(s.relationships.organizationId, actor.organizationId));
+      const rels = await db
+        .select()
+        .from(s.relationships)
+        .where(eq(s.relationships.organizationId, actor.organizationId))
+        .orderBy(desc(s.relationships.lastConfirmedAt), desc(s.relationships.id))
+        .limit(page.limit)
+        .offset(page.offset);
+      const personIds = Array.from(new Set(rels.flatMap((r) => [r.fromPersonId, r.toPersonId])));
+      const ppl =
+        personIds.length > 0
+          ? await db
+              .select()
+              .from(s.people)
+              .where(and(eq(s.people.organizationId, actor.organizationId), inArray(s.people.id, personIds)))
+          : [];
+      const companyIds = Array.from(new Set(ppl.map((p) => p.companyId).filter((id): id is string => Boolean(id))));
+      const cos =
+        companyIds.length > 0
+          ? await db
+              .select()
+              .from(s.companies)
+              .where(and(eq(s.companies.organizationId, actor.organizationId), inArray(s.companies.id, companyIds)))
+          : [];
       const pMap = new Map(ppl.map((p) => [p.id, p]));
       const cMap = new Map(cos.map((c) => [c.id, c]));
 
@@ -914,7 +1054,7 @@ export function createCoreRouter(): Router {
             toIndustry: to?.industry || '',
           };
         });
-      res.json({ relationships: visible });
+      res.json({ relationships: visible, ...pageMeta(Number(totalRow?.total ?? 0), page.limit, page.offset, visible.length) });
     } catch {
       res.status(500).json({ error: 'Unable to load relationships.' });
     }
@@ -956,12 +1096,24 @@ export function createCoreRouter(): Router {
   // NOTIFICATIONS & SETTINGS
   router.get('/notifications', async (req: AuthedRequest, res) => {
     try {
+      const page = parsePageQuery(req.query, { defaultLimit: 50, maxLimit: 200 });
+      if (!page.ok) {
+        res.status(400).json({ error: page.error });
+        return;
+      }
+      const userId = req.actor!.userId;
+      const [totalRow] = await db
+        .select({ total: sql<number>`count(*)` })
+        .from(s.notifications)
+        .where(eq(s.notifications.userId, userId));
       const rows = await db
         .select()
         .from(s.notifications)
-        .where(eq(s.notifications.userId, req.actor!.userId))
-        .orderBy(desc(s.notifications.createdAt));
-      res.json({ notifications: rows });
+        .where(eq(s.notifications.userId, userId))
+        .orderBy(desc(s.notifications.createdAt), desc(s.notifications.id))
+        .limit(page.limit)
+        .offset(page.offset);
+      res.json({ notifications: rows, ...pageMeta(Number(totalRow?.total ?? 0), page.limit, page.offset, rows.length) });
     } catch {
       res.status(500).json({ error: 'Unable to load notifications.' });
     }

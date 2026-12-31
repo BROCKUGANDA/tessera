@@ -2,6 +2,7 @@
 import { friendlyReason } from './introductions.ts';
 import crypto from 'node:crypto';
 import { Router, type Response, type NextFunction } from 'express';
+import { createSafeRouter } from '../middleware/safeRouter.ts';
 import { and, asc, eq, gt, lt } from 'drizzle-orm';
 import { z } from 'zod';
 import { firstFieldMessage } from '../zodFriendly.ts';
@@ -14,6 +15,7 @@ import { rateLimit } from '../middleware/rateLimit.ts';
 import { appendAuditEvent } from '../services/audit.ts';
 import { mintBoundSessionJwt } from '../services/sessionJwt.ts';
 import { verifyMfaStepUpCode } from '../services/mfaStepUp.ts';
+import { buildSessionCookie } from '../cookies.ts';
 import { verifyPasskeyEnrollmentProof } from '../services/passkeyEnrollment.ts';
 import {
   generateRegistrationOptions,
@@ -166,7 +168,7 @@ async function membershipRole(userId: string, orgId: string): Promise<{ roleKey:
 }
 
 export function createPasskeysRouter(): Router {
-  const router = Router();
+  const router = createSafeRouter();
 
   // ── Registration (authenticated, tenant-scoped to the actor's organization) ──
   const registerAuth = (req: AuthedRequest, res: Response, next: NextFunction): void => {
@@ -581,6 +583,7 @@ export function createPasskeysRouter(): Router {
         correlationId: req.correlationId,
         isDemo: Boolean(user.isDemo),
       });
+      res.append('Set-Cookie', buildSessionCookie(token));
       res.json({
         token,
         user: { id: user.id, email: user.email, displayName: user.displayName, organizationId: orgId, role: roleKey },

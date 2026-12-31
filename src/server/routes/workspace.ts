@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { Router } from 'express';
+import { createSafeRouter } from '../middleware/safeRouter.ts';
 import { and, desc, eq, inArray } from 'drizzle-orm';
 import { z } from 'zod';
 import { firstFieldMessage } from '../zodFriendly.ts';
@@ -18,7 +19,7 @@ import {
 const idParam = z.string().min(1, 'Invalid identifier.').max(256, 'Invalid identifier.').refine((v) => !/[\u0000-\u001f\u007f]/.test(v), 'Invalid identifier.');
 
 export function createWorkspaceRouter(): Router {
-  const router = Router();
+  const router = createSafeRouter();
 
   // --- GLOBAL SCOPED SEARCH ---
   router.get('/search', async (req: AuthedRequest, res) => {

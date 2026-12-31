@@ -1,9 +1,11 @@
 import crypto from 'node:crypto';
 import { Router } from 'express';
-import { and, desc, eq } from 'drizzle-orm';
+import { createSafeRouter } from '../middleware/safeRouter.ts';
+import { and, asc, desc, eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { firstFieldMessage } from '../zodFriendly.ts';
 import { db } from '../../db/index.ts';
+import { pageMeta, parsePageQuery } from '../pagination.ts';
 import * as s from '../../db/schema.ts';
 import type { AuthedRequest } from '../middleware/auth.ts';
 import { evaluateMatch } from '../../domain/matchEngine.ts';
@@ -13,7 +15,7 @@ import { consumeUsage, usageGate } from '../services/entitlements.ts';
 import { explainMatchWithAi, AiUnavailableError } from '../services/ai.ts';
 
 export function createDiscoveryRouter(): Router {
-  const router = Router();
+  const router = createSafeRouter();
 
   // GET /api/v1/discover
   router.get('/discover', async (req: AuthedRequest, res) => {
@@ -34,9 +36,14 @@ export function createDiscoveryRouter(): Router {
       const q = queryParsed.data.q.trim().toLowerCase();
       const industry = queryParsed.data.industry.trim().toLowerCase();
       const region = queryParsed.data.region.trim().toLowerCase();
+      const page = parsePageQuery(req.query, { defaultLimit: 50, maxLimit: 200 });
+      if (!page.ok) {
+        res.status(400).json({ error: page.error });
+        return;
+      }
 
       const [ppl, cos, rels, runs, blockRows, supRows] = await Promise.all([
-        db.select().from(s.people).where(eq(s.people.organizationId, actor.organizationId)),
+        db.select().from(s.people).where(eq(s.people.organizationId, actor.organizationId)).orderBy(asc(s.people.id)),
         db.select().from(s.companies).where(eq(s.companies.organizationId, actor.organizationId)),
         db.select().from(s.relationships).where(eq(s.relationships.organizationId, actor.organizationId)),
         db.select().from(s.discoveryRuns).where(eq(s.discoveryRuns.organizationId, actor.organizationId)).orderBy(desc(s.discoveryRuns.createdAt)).limit(5),
@@ -128,7 +135,13 @@ export function createDiscoveryRouter(): Router {
       if (items.length > 0) {
         if (!(await consumeUsage(res, actor.organizationId, 'discovery_runs', 1))) return;
       }
-      res.json({ mode, results: items, recentRuns: runs });
+      const pageItems = items.slice(page.offset, page.offset + page.limit);
+      res.json({
+        mode,
+        results: pageItems,
+        recentRuns: runs,
+        ...pageMeta(items.length, page.limit, page.offset, pageItems.length),
+      });
     } catch (err) {
       console.error('GET /discover failed:', err instanceof Error ? err.message : err);
       res.status(500).json({ error: 'Unable to run discovery query.' });

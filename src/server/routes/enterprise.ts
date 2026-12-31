@@ -2,6 +2,7 @@ import { friendlyReason } from './introductions.ts';
 import crypto from 'node:crypto';
 import { resolveTxt } from 'node:dns/promises';
 import { Router, type Request, type Response } from 'express';
+import { createSafeRouter } from '../middleware/safeRouter.ts';
 import { and, asc, desc, eq, gte, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { firstFieldMessage } from '../zodFriendly.ts';
@@ -114,7 +115,7 @@ function hasEnv(name: string): boolean {
 // WORKING SCIM 2.0 PROVISIONING ENDPOINT (/api/scim/v2/*)
 // ============================================================================
 export function createScimRouter(): Router {
-  const router = Router();
+  const router = createSafeRouter();
 
   // Directory role attribute -> workspace RoleKey mapping for SCIM provisioning
   // (W-16). A directory user carrying a known role is provisioned with it; an
@@ -847,7 +848,7 @@ export function createScimRouter(): Router {
 // PROTECTED ENTERPRISE ROUTER (/api/v1/*)
 // ============================================================================
 export function createEnterpriseRouter(): Router {
-  const router = Router();
+  const router = createSafeRouter();
 
   // --- INVITATIONS & MEMBERS ---
   router.get('/org/invitations', requireRole('org_admin', 'platform_admin'), async (req: AuthedRequest, res) => {

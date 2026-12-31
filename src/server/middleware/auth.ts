@@ -18,6 +18,7 @@ import { shouldBootstrapPlatformAdmin } from '../services/adminBootstrap.ts';
 import { resolveActiveApiKeyOwner } from '../services/apiKeyOwner.ts';
 import { verifySessionJwt } from '../services/sessionJwt.ts';
 import { recordSecurityEvent } from '../services/audit.ts';
+import { parseCookies, SESSION_COOKIE_NAME } from '../cookies.ts';
 
 // Ephemeral in-memory HMAC secret for isolated sandbox preview tokens (never written to disk or .env.example).
 const SANDBOX_SIGNING_KEY =
@@ -64,6 +65,40 @@ export interface AuthActor {
   accountStatus?: 'active' | 'deactivated' | 'pending_deletion';
   /** Session row id of the presented session JWT (kept alive on account deletion-request). */
   sessionId?: string;
+  authSource?: 'api_key' | 'sandbox' | 'bearer' | 'cookie';
+  sessionExpiresAt?: string;
+}
+
+const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
+
+function normalizedOrigin(value: string | undefined): string | null {
+  if (!value || value === 'null') return null;
+  try {
+    return new URL(value).origin;
+  } catch {
+    return null;
+  }
+}
+
+function cookieOriginAllowed(req: AuthedRequest): boolean {
+  const candidate = normalizedOrigin(req.headers.origin) ?? normalizedOrigin(req.headers.referer);
+  if (!candidate) return false;
+  const allowed = new Set<string>();
+  for (const value of [process.env['APP_URL'], process.env['CORS_ORIGIN']]) {
+    const origin = normalizedOrigin(value);
+    if (origin) allowed.add(origin);
+  }
+  if (process.env['NODE_ENV'] !== 'production') {
+    const host = req.get('host');
+    if (host) {
+      try {
+        allowed.add(new URL(`${req.protocol}://${host}`).origin);
+      } catch {
+        // Ignore malformed host values; production never relies on this fallback.
+      }
+    }
+  }
+  return allowed.has(candidate);
 }
 
 export interface AuthedRequest extends Request {
@@ -224,6 +259,7 @@ export async function requireAuth(
         platformRole: 'user',
         isSandbox: keyRow.isDemo,
         accountStatus: 'active',
+        authSource: 'api_key',
       };
       if (!enforceExternalParticipantScope(req, res)) return;
       next();
@@ -235,10 +271,18 @@ export async function requireAuth(
   }
 
   const header = req.headers.authorization;
-  const token = header?.startsWith('Bearer ') ? header.slice('Bearer '.length).trim() : '';
+  const bearerToken = header?.startsWith('Bearer ') ? header.slice('Bearer '.length).trim() : '';
+  const cookieToken = parseCookies(req.headers.cookie)[SESSION_COOKIE_NAME] || '';
+  const token = bearerToken || cookieToken;
+  const authSource: 'bearer' | 'cookie' = bearerToken ? 'bearer' : 'cookie';
+
+  if (authSource === 'cookie' && token.startsWith(SANDBOX_TOKEN_PREFIX)) {
+    res.status(401).json({ error: 'Session token is invalid or expired.' });
+    return;
+  }
 
   // Path 1: Isolated synthetic sandbox preview token (pinned strictly to its demo tenant, is_demo=true)
-  if (token.startsWith(SANDBOX_TOKEN_PREFIX)) {
+  if (authSource === 'bearer' && token.startsWith(SANDBOX_TOKEN_PREFIX)) {
     // Demonstration sandbox is off by default: the preview token path refuses
     // DEMO_DISABLED before any demo bootstrap or persona resolution runs, so no
     // demo login or demo workspace access is possible without ALLOW_SANDBOX=true.
@@ -272,6 +316,7 @@ export async function requireAuth(
         isSandbox: true,
         sandboxPersona: verified.persona,
         accountStatus: 'active',
+        authSource: 'sandbox',
       };
       if (!enforceExternalParticipantScope(req, res)) return;
       next();
@@ -310,14 +355,31 @@ export async function requireAuth(
         }
         const [sessionRow] = await bypassScope(() =>
           db
-            .select({ revoked: s.sessions.revoked })
+            .select({
+              revoked: s.sessions.revoked,
+              expiresAt: s.sessions.expiresAt,
+              authMethod: s.sessions.authMethod,
+              lastSeenAt: s.sessions.lastSeenAt,
+            })
             .from(s.sessions)
             .where(and(eq(s.sessions.id, sessionClaims.sid as string), eq(s.sessions.userId, sessionClaims.sub)))
             .limit(1),
         );
-        if (!sessionRow || sessionRow.revoked) {
+        if (!sessionRow || sessionRow.revoked || sessionRow.expiresAt.getTime() <= Date.now()) {
           res.status(401).json({ error: 'Session token is invalid or expired.' });
           return;
+        }
+        if (authSource === 'cookie' && !SAFE_METHODS.has(req.method.toUpperCase()) && !cookieOriginAllowed(req)) {
+          res.status(403).json({ error: 'Cross-site request refused.' });
+          return;
+        }
+        if (sessionRow.lastSeenAt.getTime() < Date.now() - 5 * 60 * 1000) {
+          await bypassScope(() =>
+            db
+              .update(s.sessions)
+              .set({ lastSeenAt: new Date() })
+              .where(and(eq(s.sessions.id, sessionClaims.sid as string), eq(s.sessions.userId, sessionClaims.sub))),
+          ).catch(() => undefined);
         }
         const resetVersion = typeof userRow.passwordResetTokenVersion === 'number' ? userRow.passwordResetTokenVersion : 0;
         if (sessionClaims.v !== resetVersion) {
@@ -360,6 +422,8 @@ export async function requireAuth(
           isSandbox: false,
           accountStatus: (userRow.status as AuthActor['accountStatus']) || 'active',
           sessionId: typeof sessionClaims.sid === 'string' ? sessionClaims.sid : undefined,
+          authSource,
+          sessionExpiresAt: sessionRow.expiresAt.toISOString(),
         };
         if (!enforceExternalParticipantScope(req, res)) return;
         next();

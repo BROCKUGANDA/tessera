@@ -2,6 +2,7 @@ import { friendlyReason } from '../routes/introductions.ts';
 import { firstFieldMessage } from '../zodFriendly.ts';
 import crypto from 'node:crypto';
 import { Router } from 'express';
+import { createSafeRouter } from '../middleware/safeRouter.ts';
 import { eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../../db/index.ts';
@@ -41,7 +42,7 @@ const a2aTaskSchema = z
  * zero-memory-leak anonymized responses.
  */
 export function createRemoteTestAgentRouter(): Router {
-  const router = Router();
+  const router = createSafeRouter();
 
   router.get('/.well-known/agent.json', (_req, res) => {
     res.json({

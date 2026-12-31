@@ -69,11 +69,18 @@ const requiredHeaders = [
   'x-dns-prefetch-control',
   'x-download-options',
   'x-permitted-cross-domain-policies',
+  'x-tessera-api-version',
+  'x-tessera-release',
 ];
 if (base.startsWith('https://')) requiredHeaders.push('strict-transport-security');
 for (const header of requiredHeaders) {
   check(Boolean(home.headers.get(header)), `home header ${header}`, home.headers.get(header) || 'missing');
 }
+
+const versionRes = await get('/api/version');
+const version = await versionRes.json().catch(() => ({}));
+check(versionRes.status === 200, 'version status', `HTTP ${versionRes.status}`);
+check(version.apiVersion === 'v1', 'version payload', JSON.stringify(version));
 
 console.log(JSON.stringify({ ok: failures.length === 0, base, checked, failureCount: failures.length, failures: failures.slice(0, 40) }, null, 2));
 process.exit(failures.length === 0 ? 0 : 1);

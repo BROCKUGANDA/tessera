@@ -21,15 +21,15 @@ We do **not** currently use:
 | Name | Type | Category | Purpose | Duration |
 |---|---|---|---|---|
 | `refc_<referral-id>` | First-party cookie | Functional / strictly necessary for referral attribution | Prevents the same browser from counting the same referral link more than once. Set only when a referral link is opened. `SameSite=Lax`; `Path=/`. | 24 hours |
-| `tessera_session_token` | Browser `sessionStorage` | Strictly necessary | Holds the signed session token used to authenticate API requests for the current browser session. Cleared on sign-out or when the browser session ends. | Browser session |
+| `tessera_session` | First-party cookie | Strictly necessary | Authenticates the workspace session. Set on successful password or passkey sign-in; `HttpOnly`, `SameSite=Lax`, `Path=/`, and `Secure` in production. Cleared on sign-out. | 7 days |
 | `tessera_workbench_theme` | Browser `localStorage` | Functional | Remembers light/dark interface preference. | Until cleared by the user or browser |
 | `tessera_cookie_notice_v1` | Browser `localStorage` | Functional | Remembers that the cookie notice was acknowledged so it is not shown repeatedly. | Until cleared by the user or browser |
 
-`sessionStorage` and `localStorage` are browser storage mechanisms, not cookies, but are listed here because they perform similar state functions and are part of the same transparency disclosure.
+`localStorage` is a browser storage mechanism, not a cookie, but is listed here because it performs a similar state function and is part of the same transparency disclosure. Browser authentication is cookie-backed; the auth token is not stored in `sessionStorage`.
 
 ## 3. Why each item is used
 
-- **Authentication:** `tessera_session_token` is required to keep an authenticated workspace session working. Without it, private workspace routes cannot authenticate.
+- **Authentication:** `tessera_session` is required to keep an authenticated workspace session working. Without it, private workspace routes cannot authenticate.
 - **Referral attribution:** `refc_<referral-id>` avoids double-counting a referral click from the same browser. It does not contain personal profile data.
 - **Interface preference:** `tessera_workbench_theme` avoids resetting the user’s selected theme on every page load.
 - **Notice acknowledgement:** `tessera_cookie_notice_v1` prevents the cookie notice from interrupting every visit after it has been acknowledged.
@@ -42,7 +42,7 @@ We do **not** currently use:
 
 ## 5. Managing cookies and browser storage
 
-You can clear or block cookies and site storage through your browser settings. Blocking `tessera_session_token` or `sessionStorage` will prevent sign-in and authenticated workspace use. Clearing `tessera_workbench_theme` or `tessera_cookie_notice_v1` only resets interface preferences or the notice acknowledgement.
+You can clear or block cookies and site storage through your browser settings. Blocking the `tessera_session` cookie will prevent sign-in and authenticated workspace use. Clearing `tessera_workbench_theme` or `tessera_cookie_notice_v1` only resets interface preferences or the notice acknowledgement.
 
 To withdraw consent for a referral-attribution cookie, clear cookies for `tessera.aiazimara.com` in your browser. Referral links continue to work; only duplicate-click counting is affected.
 

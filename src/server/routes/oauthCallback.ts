@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import express from 'express';
 import { Router } from 'express';
+import { createSafeRouter } from '../middleware/safeRouter.ts';
 import { eq, and } from 'drizzle-orm';
 import { db, bypassScope } from '../../db/index.ts';
 import * as s from '../../db/schema.ts';
@@ -14,7 +15,7 @@ const OAUTH_PROVIDERS: Record<string, { name: string; clientIdEnv: string; clien
 };
 
 export function createOAuthCallbackRouter(): Router {
-  const router = Router();
+  const router = createSafeRouter();
   router.use(express.urlencoded({ extended: false }));
   router.use(express.json());
 

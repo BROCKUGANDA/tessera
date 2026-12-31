@@ -503,7 +503,7 @@ export function SecurityWhitepaperPage() {
 export function CookiePolicyPage() {
   const rows = [
     ['refc_<referral-id>', 'First-party cookie', 'Prevents duplicate referral click counting. SameSite=Lax; Path=/.', '24 hours'],
-    ['tessera_session_token', 'Browser sessionStorage', 'Holds the signed session token for the current browser session; cleared on sign-out.', 'Browser session'],
+    ['tessera_session', 'First-party cookie', 'HttpOnly; Secure in production; SameSite=Lax. Authenticates the workspace session.', '7 days'],
     ['tessera_workbench_theme', 'Browser localStorage', 'Remembers light/dark interface preference.', 'Until cleared'],
     ['tessera_cookie_notice_v1', 'Browser localStorage', 'Remembers that this notice was acknowledged.', 'Until cleared'],
   ];
@@ -553,9 +553,9 @@ export function CookiePolicyPage() {
           <div className="space-y-2">
             <h2 className="text-base font-semibold text-[#211B1D]">2. Managing your choices</h2>
             <p>
-              You can clear or block cookies and site storage in your browser settings. Blocking{' '}
-              <span className="font-mono text-[11px]">tessera_session_token</span> or sessionStorage prevents sign-in
-              and authenticated workspace use. Clearing the theme or notice keys only resets interface preferences.
+              You can clear or block cookies and site storage in your browser settings. Blocking the{' '}
+              <span className="font-mono text-[11px]">tessera_session</span> cookie prevents sign-in and authenticated
+              workspace use. Clearing the theme or notice keys only resets interface preferences.
             </p>
           </div>
           <div className="space-y-2">
