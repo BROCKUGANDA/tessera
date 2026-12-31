@@ -1814,6 +1814,7 @@ export const billingAdjustments = pgTable(
     amountMinor: bigint('amount_minor', { mode: 'number' }).notNull().default(0),
     currency: text('currency').notNull().default('USD'),
     paystackEventId: text('paystack_event_id'),
+    providerEventId: text('provider_event_id'),
     reason: text('reason').notNull().default(''),
     gatewayResponse: text('gateway_response').notNull().default(''),
     isDemo: boolean('is_demo').notNull().default(false),
@@ -2140,6 +2141,7 @@ export const creditNotes = pgTable('credit_notes', {
   currency: text('currency').notNull().default('USD'),
   reason: text('reason').notNull().default(''),
   status: text('status').notNull().default('issued'),
+  sourceRef: text('source_ref'),
   issuedAt: timestamp('issued_at').notNull().defaultNow(),
   createdBy: text('created_by'),
 });

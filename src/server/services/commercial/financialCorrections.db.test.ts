@@ -1,0 +1,257 @@
+import 'dotenv/config';
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import type { AddressInfo } from 'node:net';
+import type { Server } from 'node:http';
+import test from 'node:test';
+import express from 'express';
+import { pool, withSystemDb } from '../../../db/index.ts';
+import { tenantScope } from '../../../db/tenant.ts';
+import { issueCreditNote, issueInvoice, recordPayment, createInvoice } from './invoicing.ts';
+import { createPaystackWebhookHandler } from '../../routes/billing.ts';
+
+const dbTestsEnabled = process.env['TESSERA_DB_TESTS'] === '1';
+
+function listen(app: express.Express): Promise<{ server: Server; base: string }> {
+  return new Promise((resolve) => {
+    const server = app.listen(0, '127.0.0.1');
+    server.once('listening', () => {
+      const { port } = server.address() as AddressInfo;
+      resolve({ server, base: `http://127.0.0.1:${port}` });
+    });
+  });
+}
+
+function close(server: Server): Promise<void> {
+  return new Promise((resolve) => server.close(() => resolve()));
+}
+
+async function cleanupOrganization(orgId: string): Promise<void> {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query('ALTER TABLE financial_ledger_entries DISABLE TRIGGER trg_financial_ledger_immutable');
+    await client.query('ALTER TABLE invoices DISABLE TRIGGER trg_invoices_immutable');
+    for (const table of [
+      'webhook_events',
+      'audit_events',
+      'notifications',
+      'billing_adjustments',
+      'credit_notes',
+      'financial_ledger_entries',
+      'paystack_transactions',
+      'invoices',
+      'subscriptions',
+      'entitlements',
+    ]) {
+      await client.query(`DELETE FROM ${table} WHERE organization_id = $1`, [orgId]);
+    }
+    await client.query('DELETE FROM organizations WHERE id = $1', [orgId]);
+    await client.query('ALTER TABLE financial_ledger_entries ENABLE TRIGGER trg_financial_ledger_immutable');
+    await client.query('ALTER TABLE invoices ENABLE TRIGGER trg_invoices_immutable');
+    await client.query('COMMIT');
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => undefined);
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+function webhookActor(organizationId: string) {
+  return {
+    userId: null,
+    uid: 'financial_corrections_test',
+    email: 'billing-test@example.test',
+    displayName: 'Billing Test',
+    organizationId,
+    role: 'org_admin' as const,
+    platformRole: 'user' as const,
+    isSandbox: false,
+    accountStatus: 'active' as const,
+  };
+}
+
+test('credit notes are source-idempotent, cumulative-capped, and post their ledger entry once', { skip: !dbTestsEnabled }, async () => {
+  const suffix = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const orgId = `org_test_cn_${suffix}`;
+  const invoiceId = `inv_test_cn_${suffix}`;
+  try {
+    await pool.query(`INSERT INTO organizations (id, slug, name) VALUES ($1, $1, $2)`, [orgId, `Credit note test ${suffix}`]);
+    await pool.query(
+      `INSERT INTO invoices (id, organization_id, invoice_number, amount_usd, currency, amount_minor, plan_name, billing_cycle, status, period_label, subtotal_minor, tax_minor, amount_paid_minor, amount_due_minor, is_demo)
+       VALUES ($1, $2, $3, 100, 'USD', 10000, 'Pro', 'monthly', 'paid', 'test', 10000, 0, 10000, 0, false)`,
+      [invoiceId, orgId, `INV-TEST-CN-${suffix}`],
+    );
+
+    const first = await withSystemDb(() => issueCreditNote({ invoiceId, amountMinor: 6000, reason: 'Partial refund', sourceRef: 'refund:test-1' }));
+    const replay = await withSystemDb(() => issueCreditNote({ invoiceId, amountMinor: 6000, reason: 'Partial refund', sourceRef: 'refund:test-1' }));
+    assert.equal(replay.id, first.id, 'same provider source must return the original credit note');
+    await assert.rejects(
+      () => withSystemDb(() => issueCreditNote({ invoiceId, amountMinor: 5000, reason: 'Different correction', sourceRef: 'refund:test-1' })),
+      /different correction/,
+    );
+    await assert.rejects(
+      () => withSystemDb(() => issueCreditNote({ invoiceId, amountMinor: 5000, reason: 'Over cap', sourceRef: 'refund:test-2' })),
+      /remaining creditable balance \(4000 of 10000/,
+    );
+
+    const second = await withSystemDb(() => issueCreditNote({ invoiceId, amountMinor: 4000, reason: 'Remaining refund', sourceRef: 'refund:test-2' }));
+    assert.notEqual(second.id, first.id);
+    await assert.rejects(
+      () => withSystemDb(() => issueCreditNote({ invoiceId, amountMinor: 1, reason: 'One too many', sourceRef: 'refund:test-3' })),
+      /remaining creditable balance \(0 of 10000/,
+    );
+
+    const notes = await pool.query(`SELECT count(*)::text AS count, coalesce(sum(amount_minor), 0)::text AS total FROM credit_notes WHERE organization_id = $1`, [orgId]);
+    assert.equal(notes.rows[0]?.count, '2');
+    assert.equal(notes.rows[0]?.total, '10000');
+    const ledger = await pool.query(
+      `SELECT account, coalesce(sum(debit_minor), 0)::text AS debit, coalesce(sum(credit_minor), 0)::text AS credit, count(*)::text AS count
+       FROM financial_ledger_entries WHERE organization_id = $1 AND reference_type = 'credit_note' GROUP BY account ORDER BY account`,
+      [orgId],
+    );
+    assert.deepEqual(ledger.rows.map((row) => [row.account, row.debit, row.credit, row.count]), [
+      ['cash', '0', '10000', '2'],
+      ['refunds', '10000', '0', '2'],
+    ]);
+  } finally {
+    await cleanupOrganization(orgId);
+  }
+});
+
+test('invoice payment records are idempotent and post their ledger entry atomically', { skip: !dbTestsEnabled }, async () => {
+  const suffix = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const orgId = `org_test_payment_idem_${suffix}`;
+  const reference = `TSR-PAY-IDEM-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  try {
+    await pool.query(`INSERT INTO organizations (id, slug, name) VALUES ($1, $1, $2)`, [orgId, `Payment idempotency test ${suffix}`]);
+    const draft = await withSystemDb(() => createInvoice({
+      organizationId: orgId,
+      periodStart: new Date('2027-01-01T00:00:00.000Z'),
+      periodEnd: new Date('2027-02-01T00:00:00.000Z'),
+      items: [{ description: 'Pro monthly', unitAmountMinor: 10000 }],
+      currency: 'USD',
+      planName: 'Pro',
+      billingCycle: 'monthly',
+    }));
+    const issued = await withSystemDb(() => issueInvoice(draft.id));
+    assert.equal(issued.status, 'issued');
+
+    const first = await withSystemDb(() => recordPayment({ invoiceId: draft.id, amountMinor: 10000, providerReference: reference }));
+    assert.equal(first.status, 'paid');
+    const replay = await withSystemDb(() => recordPayment({ invoiceId: draft.id, amountMinor: 10000, providerReference: reference }));
+    assert.equal(Number(replay.amountPaidMinor), 10000, 'a repeated provider reference must not increment paid totals');
+    assert.equal(replay.status, 'paid');
+
+    const ledger = await pool.query(
+      `SELECT account, count(*)::text AS count, coalesce(sum(debit_minor), 0)::text AS debit, coalesce(sum(credit_minor), 0)::text AS credit
+       FROM financial_ledger_entries WHERE organization_id = $1 GROUP BY account ORDER BY account`,
+      [orgId],
+    );
+    const byAccount = new Map(ledger.rows.map((row) => [row.account, row]));
+    assert.equal(byAccount.get('accounts_receivable')?.credit, '10000');
+    assert.equal(byAccount.get('cash')?.debit, '10000');
+    assert.equal(byAccount.get('deferred_revenue')?.credit, '10000');
+    assert.equal(Number(byAccount.get('cash')?.count), 1, 'payment ledger event must post once');
+  } finally {
+    await cleanupOrganization(orgId);
+  }
+});
+
+test('partial refund keeps the invoice and service while full recovery revokes and both converge on replay', { skip: !dbTestsEnabled }, async () => {
+  const suffix = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const orgId = `org_test_refund_policy_${suffix}`;
+  const subId = `sub_test_refund_policy_${suffix}`;
+  const invoiceId = `inv_test_refund_policy_${suffix}`;
+  const reference = `TSR-PAY-REFUNDPOLICY${Date.now()}${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+  const eventId1 = `evt_refund_partial_${suffix}`;
+  const eventId2 = `evt_refund_remainder_${suffix}`;
+  const previousSecret = process.env['PAYSTACK_SECRET_KEY'];
+  const previousWebhookSecret = process.env['PAYSTACK_WEBHOOK_SECRET'];
+  process.env['PAYSTACK_SECRET_KEY'] = 'sk_test_local';
+  delete process.env['PAYSTACK_WEBHOOK_SECRET'];
+  let webhookServer: Server | null = null;
+  try {
+    await pool.query(`INSERT INTO organizations (id, slug, name, plan_tier) VALUES ($1, $1, $2, 'pro')`, [orgId, `Refund policy test ${suffix}`]);
+    await pool.query(
+      `INSERT INTO subscriptions (id, organization_id, plan_key, plan_name, billing_cycle, status, monthly_price_usd, currency, seat_limit, seats_used)
+       VALUES ($1, $2, 'pro', 'Pro', 'monthly', 'active', 95, 'USD', 5, 1)`,
+      [subId, orgId],
+    );
+    await pool.query(
+      `INSERT INTO invoices (id, organization_id, invoice_number, amount_usd, currency, amount_minor, plan_name, billing_cycle, status, period_label, subtotal_minor, tax_minor, amount_paid_minor, amount_due_minor, paystack_reference, is_demo)
+       VALUES ($1, $2, $3, 100, 'USD', 10000, 'Pro', 'monthly', 'paid', 'test', 10000, 0, 10000, 0, $4, false)`,
+      [invoiceId, orgId, `INV-TEST-REFUND-POLICY-${suffix}`, reference],
+    );
+    await pool.query(
+      `INSERT INTO paystack_transactions (id, organization_id, reference, plan_key, billing_cycle, currency, amount_minor, amount_usd, addons, status, mode, is_demo)
+       VALUES ($1, $2, $3, 'pro', 'monthly', 'USD', 10000, 100, '[]'::jsonb, 'success', 'live', false)`,
+      [`ptx_test_refund_policy_${suffix}`, orgId, reference],
+    );
+
+    const webhookApp = express();
+    webhookApp.use((req, _res, next) => { (req as unknown as { actor: unknown }).actor = webhookActor(orgId); next(); });
+    webhookApp.use(tenantScope());
+    webhookApp.post('/api/v1/paystack/webhook', express.raw({ type: 'application/json' }), createPaystackWebhookHandler());
+    const started = await listen(webhookApp);
+    webhookServer = started.server;
+    const sendRefund = async (eventId: string, amount: number, note: string) => {
+      const payload = JSON.stringify({
+        event: 'refund.processed',
+        data: { id: eventId, reference, amount, currency: 'USD', gateway_response: 'Refund processed', merchant_note: note },
+      });
+      const signature = crypto.createHmac('sha512', process.env['PAYSTACK_SECRET_KEY'] || '').update(payload).digest('hex');
+      const response = await fetch(`${started.base}/api/v1/paystack/webhook`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-paystack-signature': signature },
+        body: payload,
+      });
+      return { status: response.status, body: (await response.json()) as { received?: boolean; duplicate?: boolean } };
+    };
+
+    const partial = await sendRefund(eventId1, 3000, 'Goodwill partial refund');
+    assert.equal(partial.status, 200);
+    assert.equal(partial.body.received, true);
+    const afterPartial = await pool.query(`SELECT i.status AS invoice_status, s.status AS sub_status, s.renews_at FROM invoices i JOIN subscriptions s ON s.organization_id = i.organization_id WHERE i.id = $1`, [invoiceId]);
+    assert.equal(afterPartial.rows[0]?.invoice_status, 'paid', 'partial refund must not void the paid invoice');
+    assert.equal(afterPartial.rows[0]?.sub_status, 'active', 'partial refund must not revoke service');
+    const partialNotes = await pool.query(`SELECT source_ref, amount_minor::text AS amount FROM credit_notes WHERE organization_id = $1`, [orgId]);
+    assert.deepEqual(partialNotes.rows, [{ source_ref: `refund:${eventId1}`, amount: '3000' }]);
+    const partialLedger = await pool.query(`SELECT count(*)::text AS count FROM financial_ledger_entries WHERE organization_id = $1 AND reference_type = 'credit_note'`, [orgId]);
+    assert.equal(partialLedger.rows[0]?.count, '2');
+
+    const replay = await sendRefund(eventId1, 3000, 'Goodwill partial refund');
+    assert.equal(replay.status, 200, JSON.stringify(replay.body));
+    assert.equal(replay.body.duplicate, true);
+    const afterReplay = await pool.query(`SELECT count(*)::text AS notes FROM credit_notes WHERE organization_id = $1`, [orgId]);
+    assert.equal(afterReplay.rows[0]?.notes, '1');
+    const replayLedger = await pool.query(`SELECT count(*)::text AS count FROM financial_ledger_entries WHERE organization_id = $1 AND reference_type = 'credit_note'`, [orgId]);
+    assert.equal(replayLedger.rows[0]?.count, '2', 'duplicate webhook must not post a second credit-note entry');
+
+    const remainder = await sendRefund(eventId2, 7000, 'Remaining refund');
+    assert.equal(remainder.status, 200);
+    const afterFull = await pool.query(
+      `SELECT i.status AS invoice_status, s.status AS sub_status, s.seat_limit, t.status AS tx_status
+       FROM invoices i JOIN subscriptions s ON s.organization_id = i.organization_id JOIN paystack_transactions t ON t.organization_id = i.organization_id
+       WHERE i.id = $1 AND t.reference = $2`,
+      [invoiceId, reference],
+    );
+    assert.equal(afterFull.rows[0]?.invoice_status, 'paid', 'refund corrections must not erase the issued invoice');
+    assert.equal(afterFull.rows[0]?.sub_status, 'cancelled');
+    assert.equal(afterFull.rows[0]?.seat_limit, 0);
+    assert.equal(afterFull.rows[0]?.tx_status, 'refunded');
+    const allNotes = await pool.query(`SELECT count(*)::text AS count, sum(amount_minor)::text AS total FROM credit_notes WHERE organization_id = $1`, [orgId]);
+    assert.equal(allNotes.rows[0]?.count, '2');
+    assert.equal(allNotes.rows[0]?.total, '10000');
+    const allLedger = await pool.query(`SELECT count(*)::text AS count FROM financial_ledger_entries WHERE organization_id = $1 AND reference_type = 'credit_note'`, [orgId]);
+    assert.equal(allLedger.rows[0]?.count, '4');
+  } finally {
+    if (webhookServer) await close(webhookServer);
+    await cleanupOrganization(orgId);
+    if (previousSecret === undefined) delete process.env['PAYSTACK_SECRET_KEY'];
+    else process.env['PAYSTACK_SECRET_KEY'] = previousSecret;
+    if (previousWebhookSecret === undefined) delete process.env['PAYSTACK_WEBHOOK_SECRET'];
+    else process.env['PAYSTACK_WEBHOOK_SECRET'] = previousWebhookSecret;
+  }
+});

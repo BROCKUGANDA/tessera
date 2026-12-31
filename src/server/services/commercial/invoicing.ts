@@ -100,10 +100,10 @@ export async function createInvoice(input: CreateInvoiceInput): Promise<typeof s
 }
 
 export async function issueInvoice(invoiceId: string, taxConfig?: TaxConfiguration | null): Promise<typeof s.invoices.$inferSelect> {
-  const outcome = await db.transaction(async (tx) => {
+  return db.transaction(async (tx) => {
     const [invoice] = await tx.select().from(s.invoices).where(eq(s.invoices.id, invoiceId)).limit(1).for('update');
     if (!invoice) throw new Error('Invoice not found.');
-    if (invoice.status !== 'draft') return { invoice, alreadyIssued: true };
+    if (invoice.status !== 'draft') return invoice;
     const items = await tx.select().from(s.invoiceItems).where(eq(s.invoiceItems.invoiceId, invoiceId));
     const subtotal = items.length > 0
       ? items.reduce((sum, item) => sum + Number(item.amountMinor), 0)
@@ -124,24 +124,20 @@ export async function issueInvoice(invoiceId: string, taxConfig?: TaxConfigurati
       })
       .where(eq(s.invoices.id, invoiceId))
       .returning();
-    return { invoice: updated, alreadyIssued: false };
-  });
-  if (!outcome.alreadyIssued) {
-    const invoice = outcome.invoice;
     await postLedgerEvent({
-      organizationId: invoice.organizationId,
+      organizationId: updated.organizationId,
       referenceType: 'invoice',
-      referenceId: invoice.id,
-      currency: invoice.currency,
-      idempotencyKey: `invoice-issued:${invoice.id}`,
+      referenceId: updated.id,
+      currency: updated.currency,
+      idempotencyKey: `invoice-issued:${updated.id}`,
       entries: [
-        { account: 'accounts_receivable', debitMinor: Number(invoice.amountMinor), description: `Invoice ${invoice.invoiceNumber} issued` },
-        { account: 'deferred_revenue', creditMinor: Number(invoice.subtotalMinor), description: `Deferred revenue ${invoice.invoiceNumber}` },
-        { account: 'tax_payable', creditMinor: Number(invoice.taxMinor), description: `Tax on ${invoice.invoiceNumber}` },
+        { account: 'accounts_receivable', debitMinor: Number(updated.amountMinor), description: `Invoice ${updated.invoiceNumber} issued` },
+        { account: 'deferred_revenue', creditMinor: Number(updated.subtotalMinor), description: `Deferred revenue ${updated.invoiceNumber}` },
+        { account: 'tax_payable', creditMinor: Number(updated.taxMinor), description: `Tax on ${updated.invoiceNumber}` },
       ],
-    });
-  }
-  return outcome.invoice;
+    }, tx);
+    return updated;
+  });
 }
 
 export async function recordPayment(input: {
@@ -153,9 +149,24 @@ export async function recordPayment(input: {
 }): Promise<typeof s.invoices.$inferSelect> {
   const amount = Math.max(0, Math.round(input.amountMinor));
   const fee = Math.max(0, Math.round(input.feeMinor ?? 0));
-  const outcome = await db.transaction(async (tx) => {
+  return db.transaction(async (tx) => {
     const [invoice] = await tx.select().from(s.invoices).where(eq(s.invoices.id, input.invoiceId)).limit(1).for('update');
     if (!invoice) throw new Error('Invoice not found.');
+    // This payment reference is already represented in the ledger. Repeated
+    // verification/webhook delivery must not increment paid totals again.
+    if (amount > 0) {
+      const alreadyPosted = await tx
+        .select({ id: s.financialLedgerEntries.id })
+        .from(s.financialLedgerEntries)
+        .where(
+          and(
+            eq(s.financialLedgerEntries.organizationId, invoice.organizationId),
+            like(s.financialLedgerEntries.idempotencyKey, `payment:${input.providerReference}:%`),
+          ),
+        )
+        .limit(1);
+      if (alreadyPosted.length > 0) return invoice;
+    }
     const paid = Number(invoice.amountPaidMinor) + amount;
     const due = Math.max(0, Number(invoice.amountMinor) - paid);
     const status = due === 0 ? 'paid' : paid > 0 ? 'partially_paid' : invoice.status;
@@ -171,24 +182,22 @@ export async function recordPayment(input: {
       })
       .where(eq(s.invoices.id, invoice.id))
       .returning();
-    return { invoice: updated, alreadyPaid: paid === Number(invoice.amountPaidMinor) && amount === 0 };
+    if (amount > 0) {
+      await postLedgerEvent({
+        organizationId: updated.organizationId,
+        referenceType: 'payment',
+        referenceId: input.providerReference,
+        currency: updated.currency,
+        idempotencyKey: `payment:${input.providerReference}`,
+        entries: [
+          { account: 'cash', debitMinor: Math.max(0, amount - fee), description: `Payment ${input.providerReference}` },
+          { account: 'provider_fees', debitMinor: fee, description: `Provider fee ${input.providerReference}` },
+          { account: 'accounts_receivable', creditMinor: amount, description: `Settlement ${updated.invoiceNumber}` },
+        ],
+      }, tx);
+    }
+    return updated;
   });
-  if (amount > 0) {
-    const invoice = outcome.invoice;
-    await postLedgerEvent({
-      organizationId: invoice.organizationId,
-      referenceType: 'payment',
-      referenceId: input.providerReference,
-      currency: invoice.currency,
-      idempotencyKey: `payment:${input.providerReference}`,
-      entries: [
-        { account: 'cash', debitMinor: Math.max(0, amount - fee), description: `Payment ${input.providerReference}` },
-        { account: 'provider_fees', debitMinor: fee, description: `Provider fee ${input.providerReference}` },
-        { account: 'accounts_receivable', creditMinor: amount, description: `Settlement ${invoice.invoiceNumber}` },
-      ],
-    });
-  }
-  return outcome.invoice;
 }
 
 export async function issueCreditNote(input: {
@@ -196,12 +205,37 @@ export async function issueCreditNote(input: {
   amountMinor: number;
   reason: string;
   actor?: string | null;
+  sourceRef?: string | null;
 }): Promise<typeof s.creditNotes.$inferSelect> {
-  const amount = Math.max(0, Math.round(input.amountMinor));
-  const note = await db.transaction(async (tx) => {
-    const [invoice] = await tx.select().from(s.invoices).where(eq(s.invoices.id, input.invoiceId)).limit(1);
+  const amount = Math.round(input.amountMinor);
+  if (!Number.isFinite(amount) || amount <= 0) throw new Error('Credit note amount must be positive.');
+  const sourceRef = input.sourceRef?.trim() || null;
+  return db.transaction(async (tx) => {
+    const [invoice] = await tx.select().from(s.invoices).where(eq(s.invoices.id, input.invoiceId)).limit(1).for('update');
     if (!invoice) throw new Error('Invoice not found.');
-    if (amount > Number(invoice.amountPaidMinor) || amount <= 0) throw new Error('Credit note amount exceeds paid amount.');
+    if (sourceRef) {
+      const [existing] = await tx
+        .select()
+        .from(s.creditNotes)
+        .where(and(eq(s.creditNotes.organizationId, invoice.organizationId), eq(s.creditNotes.sourceRef, sourceRef)))
+        .limit(1);
+      if (existing) {
+        if (existing.invoiceId !== invoice.id || Number(existing.amountMinor) !== amount) {
+          throw new Error('Credit note source reference was already used for a different correction.');
+        }
+        return existing;
+      }
+    }
+    const priorNotes = await tx
+      .select({ amountMinor: s.creditNotes.amountMinor })
+      .from(s.creditNotes)
+      .where(and(eq(s.creditNotes.organizationId, invoice.organizationId), eq(s.creditNotes.invoiceId, invoice.id)));
+    const credited = priorNotes.reduce((sum, row) => sum + Number(row.amountMinor || 0), 0);
+    const paid = Number(invoice.amountPaidMinor || invoice.amountMinor);
+    const remaining = Math.max(0, paid - credited);
+    if (amount > remaining) {
+      throw new Error(`Credit note amount exceeds remaining creditable balance (${remaining} of ${paid} minor units remaining).`);
+    }
     const seq = firstSequenceValue(await tx.execute(sql`SELECT nextval('public.credit_note_number_seq')::int AS n`));
     const [row] = await tx
       .insert(s.creditNotes)
@@ -215,22 +249,22 @@ export async function issueCreditNote(input: {
         reason: input.reason,
         status: 'issued',
         createdBy: input.actor ?? null,
+        sourceRef,
       })
       .returning();
-    return { note: row, invoice };
+    await postLedgerEvent({
+      organizationId: invoice.organizationId,
+      referenceType: 'credit_note',
+      referenceId: row.id,
+      currency: invoice.currency,
+      idempotencyKey: `credit-note:${row.id}`,
+      entries: [
+        { account: 'refunds', debitMinor: amount, description: `Credit note ${row.number}` },
+        { account: 'cash', creditMinor: amount, description: `Refund paid ${row.number}` },
+      ],
+    }, tx);
+    return row;
   });
-  await postLedgerEvent({
-    organizationId: note.invoice.organizationId,
-    referenceType: 'credit_note',
-    referenceId: note.note.id,
-    currency: note.invoice.currency,
-    idempotencyKey: `credit-note:${note.note.id}`,
-    entries: [
-      { account: 'refunds', debitMinor: amount, description: `Credit note ${note.note.number}` },
-      { account: 'cash', creditMinor: amount, description: `Refund liability ${note.note.number}` },
-    ],
-  });
-  return note.note;
 }
 
 export async function requestRefund(input: {

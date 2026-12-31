@@ -735,7 +735,12 @@ export function createPaystackWebhookHandler() {
               const status = eventType === 'refund.processed' ? 'processed' : eventType === 'refund.failed' ? 'failed' : 'pending';
               const amountMinor = Number(data['amount'] ?? tx.amountMinor);
               const currency = (webhookString(data['currency']) || tx.currency).toUpperCase();
-              const [existingAdjustment] = await db.select({ id: s.billingAdjustments.id }).from(s.billingAdjustments).where(eq(s.billingAdjustments.paystackEventId, eventId)).limit(1);
+              const correctionIdentity = webhookString(data['refund_reference']) || webhookString(data['id']) || eventId;
+              const [existingAdjustment] = await db
+                .select({ id: s.billingAdjustments.id })
+                .from(s.billingAdjustments)
+                .where(and(eq(s.billingAdjustments.organizationId, tx.organizationId), or(eq(s.billingAdjustments.paystackEventId, eventId), eq(s.billingAdjustments.providerEventId, eventId))))
+                .limit(1);
               if (!existingAdjustment) {
                 // Reconcile provider refund events with the request reservation
                 // written by requestRefund (paystackEventId = "refundreq:<key>").
@@ -754,6 +759,7 @@ export function createPaystackWebhookHandler() {
                           eq(s.billingAdjustments.status, 'pending'),
                           like(s.billingAdjustments.paystackEventId, 'refundreq:%'),
                           eq(s.billingAdjustments.amountMinor, amountMinor),
+                          isNull(s.billingAdjustments.providerEventId),
                         ),
                       )
                       .limit(1);
@@ -763,6 +769,7 @@ export function createPaystackWebhookHandler() {
                     .update(s.billingAdjustments)
                     .set({
                       status,
+                      providerEventId: eventId,
                       gatewayResponse: [reservation.gatewayResponse, providerMessage].filter(Boolean).join(' · ') || eventType,
                       updatedAt: new Date(),
                     })
@@ -777,6 +784,7 @@ export function createPaystackWebhookHandler() {
                     amountMinor,
                     currency,
                     paystackEventId: eventId,
+                    providerEventId: eventId,
                     reason: webhookString(data['merchant_note']) || webhookString(data['customer_note']) || eventType,
                     gatewayResponse: webhookString(data['gateway_response']) || eventType,
                     isDemo: tx.isDemo,
@@ -784,18 +792,34 @@ export function createPaystackWebhookHandler() {
                 }
               }
               if (eventType === 'refund.processed') {
-                await db.update(s.paystackTransactions).set({ status: 'refunded', gatewayResponse: 'Paystack refund processed' }).where(eq(s.paystackTransactions.id, tx.id));
                 const [refundInvoice] = await db.select().from(s.invoices).where(and(eq(s.invoices.paystackReference, reference), eq(s.invoices.organizationId, tx.organizationId))).limit(1);
-                await db.update(s.invoices).set({ status: 'void' }).where(and(eq(s.invoices.paystackReference, reference), eq(s.invoices.organizationId, tx.organizationId)));
                 if (refundInvoice) {
                   const reason = webhookString(data['merchant_note']) || webhookString(data['customer_note']) || eventType;
-                  const [existingNote] = await db.select({ id: s.creditNotes.id }).from(s.creditNotes).where(and(eq(s.creditNotes.invoiceId, refundInvoice.id), eq(s.creditNotes.amountMinor, amountMinor), eq(s.creditNotes.reason, reason))).limit(1);
-                  if (!existingNote) {
-                    await issueCreditNote({ invoiceId: refundInvoice.id, amountMinor, reason, actor: null }).catch((e) => console.error('Credit note creation failed:', e instanceof Error ? e.message : e));
+                  // A paid invoice is never erased or voided by a refund. The
+                  // correction is the credit note plus its ledger entry; the
+                  // source reference makes webhook retries idempotent.
+                  await issueCreditNote({
+                    invoiceId: refundInvoice.id,
+                    amountMinor,
+                    reason,
+                    actor: null,
+                    sourceRef: `refund:${correctionIdentity}`,
+                  });
+                  const recovered = await recoveredAmountForReference(tx.organizationId, reference);
+                  const fullyRefunded = recovered >= Number(refundInvoice.amountPaidMinor || refundInvoice.amountMinor);
+                  await db
+                    .update(s.paystackTransactions)
+                    .set(fullyRefunded
+                      ? { status: 'refunded', gatewayResponse: 'Paystack refund processed' }
+                      : { gatewayResponse: `Partial refund processed (${currency} ${(amountMinor / 100).toFixed(2)})` })
+                    .where(eq(s.paystackTransactions.id, tx.id));
+                  if (fullyRefunded && !tx.isDemo && amountMinor > 0) {
+                    await revokeSubscriptionAfterRefund(tx.organizationId, `Full refund processed for ${reference}`, reference);
                   }
-                }
-                if (!tx.isDemo && amountMinor > 0) {
-                  await revokeSubscriptionAfterRefund(tx.organizationId, `Refund processed for ${reference}`, reference);
+                } else {
+                  // No local invoice to correct: retain the payment record and
+                  // surface the provider status for finance reconciliation.
+                  await db.update(s.paystackTransactions).set({ gatewayResponse: 'Paystack refund processed; no linked invoice' }).where(eq(s.paystackTransactions.id, tx.id));
                 }
               }
               await appendAuditEvent({ organizationId: tx.organizationId, actorUserId: null, actorLabel: 'Paystack Webhook', action: `billing.${eventType}`, resourceType: 'paystack_transaction', resourceId: reference, summary: `${eventType} recorded for ${currency} ${(amountMinor / 100).toFixed(2)} (${status}).`, isDemo: tx.isDemo });
@@ -811,8 +835,13 @@ export function createPaystackWebhookHandler() {
               const status = eventType === 'charge.dispute.resolve' ? `resolved:${resolution || 'unknown'}` : eventType === 'charge.dispute.remind' ? 'reminded' : 'created';
               const amountMinor = Number(data['amount'] ?? tx.amountMinor);
               const currency = (webhookString(data['currency']) || tx.currency).toUpperCase();
+              const disputeIdentity = webhookString(data['id']) || eventId;
               if (eventType !== 'charge.dispute.remind') {
-                const [existingAdjustment] = await db.select({ id: s.billingAdjustments.id }).from(s.billingAdjustments).where(eq(s.billingAdjustments.paystackEventId, eventId)).limit(1);
+                const [existingAdjustment] = await db
+                  .select({ id: s.billingAdjustments.id })
+                  .from(s.billingAdjustments)
+                  .where(and(eq(s.billingAdjustments.organizationId, tx.organizationId), or(eq(s.billingAdjustments.paystackEventId, eventId), eq(s.billingAdjustments.providerEventId, eventId))))
+                  .limit(1);
                 if (!existingAdjustment) {
                   await db.insert(s.billingAdjustments).values({
                     id: `badj_${crypto.randomBytes(6).toString('hex')}`,
@@ -823,6 +852,7 @@ export function createPaystackWebhookHandler() {
                     amountMinor,
                     currency,
                     paystackEventId: eventId,
+                    providerEventId: eventId,
                     reason: webhookString(data['reason']) || webhookString(data['merchant_note']) || eventType,
                     gatewayResponse: resolution || eventType,
                     isDemo: tx.isDemo,
@@ -833,10 +863,28 @@ export function createPaystackWebhookHandler() {
                 await recordSecurityEvent({ organizationId: tx.organizationId, severity: 'high', eventType: 'billing.dispute_created', summary: `Paystack dispute created on transaction ${reference}.` });
               }
               if (eventType === 'charge.dispute.resolve' && disputeResolutionLost(resolution)) {
-                await db.update(s.paystackTransactions).set({ status: 'refunded', gatewayResponse: `Dispute resolved: ${resolution}` }).where(eq(s.paystackTransactions.id, tx.id));
-                await db.update(s.invoices).set({ status: 'void' }).where(eq(s.invoices.paystackReference, reference));
-                if (!tx.isDemo && amountMinor > 0) {
-                  await revokeSubscriptionAfterRefund(tx.organizationId, `Merchant-lost dispute resolved ${resolution} for ${reference}`, reference);
+                const [disputeInvoice] = await db.select().from(s.invoices).where(and(eq(s.invoices.paystackReference, reference), eq(s.invoices.organizationId, tx.organizationId))).limit(1);
+                if (disputeInvoice) {
+                  await issueCreditNote({
+                    invoiceId: disputeInvoice.id,
+                    amountMinor,
+                    reason: `Merchant-lost dispute (${resolution})`,
+                    actor: null,
+                    sourceRef: `dispute:${disputeIdentity}`,
+                  });
+                  const recovered = await recoveredAmountForReference(tx.organizationId, reference);
+                  const fullyRecovered = recovered >= Number(disputeInvoice.amountPaidMinor || disputeInvoice.amountMinor);
+                  await db
+                    .update(s.paystackTransactions)
+                    .set(fullyRecovered
+                      ? { status: 'refunded', gatewayResponse: `Dispute resolved: ${resolution}` }
+                      : { gatewayResponse: `Partial dispute loss: ${resolution}` })
+                    .where(eq(s.paystackTransactions.id, tx.id));
+                  if (fullyRecovered && !tx.isDemo && amountMinor > 0) {
+                    await revokeSubscriptionAfterRefund(tx.organizationId, `Merchant-lost dispute resolved ${resolution} for ${reference}`, reference);
+                  }
+                } else {
+                  await db.update(s.paystackTransactions).set({ gatewayResponse: `Dispute resolved: ${resolution}; no linked invoice` }).where(eq(s.paystackTransactions.id, tx.id));
                 }
               }
               await appendAuditEvent({ organizationId: tx.organizationId, actorUserId: null, actorLabel: 'Paystack Webhook', action: `billing.${eventType}`, resourceType: 'paystack_transaction', resourceId: reference, summary: `${eventType} recorded${resolution ? ` (${resolution})` : ''} for ${currency} ${(amountMinor / 100).toFixed(2)}.`, isDemo: tx.isDemo });
@@ -931,6 +979,31 @@ function disputeResolutionLost(resolution: string): boolean {
   // Exact outcome match only: substring matches such as "chargeback_won" or
   // "refund_declined" (merchant won) must keep revenue.
   return lostOutcomes.has(normalized);
+}
+
+/**
+ * Amount already taken back from a captured payment. A provider may repeat a
+ * dispute resolution event, so only the largest lost-dispute amount is counted
+ * for that reference; processed refund events are individually authoritative
+ * and are de-duplicated when resubmitted with the same provider event id.
+ */
+async function recoveredAmountForReference(organizationId: string, reference: string): Promise<number> {
+  const rows = await db
+    .select({ kind: s.billingAdjustments.kind, status: s.billingAdjustments.status, amountMinor: s.billingAdjustments.amountMinor })
+    .from(s.billingAdjustments)
+    .where(and(eq(s.billingAdjustments.organizationId, organizationId), eq(s.billingAdjustments.reference, reference)));
+  let refunded = 0;
+  let lostDispute = 0;
+  for (const row of rows) {
+    const amount = Math.max(0, Number(row.amountMinor || 0));
+    if (row.kind === 'refund' && row.status === 'processed') {
+      refunded += amount;
+    } else if (row.kind === 'dispute' && row.status.startsWith('resolved:')) {
+      const resolution = row.status.slice('resolved:'.length);
+      if (disputeResolutionLost(resolution)) lostDispute = Math.max(lostDispute, amount);
+    }
+  }
+  return refunded + lostDispute;
 }
 
 async function revokeSubscriptionAfterRefund(organizationId: string, reason: string, reference?: string): Promise<void> {

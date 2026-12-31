@@ -496,6 +496,10 @@ test('Paystack HMAC-SHA512 webhook verification rejects tampered payload and wro
   assert.equal(verifyPaystackWebhookSignature(raw + ' ', sig, secret), false);
   assert.equal(verifyPaystackWebhookSignature(raw, sig, 'wrong_secret'), false);
   assert.equal(verifyPaystackWebhookSignature(raw, undefined, secret), false);
+  // Paystack retries reuse the same authentic legacy signature. The verifier
+  // must accept it so the durable event store can acknowledge a duplicate
+  // without applying its effects twice.
+  assert.equal(verifyPaystackWebhookSignature(raw, sig, secret), true);
 });
 
 test('Paystack timestamped Paystack-Signature header verifies freshness and rejects replay/tamper', () => {

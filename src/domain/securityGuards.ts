@@ -464,50 +464,15 @@ function timingSafeHexMatch(expectedHex: string, candidateHex: string): boolean 
  * Supports the current timestamped `Paystack-Signature: t=...,v1=<kid>:<hex>`
  * format (HMAC-SHA512 over `${t}.${rawBody}` with a replay window tuned by
  * `PAYSTACK_WEBHOOK_SKEW_SECONDS` (default 300s)) and the legacy
- * `X-Paystack-Signature` format (HMAC-SHA512 over rawBody, replay window tuned by
- * `PAYSTACK_LEGACY_REPLAY_WINDOW_MS`, default 300s).
+ * `X-Paystack-Signature` format (HMAC-SHA512 over rawBody). The legacy header
+ * carries no timestamp, so single-effect enforcement happens at the durable
+ * webhook-event layer; rejecting an authentic repeated delivery here would make
+ * the provider retry a delivery the application already idempotently handled.
  */
 function webhookSkewSeconds(): number {
   const raw = process.env['PAYSTACK_WEBHOOK_SKEW_SECONDS'];
   const value = Number(raw);
   return Number.isFinite(value) && value > 0 ? Math.floor(value) : 300;
-}
-
-/** Bounded replay cache for the legacy header, which carries no timestamp. */
-const legacyReplaySeen = new Map<string, number>();
-const LEGACY_REPLAY_CAP = 20_000;
-
-function legacyReplayWindowMs(): number {
-  const raw = process.env['PAYSTACK_LEGACY_REPLAY_WINDOW_MS'];
-  const value = Number(raw);
-  return Number.isFinite(value) && value > 0 ? value : 300_000;
-}
-
-/** True when this exact legacy signature/body pair was verified inside the replay window. */
-function legacyReplayHit(rawBody: Buffer, signatureHeader: string): boolean {
-  const key = crypto.createHash('sha256').update(`${signatureHeader}|`).update(rawBody).digest('hex');
-  const now = Date.now();
-  const windowMs = legacyReplayWindowMs();
-  const seenAt = legacyReplaySeen.get(key);
-  if (seenAt !== undefined && now - seenAt <= windowMs) return true;
-  if (legacyReplaySeen.size >= LEGACY_REPLAY_CAP) {
-    const cutoff = now - legacyReplayWindowMs();
-    for (const [staleKey, staleAt] of legacyReplaySeen) {
-      if (staleAt < cutoff) legacyReplaySeen.delete(staleKey);
-      if (legacyReplaySeen.size < LEGACY_REPLAY_CAP) break;
-    }
-    while (legacyReplaySeen.size >= LEGACY_REPLAY_CAP) {
-      const [firstKey] = legacyReplaySeen.keys();
-      if (firstKey === undefined) break;
-      legacyReplaySeen.delete(firstKey);
-    }
-  }
-  legacyReplaySeen.set(key, now);
-  return false;
-}
-
-export function clearLegacyReplayCache(): void {
-  legacyReplaySeen.clear();
 }
 
 export function verifyPaystackWebhookSignature(
@@ -538,11 +503,7 @@ export function verifyPaystackWebhookSignature(
   }
 
   const computed = crypto.createHmac('sha512', secret).update(raw).digest('hex');
-  if (!timingSafeHexMatch(computed, signatureHeader.trim())) return false;
-  // The legacy header carries no timestamp, so freshness is enforced with a
-  // bounded replay cache: the same signature/body pair cannot verify twice
-  // inside the replay window (`PAYSTACK_LEGACY_REPLAY_WINDOW_MS`).
-  return !legacyReplayHit(raw, signatureHeader);
+  return timingSafeHexMatch(computed, signatureHeader.trim());
 }
 
 export interface PaystackWebhookHeaders {
