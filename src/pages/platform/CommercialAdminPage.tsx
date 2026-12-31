@@ -1435,6 +1435,7 @@ export function CommercialAdminPage() {
     ['Collected (USD)', 'collectedUsdMinor', 'usd'], ['Outstanding (USD)', 'outstandingUsdMinor', 'usd'], ['Refunded (USD)', 'refundedUsdMinor', 'usd'], ['Total AI cost USD', 'totalAiCostUsd', 'number'], ['AI cost last 30 days USD', 'aiCostUsdLast30Days', 'number'],
     ['Acquisition cost (USD)', 'acquisitionCostUsdMinor', 'usd'], ['CAC (USD)', 'cacUsdMinor', 'usd'], ['Active add-ons', 'addonCount', 'number'], ['Enterprise contract value (USD)', 'enterpriseContractValueUsdMinor', 'usd'],
     ['Partner commission accrued (USD)', 'partnerCommissionAccruedUsdMinor', 'usd'], ['Credit liability (credits)', 'creditLiability', 'number'], ['Dunning scheduled', 'dunningScheduled', 'number'], ['Marketplace purchases', 'marketplacePurchaseCount', 'number'],
+    ['Net revenue retention %', 'nrrPercent', 'number'], ['Gross revenue retention %', 'grrPercent', 'number'],
   ];
 
   return (
@@ -2446,6 +2447,26 @@ export function CommercialAdminPage() {
                     </>
                   );
                 })() : <p className="text-xs text-ink-muted">No MRR movement history yet.</p>}
+              </Surface>
+              <Surface className="space-y-2">
+                <h2 className="text-sm font-semibold text-ink">Cohort revenue retention</h2>
+                {analytics.cohortRetention ? (() => {
+                  const cohort = analytics.cohortRetention as {
+                    available: boolean; baselinePeriodStart: string | null; latestPeriodStart: string | null; closedPeriods: string[];
+                    cohortOrganizationCount: number; baselineMrrUsdMinor: number; currentMrrUsdMinor: number; retainedMrrUsdMinor: number;
+                    churnedOrganizationCount: number; contractedOrganizationCount: number; expandedOrganizationCount: number; note: string;
+                  };
+                  return cohort.available ? (
+                    <>
+                      <p className="text-xs text-ink-muted">Closed cohort months {cohort.closedPeriods.join(', ')} · {cohort.cohortOrganizationCount} workspaces in the {cohort.baselinePeriodStart ? new Date(cohort.baselinePeriodStart).toISOString().slice(0, 7) : ''} paying cohort.</p>
+                      <div className="space-y-1 text-xs">
+                        <p>Baseline {formatCurrencyMinor(cohort.baselineMrrUsdMinor, 'USD')} · Current {formatCurrencyMinor(cohort.currentMrrUsdMinor, 'USD')} · Retained (expansion excluded) {formatCurrencyMinor(cohort.retainedMrrUsdMinor, 'USD')}</p>
+                        <p>Expanded {cohort.expandedOrganizationCount} · Contracted {cohort.contractedOrganizationCount} · Churned {cohort.churnedOrganizationCount}</p>
+                      </div>
+                      <p className="text-xs text-ink-muted">{cohort.note}</p>
+                    </>
+                  ) : <p className="text-xs text-ink-muted">{cohort.note} {cohort.closedPeriods.length > 0 ? `Closed snapshot periods: ${cohort.closedPeriods.join(', ')}.` : ''}</p>;
+                })() : <p className="text-xs text-ink-muted">No cohort snapshots recorded yet.</p>}
               </Surface>
               <Surface className="space-y-2">
                 <h2 className="text-sm font-semibold text-ink">Deferred revenue roll-forward (month to date)</h2>

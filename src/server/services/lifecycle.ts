@@ -19,6 +19,7 @@ import { expireCredits } from './commercial/credits.ts';
 import { computeCustomerHealthScores } from './commercial/health.ts';
 import { sweepAutoTopups } from './commercial/autoTopup.ts';
 import { processDueRevenueRecognition } from './commercial/revenueRecognition.ts';
+import { captureCohortSnapshot } from './commercial/cohortSnapshots.ts';
 
 function positiveDays(raw: string | undefined, fallback: number): number {
   const value = Number(raw || fallback);
@@ -29,7 +30,7 @@ export function dunningGraceDays(): number { return positiveDays(process.env['BI
 export function scheduledDeletionAt(from: Date = new Date(), graceDays: number = deletionGraceDays()): Date { return new Date(from.getTime() + graceDays * 86_400_000); }
 function splitCode(raw: string | null | undefined) { if (!raw) return null; const [code, token] = raw.split('|'); return code?.startsWith('SUB_') ? { code, token: token || null } : null; }
 
-export interface LifecycleResult { purgedAccounts: number; skippedAccounts: number; purgedOrganizations: number; retentionRowsDeleted: number; billingTransitions: number; dunningProcessed?: number; scheduledChangesApplied?: number; creditsExpired?: number; autoTopupsAttempted?: number; revenueRecognizedMinor?: number; expiredProposals?: number; expiredConsents?: number; expiredInvitations?: number; seatsSynced?: number; retentionAuditPurgeRefused?: number; lifecycleNotifications?: number; errors: string[]; }
+export interface LifecycleResult { purgedAccounts: number; skippedAccounts: number; purgedOrganizations: number; retentionRowsDeleted: number; billingTransitions: number; dunningProcessed?: number; scheduledChangesApplied?: number; creditsExpired?: number; autoTopupsAttempted?: number; revenueRecognizedMinor?: number; cohortSnapshotsCaptured?: number; expiredProposals?: number; expiredConsents?: number; expiredInvitations?: number; seatsSynced?: number; retentionAuditPurgeRefused?: number; lifecycleNotifications?: number; errors: string[]; }
 type SystemDb = Parameters<Parameters<typeof withSystemDb>[0]>[0];
 
 const USER_OWNERSHIP_FK_EXCLUDE_COLUMNS = new Set(['actor_user_id']);
@@ -532,6 +533,7 @@ export async function runLifecycleJobs(now: Date = new Date(), purgesEnabled: bo
       result.creditsExpired = await expireCredits(now);
       result.autoTopupsAttempted = (await sweepAutoTopups({ now })).attempted;
       result.revenueRecognizedMinor = await processDueRevenueRecognition(now);
+      result.cohortSnapshotsCaptured = (await captureCohortSnapshot(now)).captured;
       result.lifecycleNotifications = await processLifecycleCampaigns(now, sys);
       await computeCustomerHealthScores(now);
     } catch (err) {

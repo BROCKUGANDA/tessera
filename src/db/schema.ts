@@ -2265,6 +2265,30 @@ export const creditRecognitionSchedules = pgTable(
   ],
 );
 
+/**
+ * Monthly per-workspace MRR baselines for cohort retention. One row per
+ * organization per calendar month (UTC), captured by the lifecycle worker on
+ * its first tick of the month. Amounts are USD-normalized minor units (cents)
+ * summed from active subscriptions' monthlyPriceUsd at capture time; history
+ * before capture was deployed does not exist and is never backfilled.
+ */
+export const customerCohortSnapshots = pgTable(
+  'customer_cohort_snapshots',
+  {
+    id: text('id').primaryKey(),
+    organizationId: text('organization_id').notNull().references(() => organizations.id, { onDelete: 'cascade' }),
+    periodStart: timestamp('period_start').notNull(),
+    mrrUsdMinor: bigint('mrr_usd_minor', { mode: 'number' }).notNull().default(0),
+    activeSubscriptionCount: integer('active_subscription_count').notNull().default(0),
+    currency: text('currency').notNull().default('USD'),
+    capturedAt: timestamp('captured_at').notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex('uq_cohort_snapshot_org_period').on(t.organizationId, t.periodStart),
+    index('idx_cohort_snapshot_period').on(t.periodStart),
+  ],
+);
+
 export const dunningAttempts = pgTable(
   'dunning_attempts',
   {

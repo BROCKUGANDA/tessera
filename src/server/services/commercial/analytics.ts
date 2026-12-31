@@ -2,6 +2,7 @@ import { and, desc, eq, gte } from 'drizzle-orm';
 import { db } from '../../../db/index.ts';
 import * as s from '../../../db/schema.ts';
 import { CURRENCIES, type CurrencyCode } from '../../../domain/billingAndTools.ts';
+import { computeCohortRetention, type CohortRetentionSummary } from './cohortSnapshots.ts';
 
 /**
  * Normalize a minor-unit amount in any supported currency to USD minor units
@@ -122,8 +123,9 @@ export interface CommercialAnalytics {
   cacMinor: number | null;
   ltvMinor: null;
   ltvNote: string;
-  nrrPercent: null;
-  grrPercent: null;
+  nrrPercent: number | null;
+  grrPercent: number | null;
+  cohortRetention: CohortRetentionSummary;
   retentionNote: string;
   featureProfitability: FeatureProfitabilityRow[];
   healthBands: Array<{ band: string; count: number }>;
@@ -141,7 +143,7 @@ export interface CommercialAnalytics {
 
 export async function getCommercialAnalytics(now: Date = new Date()): Promise<CommercialAnalytics> {
   const windowStart = new Date(now.getTime() - 30 * 86_400_000);
-  const [orgs, subs, invoices, adjustments, aiCosts, usage, acquisition, health, ledger, addOnPurchases, contracts, commissions, wallets, cancellations, dunning, marketplacePurchases, movements, schedules] = await Promise.all([
+  const [orgs, subs, invoices, adjustments, aiCosts, usage, acquisition, health, ledger, addOnPurchases, contracts, commissions, wallets, cancellations, dunning, marketplacePurchases, movements, schedules, cohortSnapshots] = await Promise.all([
     db.select({ id: s.organizations.id, name: s.organizations.name, isDemo: s.organizations.isDemo }).from(s.organizations),
     db.select().from(s.subscriptions).where(eq(s.subscriptions.isDemo, false)),
     db.select().from(s.invoices).where(eq(s.invoices.isDemo, false)),
@@ -160,6 +162,7 @@ export async function getCommercialAnalytics(now: Date = new Date()): Promise<Co
     db.select().from(s.marketplacePurchases),
     db.select().from(s.subscriptionMovements).where(eq(s.subscriptionMovements.isDemo, false)),
     db.select().from(s.revenueRecognitionSchedules),
+    db.select().from(s.customerCohortSnapshots).where(eq(s.customerCohortSnapshots.currency, 'USD')),
   ]);
 
   const active = subs.filter((sub) => sub.status === 'active');
@@ -363,6 +366,13 @@ export async function getCommercialAnalytics(now: Date = new Date()): Promise<Co
     note: 'Month-to-date deferred-revenue ledger roll-forward. Headline and workspace amounts are USD-normalized minor units; by-currency amounts are raw minor units in each currency and must not be summed across currencies. Closing is the deferred_revenue ledger balance; active schedule remaining covers subscription schedules only, so the difference can include credit recognition schedules, legacy credit-pack/manual deferred balances, cancelled schedules, and FX normalization effects.',
   };
 
+  const cohortRetention = computeCohortRetention(
+    cohortSnapshots
+      .filter((row) => realOrgIds.has(row.organizationId))
+      .map((row) => ({ organizationId: row.organizationId, periodStart: row.periodStart, mrrUsdMinor: Number(row.mrrUsdMinor || 0) })),
+    now,
+  );
+
   return {
     generatedAt: now.toISOString(),
     mrrUsd,
@@ -391,10 +401,13 @@ export async function getCommercialAnalytics(now: Date = new Date()): Promise<Co
     cacUsdMinor: cacMinor,
     cacMinor,
     ltvMinor: null,
-    ltvNote: 'Insufficient live billing history for a defensible LTV; requires at least 90 days of paid cohorts.',
-    nrrPercent: null,
-    grrPercent: null,
-    retentionNote: 'Cohort revenue retention requires at least two closed billing periods; not estimated from a single snapshot.',
+    ltvNote: cohortRetention.closedPeriods.length >= 3
+      ? 'Cohort snapshots now span closed periods, but LTV still requires an approved gross-margin and customer-lifetime policy; it is not estimated from MRR retention alone.'
+      : 'Insufficient live billing history for a defensible LTV; requires at least 90 days of paid cohorts plus an approved gross-margin/lifetime policy.',
+    nrrPercent: cohortRetention.nrrPercent,
+    grrPercent: cohortRetention.grrPercent,
+    cohortRetention,
+    retentionNote: cohortRetention.note,
     featureProfitability,
     healthBands: [...healthBandsMap.entries()].map(([band, count]) => ({ band, count })),
     ledgerBalances: [...ledgerMap.entries()].map(([account, value]) => ({ account, ...value })),
