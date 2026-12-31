@@ -33,8 +33,6 @@ Updated 2026-12-22 (post child-RLS/PITR/refund hardening). Owner is a role, not 
 | Child/global RLS exception review (8 tables) | P2 | Security | Access-control matrix approval; parent/identity policy plan |
 | Support attachments/threads + purpose-bound access approvals | P2 | Product/Support | Storage controls, approvals |
 | Payout statement import + refund/dispute reconciliation vs Paystack statements | P2 | Finance/Backend | Reconciled monthly |
-| Shared rate-limit/challenge store for multi-instance | P2 | Platform | Multi-instance test |
-| Email/webhook outbox + retries | P2 | Backend | Delivery statuses/retry/DLQ |
 | Fix GitHub Actions billing/runner + hosted CI green | P1 ext. | Repo owner | CI passes on main |
 | Independent penetration test + critical/high retest | P0 GA | Security | Redacted external report + retest |
 | SOC 2/ISO 27001 readiness/examination | P0 GA | Compliance | Independent assessment |
@@ -45,6 +43,7 @@ Updated 2026-12-22 (post child-RLS/PITR/refund hardening). Owner is a role, not 
 |---|---|---|---|
 | WorkOS webhook lifecycle reconciliation (CR-005) | **Closed — superseded:** WorkOS removed (`a772407`), Better Auth primary (`dfecfe1`); deprovisioning is first-party via SCIM/local auth | Auth/Backend | 0 `workos` references in code (2026-12-31 audit); SCIM suspend + seat sync + audit in `enterprise.ts` |
 | Shared rate-limit/MFA/passkey stores (CR-012) | **Closed:** PostgreSQL-backed stores are the production default | Platform | `createPostgresRateLimitStore`, DB TOTP-step consumption, `webauthn_challenges`; store tests in suite |
+| Email outbox + webhook retries (CR-015) | **Closed:** persisted email outbox (claim-once, backoff retry, dead-letter) drained by the leader poller; webhook deliveries retry with backoff in the dispatcher | Backend | `emailOutbox.db.test.ts` failure-injection test; `webhookDispatcher.ts` retry queue |
 | Product metrics dashboard (CR-016) | **Closed:** MRR/ARR/ARPA/CAC/LTV/churn analytics in admin Revenue Analytics | Backend | `analytics.ts` + analytics test suites |
 | Hosted CI database gate (CR-018, in-repo half) | **Workflow complete:** `commercial-db` job runs the full DB-gated suite on the self-hosted runner with a throwaway PG cluster; proven by clean-env simulation (290/290) | Platform | `.github/workflows/ci.yml`, `scripts/ensure-roles.ts`; first real hosted run still waits on the external billing lock |
 
