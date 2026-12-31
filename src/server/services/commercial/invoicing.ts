@@ -7,6 +7,7 @@ import { calculateTax, type TaxConfiguration } from '../../../domain/commercial/
 import { postLedgerEvent } from './ledger.ts';
 import { createRevenueRecognitionScheduleInTransaction, resolveManualInvoiceServicePeriod, settleCreditNoteRecognitionInTransaction, type CreditNoteAllocationPolicy } from './revenueRecognition.ts';
 import { getPaymentProvider } from './paystackProvider.ts';
+import { REFUND_POLICY_ERROR, REFUNDS_ALLOWED } from '../../../domain/refundPolicy.ts';
 
 export interface InvoiceItemInput {
   description: string;
@@ -329,6 +330,12 @@ export async function requestRefund(input: {
   actor?: string | null;
   isDemo?: boolean;
 }): Promise<{ ok: boolean; status: number; message?: string; adjustmentId?: string }> {
+  // No-refund policy: no app-initiated refunds, including operator refunds.
+  // Provider-originated refunds still reconcile through the Paystack webhook
+  // and finance-resolution paths; those paths do not call this function.
+  if (!REFUNDS_ALLOWED) {
+    return { ok: false, status: 403, message: REFUND_POLICY_ERROR };
+  }
   // Request rows persist their idempotency key in paystack_event_id: the
   // provider's refund webhook only writes provider event ids ("wev_..."), so
   // this prefix cannot collide. A reservation (status=pending + refundreq: key)

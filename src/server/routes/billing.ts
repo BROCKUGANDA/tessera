@@ -34,10 +34,11 @@ import { activateSubscriptionFromTransaction, chargedUsdFromMinor, disablePaysta
 import { getPaymentProvider } from '../services/commercial/paystackProvider.ts';
 import { billingPlanFromVersion, getActivePlanVersion, getAddonCatalog, getPlanVersionById, getPricingRule, listCurrencyRates, listPublicPlans, resolveCurrency } from '../services/commercial/catalog.ts';
 import { getCreditPackage, getWallet, grantCredits, listCreditPackages, listCreditTransactions } from '../services/commercial/credits.ts';
-import { generateInvoicePdf, getTaxConfiguration, issueCreditNote, requestRefund } from '../services/commercial/invoicing.ts';
+import { generateInvoicePdf, getTaxConfiguration, issueCreditNote } from '../services/commercial/invoicing.ts';
 import { scheduleDunning } from '../services/commercial/dunning.ts';
 import { postLedgerEvent } from '../services/commercial/ledger.ts';
 import { verifyMfaStepUpCode } from '../services/mfaStepUp.ts';
+import { refundPolicyErrorBody } from '../../domain/refundPolicy.ts';
 
 interface CheckoutLineItem {
   kind: string;
@@ -2535,57 +2536,10 @@ export function createBillingRouter(): Router {
     }
   });
 
-  // Provider refunds are a platform-finance action, never customer self-service.
-  // The admin route (/platform/commercial/invoices/:id/refund) is the supported
-  // cross-tenant path; this one only lets a step-up-verified platform operator
-  // refund an invoice belonging to their own workspace.
-  router.post('/billing/invoices/:id/refund', requireRole('platform_admin'), async (req: AuthedRequest, res) => {
-    try {
-      if (!(await requireFinancialStepUp(req, res))) return;
-      const actor = req.actor!;
-      const parsed = z.object({
-        amountMinor: z.number().int().positive().optional(),
-        reason: z.string().min(3).max(400),
-        idempotencyKey: z.string().max(120).optional(),
-      }).safeParse(req.body);
-      if (!parsed.success) {
-        res.status(400).json({ error: firstFieldMessage(parsed.error, 'Invalid refund request.') });
-        return;
-      }
-      const idempotencyKey = String(req.headers['idempotency-key'] || parsed.data.idempotencyKey || '');
-      if (idempotencyKey.length < 8 || idempotencyKey.length > 120) {
-        res.status(400).json({ error: 'An Idempotency-Key header or idempotencyKey field (8–120 characters) is required for refunds.' });
-        return;
-      }
-      const result = await requestRefund({
-        organizationId: actor.organizationId,
-        invoiceId: String(req.params.id || ''),
-        amountMinor: parsed.data.amountMinor,
-        reason: parsed.data.reason,
-        idempotencyKey,
-        actor: actor.userId,
-        isDemo: actor.isSandbox,
-      });
-      if (!result.ok) {
-        res.status(result.status).json({ error: result.message || 'Refund request failed.' });
-        return;
-      }
-      await appendAuditEvent({
-        organizationId: actor.organizationId,
-        actorUserId: actor.userId,
-        actorLabel: actor.displayName,
-        action: 'billing.refund_requested',
-        resourceType: 'invoice',
-        resourceId: String(req.params.id || ''),
-        summary: `Refund requested: ${parsed.data.reason}`,
-        correlationId: req.correlationId,
-        isDemo: actor.isSandbox,
-      });
-      res.status(result.status).json({ ok: true, adjustmentId: result.adjustmentId, message: result.message });
-    } catch (err) {
-      console.error('POST /billing/invoices/:id/refund failed:', err instanceof Error ? err.message : err);
-      res.status(500).json({ error: 'Unable to request refund.' });
-    }
+  // No-refund policy: no operator or customer-initiated refunds. Provider
+  // refunds issued outside Tessera are still recorded by the webhook handler.
+  router.post('/billing/invoices/:id/refund', requireRole('platform_admin'), (_req, res) => {
+    res.status(403).json(refundPolicyErrorBody());
   });
 
   router.get('/billing/invoices/:id', requireBillingAccess, async (req: AuthedRequest, res) => {

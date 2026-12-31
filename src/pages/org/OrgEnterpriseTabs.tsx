@@ -1639,7 +1639,8 @@ export function BillingEnterpriseTab({ onReload }: { onReload: () => Promise<voi
       <Dialog open={cancelOpen} onClose={() => setCancelOpen(false)} title="Schedule renewal cancellation">
         <form onSubmit={handleCancel} className="space-y-4">
           <p className="text-xs text-ink-secondary">
-            Your workspace will retain access through the end of the current billing period. You can resume renewal anytime before then.
+            Your workspace will retain access through the end of the current billing period. You can resume renewal anytime
+            before then. Payments are non-refundable under Tessera's no-refund policy; cancelling does not issue a refund.
           </p>
           <Field label="Reason (optional)">
             <Textarea rows={3} value={cancelReason} onChange={(e) => setCancelReason(e.target.value)} placeholder="Consolidating teams, seasonal pause, etc." />

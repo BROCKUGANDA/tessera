@@ -463,7 +463,7 @@ export function SecurityWhitepaperPage() {
     ['Tenant isolation', 'The server resolves the actor organization from membership records and applies explicit organization predicates to tenant queries. Production PostgreSQL runs with a least-privilege runtime role and row-level security; migration/admin access is separate. Cross-tenant access is covered by negative tests.'],
     ['Mutual-consent disclosure', 'Introductions follow an 18-state server-side protocol. Approvals bind to an exact proposal version; stale versions, replays, expired proposals, and post-reveal withdrawals are rejected. Identities remain sealed until every required participant approves, and direct contact sharing requires separate consent.'],
     ['AI, agents, and external requests', 'AI runs server-side and is advisory; domain policy and the state machine authorize disclosure. Untrusted text is sanitized and separated from system instructions. Outbound A2A and integration URLs are SSRF-checked, and inbound webhooks use HMAC signatures and idempotency.'],
-    ['Billing and financial controls', 'Paystack payments are verified server-side and through signed webhooks; client success responses are never trusted. Transactions and webhook events are idempotent and locked. Entitlements, seats, usage allowances, credits, invoices, proration, dunning, and refunds are enforced by server-side billing services.'],
+    ['Billing and financial controls', 'Paystack payments are verified server-side and through signed webhooks; client success responses are never trusted. Transactions and webhook events are idempotent and locked. Entitlements, seats, usage allowances, credits, invoices, proration, dunning, and the no-refund policy are enforced by server-side billing services.'],
     ['Audit, monitoring, and deployment', 'Organization audit events are SHA-256 hash-chained and verifiable on demand. Authentication, MFA, billing, extension, and API routes are rate-limited. TypeScript, tests, secret scanning, SSR/CSR verification, smoke checks, migrations, and RLS verification gate releases. Production runs on Render with pre-deploy migrations and health checks.'],
   ];
 
@@ -649,6 +649,18 @@ function featureIncluded(plan: PublicPlan, key: string): string {
   return plan.features[key]?.enabled ? 'Included' : '—';
 }
 
+function RefundPolicyNote() {
+  return (
+    <div role="note" className="rounded-[6px] border border-[#C5B3A2] bg-[#F5EFE8] p-4 text-xs leading-relaxed text-[#4E3D41]">
+      <strong className="font-semibold text-[#211B1D]">No-refund policy:</strong> All paid subscriptions,
+      credit packages, add-ons and marketplace purchases are final and non-refundable. Tessera does not offer
+      refunds, partial-period refunds, or credits for unused time. You can cancel automatic renewal at any time;
+      access continues through the end of the paid period.{' '}
+      <Link to="/refund-policy" className="font-medium text-[#4B303B] underline">Read the policy</Link>.
+    </div>
+  );
+}
+
 export function PricingPage() {
   const [billingCycle, setBillingCycle] = useState<BillingCycle>('annual');
   const [currency, setCurrency] = useState<CurrencyCode>('USD');
@@ -689,6 +701,7 @@ export function PricingPage() {
         <section className="bg-salon-ivory py-24 text-[#211B1D]">
           <div className="mx-auto max-w-[1200px] px-6 lg:px-8">
             <p className="text-sm text-[#614E53]">Loading current plans and pricing…</p>
+            <div className="mt-6"><RefundPolicyNote /></div>
           </div>
         </section>
       </PublicShell>
@@ -702,6 +715,7 @@ export function PricingPage() {
             <Alert tone="danger" title="Pricing temporarily unavailable">
               {error || 'No public plans are configured right now. Please try again shortly.'}
             </Alert>
+            <div className="mt-6"><RefundPolicyNote /></div>
           </div>
         </section>
       </PublicShell>
@@ -741,6 +755,7 @@ export function PricingPage() {
     ['Audit log retention', ...plans.map((p) => p.retentionLabel)],
     ['SSO / OIDC / SCIM readiness', ...plans.map((p) => p.features.samlScim?.enabled ? 'SAML + SCIM 2.0' : p.features.oidcSso?.enabled ? 'OIDC ready' : '—')],
     ['Paid introduction priority', ...plans.map(() => 'Never')],
+    ['Refunds', ...plans.map(() => 'Not offered — no-refund policy')],
   ];
 
   return (
@@ -795,6 +810,8 @@ export function PricingPage() {
               </select>
             </div>
           </div>
+
+          <RefundPolicyNote />
 
           <div className="grid gap-5 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
             {plans.map((p) => {
@@ -909,7 +926,8 @@ export function PricingPage() {
             tasks) are enforced server-side, reset each calendar month and update automatically when you
             change plans. Commercial checkout runs through Paystack (Card, Bank Transfer, USSD, Mobile Money, and
             Direct Bank). NGN, USD, GHS, KES, and ZAR settle directly; {curDef && !curDef.paystackSupported ? `${curDef.code} quotes are indicative and settle in USD. ` : 'GBP and EUR display indicative conversions settled in USD. '}
-            Live Paystack charges require server-side Paystack secret key configuration. Questions about
+            Live Paystack charges require server-side Paystack secret key configuration. All paid purchases are
+            non-refundable under our no-refund policy. Questions about
             procurement or Enterprise? Write to{' '}
             <a href={`mailto:${founderContactEmail()}`} className="font-medium text-[#4B303B] underline">
               {founderContactEmail()}
@@ -985,17 +1003,20 @@ export function AboutPage() {
   );
 }
 
-export function LegalPage({ kind }: { kind: 'privacy' | 'terms' }) {
+export function LegalPage({ kind }: { kind: 'privacy' | 'terms' | 'refund' }) {
   const isPrivacy = kind === 'privacy';
+  const isRefund = kind === 'refund';
   return (
     <PublicShell>
       <EditorialHero
         eyebrow="Legal & Governance"
-        title={isPrivacy ? 'Privacy Notice' : 'Terms of Service'}
+        title={isPrivacy ? 'Privacy Notice' : isRefund ? 'No-Refund Policy' : 'Terms of Service'}
         subtitle={
           isPrivacy
             ? 'How Tessera handles workspace data, consent records, visibility tiers, and user-initiated exports.'
-            : 'Conditions governing commercial and demonstration use of the Tessera platform.'
+            : isRefund
+              ? 'All Tessera payments are final and non-refundable. Refunds are not offered.'
+              : 'Conditions governing commercial and demonstration use of the Tessera platform, including the no-refund policy.'
         }
         actionTo="/contact"
         actionLabel="Contact governance team"
@@ -1021,6 +1042,25 @@ export function LegalPage({ kind }: { kind: 'privacy' | 'terms' }) {
                 <p>Workspaces sign up through a two-day full-platform trial and keep access with an active paid subscription. Expired trials and failed renewals lose platform access until the subscription is active again.</p>
               </div>
             </>
+          ) : isRefund ? (
+            <>
+              <div className="space-y-2">
+                <h2 className="text-base font-semibold text-[#211B1D]">1. No refunds</h2>
+                <p>All payments to Tessera are final and non-refundable. Tessera does not offer refunds, partial-period refunds, or credits for unused time. Subscription payments, credit packages, add-ons and marketplace purchases are non-refundable once paid.</p>
+              </div>
+              <div className="space-y-2">
+                <h2 className="text-base font-semibold text-[#211B1D]">2. Cancelling renewal</h2>
+                <p>You may cancel automatic renewal at any time from workspace billing settings. Cancellation stops future charges; your workspace keeps paid access through the end of the current billing period. Cancellation does not generate a refund or credit for the current period.</p>
+              </div>
+              <div className="space-y-2">
+                <h2 className="text-base font-semibold text-[#211B1D]">3. Accounting adjustments</h2>
+                <p>Credit notes issued by Tessera administrators are non-cash accounting adjustments. They do not issue refunds or move money through the payment provider. Refund initiation is disabled in Tessera’s APIs and administrator interfaces.</p>
+              </div>
+              <div className="space-y-2">
+                <h2 className="text-base font-semibold text-[#211B1D]">4. Questions</h2>
+                <p>If you believe a payment was taken in error, contact <a href={`mailto:${founderContactEmail()}`} className="font-medium text-[#4B303B] underline">{founderContactEmail()}</a> so the charge can be reviewed. Nothing in this policy limits any right that applicable law does not allow to be excluded.</p>
+              </div>
+            </>
           ) : (
             <>
               <div className="space-y-2">
@@ -1034,6 +1074,10 @@ export function LegalPage({ kind }: { kind: 'privacy' | 'terms' }) {
               <div className="space-y-2">
                 <h2 className="text-base font-semibold text-[#211B1D]">3. External integrations & AI outputs</h2>
                 <p>Optional third-party connectors rely on customer-supplied credentials. AI-assisted summaries and draft briefs are advisory and should be verified before relying on them in commercial decisions.</p>
+              </div>
+              <div className="space-y-2">
+                <h2 className="text-base font-semibold text-[#211B1D]">4. Fees, renewal & no-refund policy</h2>
+                <p>Paid subscriptions, credit packages, add-ons, and marketplace purchases are billed in advance and are non-refundable. Tessera does not offer refunds, partial-period refunds, or credits for unused time. You may cancel automatic renewal at any time; cancellation stops future charges and paid access continues through the end of the current billing period. See the <Link to="/refund-policy" className="font-medium text-[#4B303B] underline">No-Refund Policy</Link>. Nothing in this policy limits any right that applicable law does not allow to be excluded.</p>
               </div>
             </>
           )}

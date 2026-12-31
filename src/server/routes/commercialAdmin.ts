@@ -11,7 +11,7 @@ import { appendAuditEvent } from '../services/audit.ts';
 import { verifyMfaStepUpCode } from '../services/mfaStepUp.ts';
 import { createPlanVersion, listPublicPlans } from '../services/commercial/catalog.ts';
 import { grantCredits } from '../services/commercial/credits.ts';
-import { issueCreditNote, requestRefund } from '../services/commercial/invoicing.ts';
+import { issueCreditNote } from '../services/commercial/invoicing.ts';
 import { decideFinanceResolution, FinanceResolutionError, requestFinanceResolution } from '../services/commercial/billingCorrections.ts';
 import { getPaystackMode, isPaystackConfigured } from '../services/paystack.ts';
 import { getCancellationAnalytics, getCommercialAnalytics } from '../services/commercial/analytics.ts';
@@ -21,6 +21,7 @@ import { fulfilMarketplacePurchaseInTransaction, revokeMarketplaceEntitlementInT
 import { isValidConnectorAdapterKey } from '../services/commercial/marketplaceConnector.ts';
 import { AutoTopupResolutionError, resolveAutoTopupAttempt } from '../services/commercial/autoTopup.ts';
 import { recordSubscriptionMovement } from '../services/commercial/subscriptionMovements.ts';
+import { refundPolicyErrorBody } from '../../domain/refundPolicy.ts';
 
 async function requireStepUp(req: AuthedRequest, res: { status: (code: number) => { json: (body: unknown) => void } }): Promise<boolean> {
   const actor = req.actor!;
@@ -578,62 +579,9 @@ export function createCommercialAdminRouter(): Router {
     });
   });
 
-  router.post('/platform/commercial/invoices/:id/refund', requireRole('platform_admin'), async (req: AuthedRequest, res) => {
-    await platformQuery(async () => {
-      try {
-        if (!(await requireStepUp(req, res))) return;
-        if (!rejectSandboxPlatformWrite(req, res)) return;
-        const actor = req.actor!;
-        const invoiceId = String(req.params.id || '');
-        const parsed = z.object({
-          amountMinor: z.number().int().positive().optional(),
-          reason: z.string().min(3).max(400),
-          idempotencyKey: z.string().min(8).max(120).optional(),
-        }).safeParse(req.body);
-        if (!parsed.success) {
-          res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid refund request.' });
-          return;
-        }
-        const suppliedKey = parsed.data.idempotencyKey || (typeof req.headers['idempotency-key'] === 'string' ? req.headers['idempotency-key'].trim() : '');
-        const keyCheck = z.string().min(8).max(120).safeParse(suppliedKey);
-        if (!keyCheck.success) {
-          res.status(400).json({ error: 'An Idempotency-Key header or idempotencyKey field (8–120 characters) is required for refunds.' });
-          return;
-        }
-        const [invoice] = await db.select().from(s.invoices).where(eq(s.invoices.id, invoiceId)).limit(1);
-        if (!invoice) {
-          res.status(404).json({ error: 'Invoice not found.' });
-          return;
-        }
-        const result = await requestRefund({
-          organizationId: invoice.organizationId,
-          invoiceId,
-          amountMinor: parsed.data.amountMinor,
-          reason: parsed.data.reason,
-          idempotencyKey: keyCheck.data,
-          actor: actor.userId,
-          isDemo: invoice.isDemo,
-        });
-        if (!result.ok) {
-          res.status(result.status).json({ error: result.message || 'Refund failed.' });
-          return;
-        }
-        await appendAuditEvent({
-          organizationId: invoice.organizationId,
-          actorUserId: actor.userId,
-          actorLabel: actor.displayName,
-          action: 'commercial.refund_requested',
-          resourceType: 'invoice',
-          resourceId: invoiceId,
-          summary: `Admin refund requested: ${parsed.data.reason}`,
-          correlationId: req.correlationId,
-        });
-        res.status(result.status).json({ ok: true, adjustmentId: result.adjustmentId, message: result.message });
-      } catch (err) {
-        console.error('POST /platform/commercial/invoices/:id/refund failed:', err instanceof Error ? err.message : err);
-        res.status(400).json({ error: 'Unable to request refund.' });
-      }
-    });
+  // No-refund policy: app-initiated refunds are disabled for every caller.
+  router.post('/platform/commercial/invoices/:id/refund', requireRole('platform_admin'), (_req, res) => {
+    res.status(403).json(refundPolicyErrorBody());
   });
 
   router.post('/platform/commercial/invoices/:id/credit-notes', requireRole('platform_admin'), async (req: AuthedRequest, res) => {

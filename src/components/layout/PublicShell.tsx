@@ -53,6 +53,7 @@ const FOOTER_COLUMNS = [
       { to: '/security/whitepaper', label: 'Security Whitepaper' },
       { to: '/privacy', label: 'Privacy Notice' },
       { to: '/terms', label: 'Terms of Service' },
+      { to: '/refund-policy', label: 'No-Refund Policy' },
       { to: '/cookies', label: 'Cookie Policy' },
       { to: '/status', label: 'System Status' },
     ],

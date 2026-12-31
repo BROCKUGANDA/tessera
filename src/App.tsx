@@ -320,6 +320,7 @@ export function AppRoutes() {
                 <Route path="/about" element={<AboutPage />} />
                 <Route path="/privacy" element={<LegalPage kind="privacy" />} />
                 <Route path="/terms" element={<LegalPage kind="terms" />} />
+                <Route path="/refund-policy" element={<LegalPage kind="refund" />} />
                 <Route path="/contact" element={<ContactPage mode="contact" />} />
                 <Route path="/request-demo" element={<ContactPage mode="demo" />} />
                 <Route path="/status" element={<StatusPage />} />

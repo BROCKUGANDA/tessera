@@ -185,182 +185,28 @@ async function snapshotBillingState(orgId: string) {
   };
 }
 
-test('requestRefund enforces cumulative refundable balance, idempotency key and single provider call', { skip: !dbTestsEnabled }, async () => {
-  const suffix = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-  const orgId = `org_test_refund_${suffix}`;
-  const invoiceId = `inv_test_refund_${suffix}`;
-  const reference = `TSR-PAY-REFUNDTEST${Date.now()}${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
-  const previousSecret = process.env['PAYSTACK_SECRET_KEY'];
-  process.env['PAYSTACK_SECRET_KEY'] = 'sk_test_local';
+test('requestRefund is disabled by the no-refund policy and never calls the provider', { skip: !dbTestsEnabled }, async () => {
   const originalFetch = globalThis.fetch;
   let refundCalls = 0;
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
-    if (url.endsWith('/refund')) {
-      refundCalls += 1;
-      return new Response(JSON.stringify({ status: true, data: { reference: 'REFUND-TEST-OK' } }), { status: 200, headers: { 'content-type': 'application/json' } });
-    }
+    if (url.endsWith('/refund')) refundCalls += 1;
     return originalFetch(input as RequestInfo, init);
   }) as typeof fetch;
   try {
-    await pool.query(`INSERT INTO organizations (id, slug, name) VALUES ($1, $1, $2)`, [orgId, `Refund test ${suffix}`]);
-    await pool.query(
-      `INSERT INTO invoices (id, organization_id, invoice_number, amount_usd, currency, amount_minor, plan_name, billing_cycle, status, period_label, subtotal_minor, tax_minor, amount_paid_minor, amount_due_minor, paystack_reference, is_demo)
-       VALUES ($1, $2, $3, 100, 'USD', 10000, 'Pro', 'monthly', 'paid', 'test', 10000, 0, 10000, 0, $4, false)`,
-      [invoiceId, orgId, `INV-TEST-REFUND-${suffix}`, reference],
-    );
-    // 4000 provider-confirmed + 2000 pending request reservation = 6000 committed.
-    // The pending provider audit row (wev_) must NOT be counted (otherwise the
-    // processed event for the same refund would double-count).
-    await pool.query(
-      `INSERT INTO billing_adjustments (id, organization_id, reference, kind, status, amount_minor, currency, paystack_event_id, reason, gateway_response, is_demo) VALUES
-       ($1, $2, $3, 'refund', 'processed', 4000, 'USD', 'wev_test_processed', 'prior refund', 'processed', false),
-       ($4, $2, $3, 'refund', 'pending', 4000, 'USD', 'wev_test_pending', 'pending audit', 'pending', false),
-       ($5, $2, $3, 'refund', 'pending', 2000, 'USD', 'refundreq:key1', 'reservation', 'ref in progress', false)`,
-      [`bad_${suffix}_p`, orgId, reference, `bad_${suffix}_w`, `bad_${suffix}_r`],
-    );
-
-    const over = await withSystemDb(() => requestRefund({ organizationId: orgId, invoiceId, amountMinor: 5000, reason: 'too much', idempotencyKey: 'k2' }));
-    assert.equal(over.ok, false);
-    assert.equal(over.status, 400);
-    assert.match(over.message || '', /remaining refundable balance \(4000 of 10000/);
-    assert.equal(refundCalls, 0, 'over-refund request must never reach Paystack');
-
-    const accepted = await withSystemDb(() => requestRefund({ organizationId: orgId, invoiceId, amountMinor: 4000, reason: 'partial refund', idempotencyKey: 'k3' }));
-    assert.equal(accepted.ok, true);
-    assert.equal(accepted.status, 202);
-    assert.equal(refundCalls, 1);
-
-    // Same idempotency key: returns the original result and never calls Paystack again.
-    const replay = await withSystemDb(() => requestRefund({ organizationId: orgId, invoiceId, amountMinor: 4000, reason: 'partial refund', idempotencyKey: 'k3' }));
-    assert.equal(replay.ok, true);
-    assert.equal(replay.status, 200);
-    assert.equal(replay.adjustmentId, accepted.adjustmentId);
-    assert.equal(refundCalls, 1, 'idempotent replay must not initiate a second provider refund');
-
-    // Balance is now fully committed (4000 + 2000 + 4000).
-    const exhausted = await withSystemDb(() => requestRefund({ organizationId: orgId, invoiceId, amountMinor: 1, reason: 'one more', idempotencyKey: 'k4' }));
-    assert.equal(exhausted.ok, false);
-    assert.equal(exhausted.status, 400);
-    assert.match(exhausted.message || '', /already been fully refunded/);
-    assert.equal(refundCalls, 1);
-
-    const rows = await pool.query(`SELECT count(*)::text AS count, min(status) AS status, min(gateway_response) AS gr FROM billing_adjustments WHERE paystack_event_id = 'refundreq:k3'`);
-    assert.equal(rows.rows[0]?.count, '1');
-    assert.equal(rows.rows[0]?.status, 'pending');
-    assert.equal(rows.rows[0]?.gr, 'REFUND-TEST-OK');
+    const result = await requestRefund({
+      organizationId: 'org_policy_test',
+      invoiceId: 'inv_policy_test',
+      amountMinor: 100,
+      reason: 'no-refund policy test',
+      idempotencyKey: 'policy-k1',
+    });
+    assert.equal(result.ok, false);
+    assert.equal(result.status, 403);
+    assert.match(result.message || '', /no-refund policy|non-refundable/i);
+    assert.equal(refundCalls, 0, 'refund initiation must never call the provider');
   } finally {
     globalThis.fetch = originalFetch;
-    await pool.query(`DELETE FROM billing_adjustments WHERE organization_id = $1`, [orgId]).catch(() => undefined);
-    await pool.query(`DELETE FROM invoices WHERE organization_id = $1`, [orgId]).catch(() => undefined);
-    await pool.query(`DELETE FROM organizations WHERE id = $1`, [orgId]).catch(() => undefined);
-    if (previousSecret === undefined) delete process.env['PAYSTACK_SECRET_KEY'];
-    else process.env['PAYSTACK_SECRET_KEY'] = previousSecret;
-  }
-});
-
-test('concurrent refund requests reserve the captured balance once', { skip: !dbTestsEnabled }, async () => {
-  const suffix = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-  const orgId = `org_test_refund_race_${suffix}`;
-  const invoiceId = `inv_test_refund_race_${suffix}`;
-  const reference = `TSR-PAY-REFUNDRACE${Date.now()}${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
-  const previousSecret = process.env['PAYSTACK_SECRET_KEY'];
-  process.env['PAYSTACK_SECRET_KEY'] = 'sk_test_local';
-  const originalFetch = globalThis.fetch;
-  let refundCalls = 0;
-  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
-    if (url.endsWith('/refund')) {
-      refundCalls += 1;
-      // Keep the first request's provider call in flight so a second request
-      // must account for its pending reservation rather than only prior events.
-      await new Promise((resolve) => setTimeout(resolve, 50));
-      return new Response(JSON.stringify({ status: true, data: { reference: 'REFUND-RACE-OK' } }), { status: 200, headers: { 'content-type': 'application/json' } });
-    }
-    return originalFetch(input as RequestInfo, init);
-  }) as typeof fetch;
-  try {
-    await pool.query(`INSERT INTO organizations (id, slug, name) VALUES ($1, $1, $2)`, [orgId, `Refund race ${suffix}`]);
-    await pool.query(
-      `INSERT INTO invoices (id, organization_id, invoice_number, amount_usd, currency, amount_minor, plan_name, billing_cycle, status, period_label, subtotal_minor, tax_minor, amount_paid_minor, amount_due_minor, paystack_reference, is_demo)
-       VALUES ($1, $2, $3, 100, 'USD', 10000, 'Pro', 'monthly', 'paid', 'test', 10000, 0, 10000, 0, $4, false)`,
-      [invoiceId, orgId, `INV-TEST-REFUND-RACE-${suffix}`, reference],
-    );
-
-    const attempts = await Promise.all([
-      withSystemDb(() => requestRefund({ organizationId: orgId, invoiceId, amountMinor: 6000, reason: 'first partial', idempotencyKey: 'race-a' })),
-      withSystemDb(() => requestRefund({ organizationId: orgId, invoiceId, amountMinor: 6000, reason: 'second partial', idempotencyKey: 'race-b' })),
-    ]);
-    assert.equal(attempts.filter((result) => result.ok).length, 1, 'only one 6000 refund can fit in a 10000 captured payment');
-    assert.equal(attempts.find((result) => !result.ok)?.status, 400);
-    assert.equal(refundCalls, 1, 'the over-refund attempt must not reach the provider');
-
-    const rows = await pool.query(`SELECT count(*)::text AS count, min(status) AS status FROM billing_adjustments WHERE organization_id = $1 AND kind = 'refund'`, [orgId]);
-    assert.equal(rows.rows[0]?.count, '1');
-    assert.equal(rows.rows[0]?.status, 'pending');
-  } finally {
-    globalThis.fetch = originalFetch;
-    await pool.query(`DELETE FROM billing_adjustments WHERE organization_id = $1`, [orgId]).catch(() => undefined);
-    await pool.query(`DELETE FROM invoices WHERE organization_id = $1`, [orgId]).catch(() => undefined);
-    await pool.query(`DELETE FROM organizations WHERE id = $1`, [orgId]).catch(() => undefined);
-    if (previousSecret === undefined) delete process.env['PAYSTACK_SECRET_KEY'];
-    else process.env['PAYSTACK_SECRET_KEY'] = previousSecret;
-  }
-});
-
-test('an unknown provider refund outcome stays reserved and is never retried', { skip: !dbTestsEnabled }, async () => {
-  const suffix = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-  const orgId = `org_test_refund_timeout_${suffix}`;
-  const invoiceId = `inv_test_refund_timeout_${suffix}`;
-  const reference = `TSR-PAY-REFUNDTIMEOUT${Date.now()}${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
-  const previousSecret = process.env['PAYSTACK_SECRET_KEY'];
-  process.env['PAYSTACK_SECRET_KEY'] = 'sk_test_local';
-  const originalFetch = globalThis.fetch;
-  let refundCalls = 0;
-  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
-    if (url.endsWith('/refund')) {
-      refundCalls += 1;
-      throw new Error('provider timeout after request body was sent');
-    }
-    return originalFetch(input as RequestInfo, init);
-  }) as typeof fetch;
-  try {
-    await pool.query(`INSERT INTO organizations (id, slug, name) VALUES ($1, $1, $2)`, [orgId, `Refund timeout ${suffix}`]);
-    await pool.query(
-      `INSERT INTO invoices (id, organization_id, invoice_number, amount_usd, currency, amount_minor, plan_name, billing_cycle, status, period_label, subtotal_minor, tax_minor, amount_paid_minor, amount_due_minor, paystack_reference, is_demo)
-       VALUES ($1, $2, $3, 100, 'USD', 10000, 'Pro', 'monthly', 'paid', 'test', 10000, 0, 10000, 0, $4, false)`,
-      [invoiceId, orgId, `INV-TEST-REFUND-TIMEOUT-${suffix}`, reference],
-    );
-
-    const first = await withSystemDb(() => requestRefund({ organizationId: orgId, invoiceId, amountMinor: 3000, reason: 'partial', idempotencyKey: 'timeout-1' }));
-    assert.equal(first.ok, false);
-    assert.equal(first.status, 502);
-    assert.match(first.message || '', /outcome unknown/i);
-    assert.equal(refundCalls, 1);
-
-    const recorded = await pool.query(`SELECT status, gateway_response FROM billing_adjustments WHERE paystack_event_id = 'refundreq:timeout-1'`);
-    assert.equal(recorded.rows[0]?.status, 'pending');
-    assert.match(recorded.rows[0]?.gateway_response || '', /outcome unknown/i);
-
-    const replay = await withSystemDb(() => requestRefund({ organizationId: orgId, invoiceId, amountMinor: 3000, reason: 'partial', idempotencyKey: 'timeout-1' }));
-    assert.equal(replay.ok, false);
-    assert.equal(replay.status, 409);
-    assert.match(replay.message || '', /reconciliation/i);
-    assert.equal(refundCalls, 1, 'a replay of an unknown outcome must not call the provider again');
-
-    // The reservation still consumes refundable capacity while unresolved.
-    const competing = await withSystemDb(() => requestRefund({ organizationId: orgId, invoiceId, amountMinor: 8000, reason: 'competing', idempotencyKey: 'timeout-2' }));
-    assert.equal(competing.ok, false);
-    assert.equal(competing.status, 400);
-    assert.equal(refundCalls, 1);
-  } finally {
-    globalThis.fetch = originalFetch;
-    await pool.query(`DELETE FROM billing_adjustments WHERE organization_id = $1`, [orgId]).catch(() => undefined);
-    await pool.query(`DELETE FROM invoices WHERE organization_id = $1`, [orgId]).catch(() => undefined);
-    await pool.query(`DELETE FROM organizations WHERE id = $1`, [orgId]).catch(() => undefined);
-    if (previousSecret === undefined) delete process.env['PAYSTACK_SECRET_KEY'];
-    else process.env['PAYSTACK_SECRET_KEY'] = previousSecret;
   }
 });
 

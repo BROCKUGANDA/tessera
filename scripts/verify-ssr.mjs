@@ -31,7 +31,7 @@ async function get(path) {
   return fetch(base + path, { redirect: 'manual', headers: { Accept: 'text/html' } });
 }
 
-const publicRoutes = ['/', '/product', '/pricing', '/about', '/security', '/security/whitepaper', '/cookies'];
+const publicRoutes = ['/', '/product', '/pricing', '/about', '/security', '/security/whitepaper', '/cookies', '/terms', '/refund-policy'];
 for (const path of publicRoutes) {
   const res = await get(path);
   const html = await res.text();
@@ -40,6 +40,8 @@ for (const path of publicRoutes) {
   check(!/<div id="root">\s*<\/div>/.test(html), `ssr ${path} non-empty root`, 'root was empty');
   check(html.includes('Tessera'), `ssr ${path} brand`, 'missing Tessera');
   if (path === '/pricing') check(html.includes('Pricing'), `ssr ${path} pricing copy`, 'missing Pricing');
+  if (path === '/pricing') check(html.includes('No-refund policy') && html.includes('non-refundable'), `ssr ${path} no-refund copy`, 'missing no-refund pricing disclosure');
+  if (path === '/refund-policy') check(html.includes('No-Refund Policy') && html.includes('non-refundable'), `ssr ${path} refund policy copy`, 'missing refund policy copy');
 }
 
 const csrRoutes = ['/auth/sign-in', '/app/home', '/org/overview', '/platform/tenants'];

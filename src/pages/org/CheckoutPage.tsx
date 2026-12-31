@@ -853,6 +853,14 @@ export function CheckoutPage() {
                 )}
               </div>
 
+              <Alert tone="warn" title="No-refund policy">
+                All payments are final and non-refundable. Tessera does not offer cash refunds, partial-period refunds,
+                or credits for unused time. Cancelling stops future renewals and paid access continues through the end
+                of the billing period. By continuing, you agree to the{' '}
+                <Link to="/terms" className="font-medium underline">Terms of Service</Link> and{' '}
+                <Link to="/refund-policy" className="font-medium underline">no-refund policy</Link>.
+              </Alert>
+
               {liveSession ? (
                 <div className="space-y-2.5 rounded-[5px] border border-accent bg-warm-soft/50 p-4 text-xs">
                   <p className="font-semibold text-ink">Paystack session ready</p>

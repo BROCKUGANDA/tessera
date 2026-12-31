@@ -140,7 +140,7 @@ const TABS = [
   { key: 'addons', label: 'Add-ons' },
   { key: 'pricing', label: 'Currencies & Rules' },
   { key: 'subscriptions', label: 'Subscriptions' },
-  { key: 'invoices', label: 'Invoices & Refunds' },
+  { key: 'invoices', label: 'Invoices & adjustments' },
   { key: 'credits', label: 'Credits' },
   { key: 'tax', label: 'Tax & Coupons' },
   { key: 'enterprise', label: 'Enterprise Contracts' },
@@ -339,11 +339,6 @@ export function CommercialAdminPage() {
   const cancellationsRequested = useRef(false);
   const [currencyDrafts, setCurrencyDrafts] = useState<Record<string, CurrencyDraft>>({});
 
-  const [refundTarget, setRefundTarget] = useState<{ invoiceId: string; invoiceNumber: string; organizationId: string; currency: string; amountMinor: number } | null>(null);
-  const [refundForm, setRefundForm] = useState({ amountMinor: '', reason: '', mfaCode: '' });
-  const [refundIdempotencyKey, setRefundIdempotencyKey] = useState('');
-  const [refundError, setRefundError] = useState<string | null>(null);
-  const [refundBusy, setRefundBusy] = useState(false);
   const [creditNoteTarget, setCreditNoteTarget] = useState<{ invoiceId: string; invoiceNumber: string; organizationId: string; currency: string; amountMinor: number } | null>(null);
   const [creditNoteForm, setCreditNoteForm] = useState({ amountMinor: '', reason: '', allocationPolicy: 'standard' as 'standard' | 'goodwill', mfaCode: '' });
   const [creditNoteIdempotencyKey, setCreditNoteIdempotencyKey] = useState('');
@@ -1218,61 +1213,6 @@ export function CommercialAdminPage() {
   };
 
   // ---------------------------------------------------------------------------
-  // Refunds
-  // ---------------------------------------------------------------------------
-  const openRefund = (invoice: Overview['invoices'][number]) => {
-    setRefundTarget({ invoiceId: invoice.id, invoiceNumber: invoice.invoiceNumber, organizationId: invoice.organizationId, currency: invoice.currency, amountMinor: invoice.amountMinor });
-    setRefundForm({ amountMinor: '', reason: '', mfaCode: '' });
-    setRefundIdempotencyKey(`admin-refund:${invoice.id}:${crypto.randomUUID()}`);
-    setRefundError(null);
-  };
-
-  const submitRefund = async () => {
-    if (!refundTarget || refundBusy) return;
-    setRefundError(null);
-    if (refundForm.reason.trim().length < 3) {
-      setRefundError('Enter a refund reason of at least 3 characters.');
-      return;
-    }
-    if (refundForm.amountMinor.trim() && !isPositiveInteger(refundForm.amountMinor)) {
-      setRefundError('Refund amount must be a whole number of minor units greater than 0, or blank for the full invoice.');
-      return;
-    }
-    if (refundForm.amountMinor.trim() && Number(refundForm.amountMinor) > refundTarget.amountMinor) {
-      setRefundError(`Refund amount cannot exceed the invoice total (${formatCurrencyMinor(refundTarget.amountMinor, refundTarget.currency)}).`);
-      return;
-    }
-    if (!/^\d{6,8}$/.test(refundForm.mfaCode.trim())) {
-      setRefundError('Enter the current 6–8 digit authenticator code to authorize this refund.');
-      return;
-    }
-    setRefundBusy(true);
-    try {
-      const res = await mutate<{ ok?: boolean; message?: string }>(
-        `/api/v1/platform/commercial/invoices/${encodeURIComponent(refundTarget.invoiceId)}/refund`,
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            reason: refundForm.reason.trim(),
-            ...(refundForm.amountMinor.trim() ? { amountMinor: Number(refundForm.amountMinor) } : {}),
-            // Keep the same key across MFA/network retries of this intent. A new
-            // key is created when the dialog opens or the amount/reason changes.
-            idempotencyKey: refundIdempotencyKey,
-          }),
-        },
-        refundForm.mfaCode.trim(),
-      );
-      pushToast(res.message || 'Refund requested.', 'ok');
-      setRefundTarget(null);
-      await load();
-    } catch (err) {
-      setRefundError(describeCommercialError(err, 'Unable to request refund.'));
-    } finally {
-      setRefundBusy(false);
-    }
-  };
-
-  // ---------------------------------------------------------------------------
   // Credit notes (operator-issued; standard or goodwill allocation policy)
   // ---------------------------------------------------------------------------
   const openCreditNote = (invoice: Overview['invoices'][number]) => {
@@ -1831,6 +1771,9 @@ export function CommercialAdminPage() {
 
       {section === 'invoices' && (
         <div className="space-y-4">
+          <Alert tone="warn" title="No-refund policy">
+            Tessera does not issue refunds. All payments are final and non-refundable; cancellation stops future charges and paid access continues until the end of the billing period. Credit notes are non-cash accounting adjustments only.
+          </Alert>
           <Surface className="space-y-2">
             <h2 className="text-sm font-semibold text-ink">Invoices</h2>
             {data.invoices.length === 0 && <p className="text-xs text-ink-muted">No invoices yet.</p>}
@@ -1842,20 +1785,19 @@ export function CommercialAdminPage() {
                   {inv.status === 'paid' ? (
                     <>
                       <Button size="sm" variant="secondary" onClick={() => openCreditNote(inv)}>Credit note…</Button>
-                      <Button size="sm" variant="secondary" onClick={() => openRefund(inv)}>Refund…</Button>
                     </>
                   ) : (
-                    <span className="text-ink-muted">Only paid invoices can be refunded or credited</span>
+                    <span className="text-ink-muted">Only paid invoices can be credited. Refunds are not offered.</span>
                   )}
                 </span>
               </div>
             ))}
           </Surface>
           <Surface className="space-y-2">
-            <h2 className="text-sm font-semibold text-ink">Refunds and adjustments</h2>
+            <h2 className="text-sm font-semibold text-ink">Legacy refunds and adjustments</h2>
             {data.adjustments.some((a) => a.kind === 'refund' && a.status === 'pending' && /outcome unknown/i.test(a.gatewayResponse)) && (
-              <Alert tone="warn" title="Refunds awaiting provider reconciliation">
-                A timed-out refund remains reserved and must not be resubmitted with a new request. Verify the provider dashboard or settlement statement, then create a finance resolution below for another administrator to approve.
+              <Alert tone="warn" title="Legacy refunds awaiting provider reconciliation">
+                Only refunds issued outside Tessera (for example from the Paystack dashboard) can appear here; Tessera issues no new refunds. A timed-out legacy refund remains reserved and must not be resubmitted. Verify the provider dashboard or settlement statement, then create a finance resolution below for another administrator to approve.
               </Alert>
             )}
             {data.adjustments.length === 0 ? (
@@ -1885,7 +1827,7 @@ export function CommercialAdminPage() {
           <Surface className="space-y-2">
             <h2 className="text-sm font-semibold text-ink">Finance resolutions</h2>
             <p className="text-xs text-ink-muted">
-              Requires two different platform administrators and MFA step-up. Creating a request does not change money or access; approval settles the adjustment and, for a full confirmed refund, revokes access.
+              Requires two different platform administrators and MFA step-up. These resolutions only reconcile legacy refunds already initiated outside Tessera and cannot issue refunds. Creating a request does not change money or access; approval records the provider outcome and, for a full provider refund, revokes access.
             </p>
             {(data.financeResolutions ?? []).length === 0 ? (
               <p className="text-xs text-ink-muted">No finance resolution requests yet.</p>
@@ -2753,7 +2695,7 @@ export function CommercialAdminPage() {
         open={Boolean(financeTarget)}
         onClose={() => { if (!financeBusy) setFinanceTarget(null); }}
         title="Finance resolution request"
-        description="Propose how to settle an unresolved refund reservation using evidence from the provider. This creates no credit note, cash movement, or access change until a different administrator approves it."
+        description="Propose how to reconcile an unresolved legacy refund reservation using evidence from the provider. This cannot initiate a refund. It creates no credit note, cash movement, or access change until a different administrator approves it."
         footer={
           <>
             <Button variant="ghost" disabled={financeBusy} onClick={() => setFinanceTarget(null)}>Cancel</Button>
@@ -2777,7 +2719,7 @@ export function CommercialAdminPage() {
                 <Input value={financeForm.providerObjectId} onChange={(e) => updateFinanceIntent({ providerObjectId: e.target.value })} maxLength={200} placeholder="Provider refund id" />
               </Field>
             ) : (
-              <p className="text-xs text-ink-muted">Releasing the reservation makes the remaining refundable capacity available again. A later authoritative provider refund webhook can still record the refund and credit the invoice.</p>
+              <p className="text-xs text-ink-muted">Releasing the reservation clears the pending legacy refund adjustment without moving money or issuing a refund. A later authoritative provider webhook for a refund issued outside Tessera can still record the refund and credit the invoice.</p>
             )}
             <Field label="Evidence reference (required)" hint="Settlement statement, provider dashboard case, or payout report reference.">
               <Input value={financeForm.evidenceRef} onChange={(e) => updateFinanceIntent({ evidenceRef: e.target.value })} maxLength={400} placeholder="e.g. Paystack settlement 2026-12-31" />
@@ -2798,10 +2740,10 @@ export function CommercialAdminPage() {
         title={resolutionTarget ? (resolutionTarget.decision === 'approve' ? 'Approve finance resolution' : 'Reject finance resolution') : 'Finance resolution decision'}
         description={resolutionTarget?.action === 'confirm_refund'
           ? (resolutionTarget.decision === 'approve'
-            ? 'Approval marks the refund processed, issues the credit note and ledger entry, and revokes service only when the full paid amount is recovered.'
+            ? 'Approval records a refund the provider already processed, issues the credit note and ledger entry, and revokes service only when the full paid amount is recovered.'
             : 'Rejection leaves the refund reservation unresolved; no credit note or access change is made.')
           : (resolutionTarget?.decision === 'approve'
-            ? 'Approval releases the reserved refundable capacity without creating a credit note or changing the invoice. A later provider refund can still be recorded.'
+            ? 'Approval clears the pending legacy refund reservation without creating a credit note, issuing a refund or changing the invoice. A provider refund issued outside Tessera can still be recorded by webhook.'
             : 'Rejection keeps the reservation in place; no credit note or access change is made.')}
         footer={
           <>
@@ -2826,62 +2768,12 @@ export function CommercialAdminPage() {
         )}
       </Dialog>
 
-      {/* Refund dialog — destructive, MFA-authorized, idempotent */}
-      <Dialog
-        open={Boolean(refundTarget)}
-        onClose={() => { if (!refundBusy) setRefundTarget(null); }}
-        title={refundTarget ? `Refund invoice ${refundTarget.invoiceNumber}` : 'Refund invoice'}
-        description="Refunds are sent to the payment provider and recorded as credit notes. A partial refund preserves service; recovering the full paid amount revokes access. The action is final once the provider processes it."
-        footer={
-          <>
-            <Button variant="ghost" disabled={refundBusy} onClick={() => setRefundTarget(null)}>Cancel</Button>
-            <Button variant="danger" loading={refundBusy} onClick={() => void submitRefund()}>Process refund</Button>
-          </>
-        }
-      >
-        {refundTarget && (
-          <div className="space-y-3">
-            <Alert tone="warn" title="Review before refunding">
-              Invoice total: {formatCurrencyMinor(refundTarget.amountMinor, refundTarget.currency)} for {refundTarget.organizationId}.
-              A partial refund issues a credit note and leaves the subscription active. A full refund revokes prepaid access after provider confirmation. Issued invoices are never erased or voided.
-            </Alert>
-            <Field label="Refund amount (minor units)" hint="Leave blank to request the remaining refundable balance. Cumulative provider refunds cannot exceed the captured amount.">
-              <Input
-                type="number"
-                min={1}
-                step={1}
-                value={refundForm.amountMinor}
-                onChange={(e) => {
-                  setRefundForm({ ...refundForm, amountMinor: e.target.value });
-                  setRefundIdempotencyKey(`admin-refund:${refundTarget.invoiceId}:${crypto.randomUUID()}`);
-                }}
-                placeholder={String(refundTarget.amountMinor)}
-              />
-            </Field>
-            <Field label="Reason (required)">
-              <Input
-                value={refundForm.reason}
-                onChange={(e) => {
-                  setRefundForm({ ...refundForm, reason: e.target.value });
-                  setRefundIdempotencyKey(`admin-refund:${refundTarget.invoiceId}:${crypto.randomUUID()}`);
-                }}
-                placeholder="Duplicate charge; customer requested refund"
-              />
-            </Field>
-            <Field label="MFA step-up code (required)" hint="Current 6–8 digit authenticator code. Required for this refund regardless of the code at the top of the page.">
-              <Input value={refundForm.mfaCode} onChange={(e) => setRefundForm({ ...refundForm, mfaCode: e.target.value.replace(/\D/g, '').slice(0, 8) })} inputMode="numeric" autoComplete="one-time-code" maxLength={8} placeholder="6–8 digit code" />
-            </Field>
-            {refundError && <p role="alert" className="text-xs leading-relaxed text-tone-danger">{refundError}</p>}
-          </div>
-        )}
-      </Dialog>
-
       {/* Credit-note dialog — operator issued, MFA-authorized, idempotent */}
       <Dialog
         open={Boolean(creditNoteTarget)}
         onClose={() => { if (!creditNoteBusy) setCreditNoteTarget(null); }}
         title={creditNoteTarget ? `Issue credit note for ${creditNoteTarget.invoiceNumber}` : 'Issue credit note'}
-        description="Issues a credit note against a paid invoice without moving money through the payment provider. Standard policy settles unearned deferred revenue first (cash-refund corrections); goodwill keeps service unchanged and posts the service portion to the refunds contra account. The recognition schedule is only reduced under the standard policy."
+        description="Issues a non-cash accounting credit note against a paid invoice. Credit notes are not refunds and move no money through the payment provider. Standard policy settles unearned deferred revenue first; goodwill keeps service unchanged and posts the service portion to the contra-revenue account. The recognition schedule is only reduced under the standard policy."
         footer={
           <>
             <Button variant="ghost" disabled={creditNoteBusy} onClick={() => setCreditNoteTarget(null)}>Cancel</Button>
@@ -2914,7 +2806,7 @@ export function CommercialAdminPage() {
                 setCreditNoteIdempotencyKey(`admin-credit-note:${creditNoteTarget.invoiceId}:${crypto.randomUUID()}`);
               }}>
                 <option value="standard">Standard — settle unearned deferred first</option>
-                <option value="goodwill">Goodwill — service continues, refunds contra</option>
+                <option value="goodwill">Goodwill — service continues, contra-revenue account</option>
               </Select>
             </Field>
             <Field label="Reason (required)">

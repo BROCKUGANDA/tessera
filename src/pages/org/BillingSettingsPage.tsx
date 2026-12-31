@@ -762,6 +762,15 @@ export function BillingSettingsPage() {
         </Alert>
       )}
 
+      <Alert tone="info" title="No-refund policy">
+        <p>
+          All payments are final and non-refundable. Tessera does not offer cash refunds, partial-period refunds, or
+          credits for unused time. Cancelling stops future renewals and paid access continues through the end of the
+          current billing period.{' '}
+          <Link to="/refund-policy" className="font-medium underline">Read the no-refund policy</Link>.
+        </p>
+      </Alert>
+
       {paymentReference && (
         <Alert tone="info" title="Confirming your payment with Paystack">
           <p>
@@ -1393,7 +1402,7 @@ export function BillingSettingsPage() {
             </>
           ) : hasActiveSubscription ? (
             <>
-              <p className="text-sm text-ink-muted">You can downgrade, reduce seats, or contact support instead. Cancellation stops future renewals, keeps your data, and leaves paid access active until the current period ends.</p>
+              <p className="text-sm text-ink-muted">You can downgrade, reduce seats, or contact support instead. Cancellation stops future renewals, keeps your data, and leaves paid access active until the current period ends. Payments are non-refundable; cancelling does not generate a refund or credit for the current period.</p>
               <div className="grid gap-3 sm:grid-cols-2">
                 <Field label="Primary reason">
                   <Select value={cancelReasonCode} onChange={(e) => setCancelReasonCode(e.target.value)}>
@@ -1414,7 +1423,7 @@ export function BillingSettingsPage() {
                 loading={busy === 'cancel'}
                 onClick={() => setConfirmAction({
                   title: 'Schedule cancellation?',
-                  description: `Automatic renewal will stop. Paid access continues until ${sub.renewsAt ? new Date(sub.renewsAt).toLocaleDateString() : 'the end of the current period'}. You can resume renewal before then. Reason recorded: ${CANCELLATION_REASONS.find((r) => r.value === cancelReasonCode)?.label || cancelReasonCode}.`,
+                  description: `Automatic renewal will stop. Paid access continues until ${sub.renewsAt ? new Date(sub.renewsAt).toLocaleDateString() : 'the end of the current period'}. You can resume renewal before then. No refund is issued for the current period under the no-refund policy. Reason recorded: ${CANCELLATION_REASONS.find((r) => r.value === cancelReasonCode)?.label || cancelReasonCode}.`,
                   confirmLabel: 'Schedule cancellation',
                   tone: 'danger',
                   run: cancelSubscription,

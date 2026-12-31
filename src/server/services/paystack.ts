@@ -14,6 +14,7 @@ import { postLedgerEvent } from './commercial/ledger.ts';
 import { recordSubscriptionMovement } from './commercial/subscriptionMovements.ts';
 import { normalizeProviderFeeMinor, postProviderFeeJournal } from './commercial/providerFees.ts';
 import { createRevenueRecognitionScheduleInTransaction } from './commercial/revenueRecognition.ts';
+import { REFUND_POLICY_ERROR, REFUNDS_ALLOWED } from '../../domain/refundPolicy.ts';
 
 const PAYSTACK_API_BASE = 'https://api.paystack.co';
 
@@ -311,6 +312,7 @@ export interface PaystackRefundResult {
 }
 
 export async function initiatePaystackRefund(input: { reference: string; amountMinor: number; reason?: string }): Promise<PaystackRefundResult> {
+  if (!REFUNDS_ALLOWED) return { ok: false, message: REFUND_POLICY_ERROR };
   const secret = getPaystackSecret();
   if (!secret || secret.length < 10) return { ok: false, message: 'Paystack billing is not configured.' };
   const body: Record<string, unknown> = { transaction: input.reference };

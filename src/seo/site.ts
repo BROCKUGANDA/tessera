@@ -174,7 +174,7 @@ export const PUBLIC_ROUTES: Record<string, RouteSeoEntry> = {
   '/pricing': {
     title: 'Pricing & Editions — Free, Pro, Business, Network, Enterprise | Tessera',
     description:
-      'Compare current Tessera plans, seats, usage allowances, audit retention, SSO/SCIM and enterprise terms. Enterprise is custom-quote only. Tessera never sells paid introduction priority.',
+      'Compare current Tessera plans, seats, usage allowances, audit retention, SSO/SCIM and enterprise terms. Enterprise is custom-quote only. Paid subscriptions are non-refundable. Tessera never sells paid introduction priority.',
     keywords:
       'Tessera pricing, relationship intelligence pricing, private network software pricing, consent platform plans, enterprise SSO plans',
     priority: 0.9,
@@ -234,8 +234,16 @@ export const PUBLIC_ROUTES: Record<string, RouteSeoEntry> = {
   },
   '/terms': {
     title: 'Terms of Service | Tessera by AI Azimara',
-    description: 'Terms governing access to Tessera’s relationship intelligence platform and subscription services.',
+    description: 'Terms governing access to Tessera’s relationship intelligence platform and subscription services, including billing, cancellation and the no-refund policy.',
     keywords: 'Tessera terms of service, platform terms, AI Azimara terms',
+    priority: 0.3,
+    changefreq: 'yearly',
+  },
+  '/refund-policy': {
+    title: 'No-Refund Policy | Tessera by AI Azimara',
+    description:
+      'Tessera has a no-refund policy: all payments are final and non-refundable, and no refunds are offered for subscriptions, credit packages, add-ons or marketplace purchases.',
+    keywords: 'Tessera refund policy, no refunds, non-refundable subscription, cancellation policy, billing policy',
     priority: 0.3,
     changefreq: 'yearly',
   },
