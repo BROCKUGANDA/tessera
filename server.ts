@@ -8,7 +8,7 @@ import { eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { firstFieldMessage } from './src/server/zodFriendly.ts';
 import { createServer as createViteServer, type ViteDevServer } from 'vite';
-import { db, pool, withSystemDb } from './src/db/index.ts';
+import { db, dbPoolStats, pool, readBoundedIntEnv, withSystemDb } from './src/db/index.ts';
 import * as s from './src/db/schema.ts';
 import { seedDemoWorkspace, DEMO_ORG_ID, DEMO_ORG_SECONDARY_ID } from './src/db/seed.ts';
 import { hashSecretToken } from './src/domain/securityGuards.ts';
@@ -21,7 +21,7 @@ import {
 } from './src/server/middleware/auth.ts';
 import { adminSessionCookie, requireAdminSurface } from './src/server/middleware/adminGate.ts';
 import { API_VERSION, APP_VERSION, RELEASE_COMMIT } from './src/server/version.ts';
-import { tenantScope, applyTenant } from './src/db/tenant.ts';
+import { tenantConcurrencyStats, tenantScope, applyTenant } from './src/db/tenant.ts';
 import { securityHeaders, rateLimit } from './src/server/middleware/rateLimit.ts';
 import { requestMetrics } from './src/server/middleware/metrics.ts';
 import { createCoreRouter } from './src/server/routes/core.ts';
@@ -252,6 +252,8 @@ async function start() {
         uptimeSeconds: Math.floor(process.uptime()),
         database: 'connected',
         aiConfigured: isAiConfigured(),
+        pool: dbPoolStats(),
+        concurrency: tenantConcurrencyStats(),
       });
     } catch (err) {
       console.error('Health probe DB check failed:', err instanceof Error ? err.message : err);
@@ -263,6 +265,8 @@ async function start() {
         commit: RELEASE_COMMIT,
         timestamp: new Date().toISOString(),
         database: 'unavailable',
+        pool: dbPoolStats(),
+        concurrency: tenantConcurrencyStats(),
       });
     }
   });
@@ -925,6 +929,15 @@ async function start() {
   const server = app.listen(PORT, '0.0.0.0', () => {
     console.log(`Tessera server listening on http://0.0.0.0:${PORT}`);
   });
+  // Behind Render/Cloudflare, Node's default 5s keep-alive is shorter than the
+  // proxy's idle timeout, which causes avoidable connection churn and 502 races
+  // under load. Keep headersTimeout above keepAliveTimeout as Node requires.
+  const keepAliveTimeoutMs = readBoundedIntEnv('HTTP_KEEP_ALIVE_TIMEOUT_MS', 95_000, 1_000, 600_000);
+  server.keepAliveTimeout = keepAliveTimeoutMs;
+  server.headersTimeout = Math.max(
+    keepAliveTimeoutMs + 1_000,
+    readBoundedIntEnv('HTTP_HEADERS_TIMEOUT_MS', 100_000, 2_000, 600_000),
+  );
   server.on('error', (err: NodeJS.ErrnoException) => {
     if (err.code === 'EADDRINUSE') {
       console.error(`Port ${PORT} is already in use. Set PORT to a free port and restart.`);

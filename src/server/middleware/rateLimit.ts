@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import type { Request, Response, NextFunction } from 'express';
-import { pool } from '../../db/index.ts';
+import { getTenantContext, pool } from '../../db/index.ts';
 
 /**
  * Rate-limit token buckets.
@@ -126,7 +126,11 @@ export function createPostgresRateLimitStore(): RateLimitStore {
         60,
         Math.ceil(opts.capacity / Math.max(opts.refillPerSecond, 0.0001)) + 300,
       );
-      const result = await pool.query<{
+      // Reuse the request's already-checked-out tenant client when present.
+      // Opening a second pool connection for the limiter while the request
+      // holds one is what used to deadlock the pool at full API concurrency.
+      const runner = getTenantContext()?.client ?? pool;
+      const result = await runner.query<{
         allowed: boolean;
         retry_after_seconds: string | number;
         remaining: number;

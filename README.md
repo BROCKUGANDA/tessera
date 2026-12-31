@@ -122,6 +122,7 @@ Then call `/api/v1/me`, `/api/v1/home`, `/api/v1/org/overview` with `Authorizati
 - **Render:** `render.yaml` defines the Node web service at `https://tessera.aiazimara.com` with health check `/api/health`. Render auto-deploys `main`; there is no active self-hosted deploy workflow.
 - **Build output:** `npm run build` produces `dist/client` (static assets and hydrated client bundle) and `dist/server` (SSR bundle). `npm start` serves SSR for public marketing routes and the CSR shell for auth/app/org/platform/checkout routes.
 - **CI:** `.github/workflows/ci.yml` runs the secret scan, TypeScript, tests, and build. Run production behind TLS with `NODE_ENV=production` and `SQL_SSL=require` (or `verify-full` with `SQL_SSL_CA`).
+- **Concurrency & capacity:** [docs/CONCURRENCY_AND_CAPACITY.md](./docs/CONCURRENCY_AND_CAPACITY.md) explains the database pool, request slots, `scripts/load-test.mjs`, and the multi-instance caveats for background jobs.
 - **Webhooks:** register `https://<host>/api/webhooks/paystack` (HMAC-SHA512).
 
 ## Security notes

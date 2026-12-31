@@ -35,6 +35,19 @@ services:
         sync: false
       - key: APP_DB_USER
         sync: false
+      # Per-instance connection pool and API concurrency. Keep SQL_POOL_MAX x
+      # instance count within Render Postgres connection limits (Basic = 100).
+      # See docs/CONCURRENCY_AND_CAPACITY.md before scaling instances.
+      - key: SQL_POOL_MAX
+        value: "25"
+      - key: SQL_POOL_RESERVE
+        value: "5"
+      - key: SQL_REQUEST_WAIT_TIMEOUT_MS
+        value: "10000"
+      - key: HTTP_KEEP_ALIVE_TIMEOUT_MS
+        value: "95000"
+      - key: HTTP_HEADERS_TIMEOUT_MS
+        value: "100000"
       - key: GEMINI_API_KEY
         sync: false
       - key: PLATFORM_ADMIN_EMAIL

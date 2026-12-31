@@ -5,8 +5,33 @@ import type { PoolClient } from 'pg';
 import * as schema from './schema.ts';
 import { DEMO_ORG_ID } from './seed.ts';
 import { verifySandboxToken, isSandboxPlatformPreviewRoute } from '../server/middleware/auth.ts';
-import { pool, tenantAls } from './index.ts';
+import { TENANT_REQUEST_CONCURRENCY, pool, readBoundedIntEnv, tenantAls } from './index.ts';
+import { RequestSlotLimiter } from './requestSlots.ts';
 import type { TenantRequestContext } from './index.ts';
+
+/**
+ * Paths that never need a tenant-scoped DB client: liveness/version, public
+ * status/catalog and the static OpenAPI document. Keeping them off the tenant
+ * slot pool means load-balancer probes and public pages cannot be starved by
+ * API traffic.
+ */
+const TENANT_SCOPE_SKIP_PATHS = new Set([
+  '/api/health',
+  '/api/version',
+  '/api/public/status',
+  '/api/public/plans',
+  '/api/v1/openapi.json',
+]);
+const TENANT_REQUEST_WAIT_TIMEOUT_MS = readBoundedIntEnv('SQL_REQUEST_WAIT_TIMEOUT_MS', 10_000, 250, 120_000);
+const tenantRequestSlots = new RequestSlotLimiter(TENANT_REQUEST_CONCURRENCY);
+
+export function tenantConcurrencyStats() {
+  return {
+    limit: TENANT_REQUEST_CONCURRENCY,
+    active: tenantRequestSlots.activeCount,
+    waiting: tenantRequestSlots.waitingCount,
+  };
+}
 
 /**
  * Tenant GUCs for one checked-out client.
@@ -60,13 +85,14 @@ function serializeClient(raw: PoolClient): PoolClient {
   }) as PoolClient;
 }
 
-function releaseClient(client: PoolClient, releasedRef: { done: boolean }): void {
+function releaseClient(client: PoolClient, releasedRef: { done: boolean }, onReleased?: () => void): void {
   if (releasedRef.done) return;
   releasedRef.done = true;
   void resetTenantSettings(client)
     .catch(() => undefined)
     .finally(() => {
       try { client.release(); } catch { /* pool already gone */ }
+      onReleased?.();
     });
 }
 
@@ -97,15 +123,54 @@ function sandboxTenantFor(req: Request): string | null {
 
 export function tenantScope(options: TenantScopeOptions = {}): (req: Request, res: Response, next: NextFunction) => void {
   return (req, res, next) => {
-    const path = req.path || req.originalUrl || '';
-    if (!path.startsWith('/api')) {
+    const rawPath = req.path || req.originalUrl || '';
+    const path = rawPath.length > 1 ? rawPath.replace(/\/+$/, '') : rawPath;
+    if (!path.startsWith('/api') || TENANT_SCOPE_SKIP_PATHS.has(path)) {
       next();
       return;
     }
-    const releasedRef = { done: false };
-    pool.connect(async (err, rawClient) => {
-      if (err || !rawClient) { next(err || new Error('tenantScope: pool.connect failed')); return; }
+    void (async () => {
+      const acquired = await tenantRequestSlots.acquire(TENANT_REQUEST_WAIT_TIMEOUT_MS);
+      if (!acquired) {
+        if (!res.headersSent) {
+          res.setHeader('Retry-After', '1');
+          res.setHeader('Cache-Control', 'no-store');
+          res.status(503).json({ error: 'Server is busy. Please retry shortly.' });
+        }
+        return;
+      }
+      let slotReleased = false;
+      const releaseSlot = (): void => {
+        if (slotReleased) return;
+        slotReleased = true;
+        tenantRequestSlots.release();
+      };
+      // The client may have gone away while waiting for a slot.
+      if (req.destroyed || res.writableEnded) {
+        releaseSlot();
+        return;
+      }
+      let rawClient: PoolClient;
+      try {
+        rawClient = await pool.connect();
+      } catch (err) {
+        releaseSlot();
+        next(err instanceof Error ? err : new Error(String(err)));
+        return;
+      }
+      if (req.destroyed || res.writableEnded) {
+        try { rawClient.release(); } catch { /* pool already gone */ }
+        releaseSlot();
+        return;
+      }
       const client = serializeClient(rawClient);
+      const releasedRef = { done: false };
+      let requestFinished = false;
+      const finishRequest = (): void => {
+        if (requestFinished) return;
+        requestFinished = true;
+        releaseClient(client, releasedRef, releaseSlot);
+      };
       try {
         const authActor = req as { actor?: { organizationId?: string; platformRole?: string; isSandbox?: boolean; role?: string } };
         const actor = authActor.actor;
@@ -132,16 +197,16 @@ export function tenantScope(options: TenantScopeOptions = {}): (req: Request, re
         await applyTenantSettings(client, tenantId, platformAdmin);
         const db = drizzle(client, { schema });
         const ctx: TenantRequestContext = { client, db, tenantId, platformAdmin };
-        res.on('close', () => releaseClient(client, releasedRef));
-        res.on('finish', () => releaseClient(client, releasedRef));
+        res.on('close', finishRequest);
+        res.on('finish', finishRequest);
         tenantAls.run(ctx, () => {
           next();
         });
       } catch (e) {
-        releaseClient(client, releasedRef);
+        finishRequest();
         next(e instanceof Error ? e : new Error(String(e)));
       }
-    });
+    })();
   };
 }
 /**

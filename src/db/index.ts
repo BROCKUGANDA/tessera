@@ -18,6 +18,29 @@ function resolveSslMode(raw: string | undefined): any {
   return undefined;
 }
 
+export function readBoundedIntEnv(name: string, fallback: number, min: number, max: number): number {
+  const raw = process.env[name];
+  if (raw === undefined || raw === '') return fallback;
+  const value = Number(raw);
+  if (!Number.isFinite(value)) return fallback;
+  return Math.min(max, Math.max(min, Math.floor(value)));
+}
+
+/**
+ * Per-process PostgreSQL pool ceiling. Render Basic Postgres allows 100
+ * connections total; keep headroom for admin/system clients and for scaling
+ * web instances. The default leaves 20 slots for API requests and 5 for
+ * rate-limit/health queries.
+ */
+export const DB_POOL_MAX = readBoundedIntEnv('SQL_POOL_MAX', 25, 2, 200);
+/** Connections kept outside the per-request checkout budget. */
+export const DB_POOL_RESERVE = Math.min(
+  Math.max(1, readBoundedIntEnv('SQL_POOL_RESERVE', Math.max(1, Math.ceil(DB_POOL_MAX / 5)), 1, 50)),
+  Math.max(1, DB_POOL_MAX - 1),
+);
+/** Maximum API requests allowed to hold a dedicated tenant client at once. */
+export const TENANT_REQUEST_CONCURRENCY = Math.max(1, DB_POOL_MAX - DB_POOL_RESERVE);
+
 export const createPool = (): Pool => {
   if (!global._postgresPool) {
     global._postgresPool = new Pool({
@@ -28,8 +51,9 @@ export const createPool = (): Pool => {
       database: process.env['SQL_DB_NAME'],
       // TLS only when the host requires it (e.g. external managed Postgres).
       ssl: resolveSslMode(process.env['SQL_SSL']),
-      max: 10,
-      connectionTimeoutMillis: 15000,
+      max: DB_POOL_MAX,
+      connectionTimeoutMillis: readBoundedIntEnv('SQL_POOL_CONNECT_TIMEOUT_MS', 15_000, 1_000, 120_000),
+      idleTimeoutMillis: readBoundedIntEnv('SQL_POOL_IDLE_TIMEOUT_MS', 30_000, 1_000, 600_000),
     });
 
     global._postgresPool.on('error', (err) => {
@@ -40,6 +64,18 @@ export const createPool = (): Pool => {
 };
 
 export const pool = createPool();
+
+/** Live pool + request-slot state for health/ops visibility. */
+export function dbPoolStats() {
+  return {
+    max: DB_POOL_MAX,
+    reserve: DB_POOL_RESERVE,
+    requestConcurrency: TENANT_REQUEST_CONCURRENCY,
+    total: pool.totalCount,
+    idle: pool.idleCount,
+    waiting: pool.waitingCount,
+  };
+}
 
 /**
  * Per-request tenant context.
