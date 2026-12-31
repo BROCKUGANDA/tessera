@@ -22,6 +22,7 @@ These reports were consolidated from the repository root to keep the top level n
 | [Deferred roll-forward breakdown (2026-12-31)](./DEFERRED_ROLLFORWARD_BREAKDOWN_2026-12-31.md) | Per-currency raw roll-forward, per-workspace USD-normalized roll-forward, admin visibility and verification |
 | [Cohort retention baselines (2026-12-31)](./COHORT_RETENTION_2026-12-31.md) | Monthly per-workspace MRR snapshots, first-capture-wins capture, closed-period-only NRR/GRR and admin visibility |
 | [Manual-invoice recognition (2026-12-31)](./MANUAL_INVOICE_RECOGNITION_2026-12-31.md) | Explicit invoice service periods, schedule creation at manual issue, straight-line release and unearned-first credit-note clearing for non-subscription invoices |
+| [Marketplace connector adapters (2026-12-31)](./MARKETPLACE_CONNECTOR_ADAPTERS_2026-12-31.md) | Connector fulfilment mode, adapter registry, claim-then-deliver worker with stable idempotency keys, attempt/error tracking |
 | [Business modules audit](./BUSINESS_MODULES_AUDIT.md) | Original commercial module gap plan (superseded by the hardening audit) |
 | [Security review (2026-12-31)](./SECURITY_REVIEW_2026-12-31.md) | Independent adversarial commercial-launch review (snapshot + final addendum) |
 | [Commercial readiness](./AUDIT_COMMERCIAL_READINESS.md) | Broad application hardening and residual prerequisites |

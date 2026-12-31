@@ -2598,8 +2598,9 @@ export const marketplaceListings = pgTable('marketplace_listings', {
   priceMinor: bigint('price_minor', { mode: 'number' }).notNull().default(0),
   currency: text('currency').notNull().default('USD'),
   status: text('status').notNull().default('pending'),
-  fulfilmentMode: text('fulfilment_mode').notNull().default('manual'), // manual | entitlement
+  fulfilmentMode: text('fulfilment_mode').notNull().default('manual'), // manual | entitlement | connector
   fulfilmentFeatureKey: text('fulfilment_feature_key'),
+  fulfilmentAdapterKey: text('fulfilment_adapter_key'),
   approvedBy: text('approved_by'),
   createdAt: timestamp('created_at').notNull().defaultNow(),
 });
@@ -2614,6 +2615,8 @@ export const marketplacePurchases = pgTable('marketplace_purchases', {
   fulfilledAt: timestamp('fulfilled_at'),
   entitlementId: text('entitlement_id').references(() => entitlements.id, { onDelete: 'set null' }),
   fulfilmentReference: text('fulfilment_reference'),
+  fulfilmentAttempts: integer('fulfilment_attempts').notNull().default(0),
+  fulfilmentLastError: text('fulfilment_last_error'),
   createdAt: timestamp('created_at').notNull().defaultNow(),
 });
 

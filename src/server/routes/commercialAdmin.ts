@@ -18,6 +18,7 @@ import { getCancellationAnalytics, getCommercialAnalytics } from '../services/co
 import { computeCustomerHealthScores } from '../services/commercial/health.ts';
 import { isMarketplaceGrantableFeatureKey } from '../../domain/entitlements.ts';
 import { fulfilMarketplacePurchaseInTransaction, revokeMarketplaceEntitlementInTransaction } from '../services/commercial/marketplaceFulfilment.ts';
+import { isValidConnectorAdapterKey } from '../services/commercial/marketplaceConnector.ts';
 import { AutoTopupResolutionError, resolveAutoTopupAttempt } from '../services/commercial/autoTopup.ts';
 import { recordSubscriptionMovement } from '../services/commercial/subscriptionMovements.ts';
 
@@ -1043,8 +1044,9 @@ export function createCommercialAdminRouter(): Router {
           pricingModel: z.literal('one_time').default('one_time'),
           priceMinor: z.number().int().min(1, 'Marketplace listings must have a positive price.'),
           currency: supportedCurrencySchema.default('USD'),
-          fulfilmentMode: z.enum(['manual', 'entitlement']).default('manual'),
+          fulfilmentMode: z.enum(['manual', 'entitlement', 'connector']).default('manual'),
           fulfilmentFeatureKey: z.string().trim().max(80).optional(),
+          fulfilmentAdapterKey: z.string().trim().max(64).optional(),
           // Listings always start pending; approval is a separate step-up action.
           status: z.literal('pending').optional(),
         }).safeParse(req.body);
@@ -1054,6 +1056,10 @@ export function createCommercialAdminRouter(): Router {
         }
         if (parsed.data.fulfilmentMode === 'entitlement' && !isMarketplaceGrantableFeatureKey(parsed.data.fulfilmentFeatureKey || '')) {
           res.status(400).json({ error: 'Automatic fulfilment must grant a known plan feature.' });
+          return;
+        }
+        if (parsed.data.fulfilmentMode === 'connector' && !isValidConnectorAdapterKey(parsed.data.fulfilmentAdapterKey || '')) {
+          res.status(400).json({ error: 'Connector fulfilment requires a valid adapter key (registered by the deployment).' });
           return;
         }
         const [listing] = await db.insert(s.marketplaceListings).values({
@@ -1067,6 +1073,7 @@ export function createCommercialAdminRouter(): Router {
           status: 'pending',
           fulfilmentMode: parsed.data.fulfilmentMode,
           fulfilmentFeatureKey: parsed.data.fulfilmentMode === 'entitlement' ? parsed.data.fulfilmentFeatureKey : null,
+          fulfilmentAdapterKey: parsed.data.fulfilmentMode === 'connector' ? parsed.data.fulfilmentAdapterKey : null,
           approvedBy: null,
         }).returning();
         await appendAuditEvent({
