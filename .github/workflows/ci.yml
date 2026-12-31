@@ -40,3 +40,44 @@ jobs:
       - run: npm ci --legacy-peer-deps
       - run: npm audit --audit-level=high
       - run: mkdir -p docs/commercial-readiness/evidence/engineering && npm run sbom
+
+  # Full DB-gated commercial suite against a throwaway PostgreSQL cluster
+  # created inside RUNNER_TEMP (never the host's application databases).
+  # The fast lint-and-test job above skips DB-gated tests; this job is the
+  # real commercial gate. Env block proven by a clean-environment local
+  # simulation (fresh DB, no .env): 290/290, 2026-12-31.
+  commercial-db:
+    runs-on: [self-hosted, linux, upcloud, tessera]
+    timeout-minutes: 60
+    env:
+      SQL_HOST: 127.0.0.1
+      SQL_PORT: '55433'
+      SQL_USER: tessera_ci
+      SQL_PASSWORD: ci-only-not-a-secret
+      SQL_ADMIN_USER: tessera_ci
+      SQL_ADMIN_PASSWORD: ci-only-not-a-secret
+      SQL_DB_NAME: tessera_ci_test
+      TESSERA_DB_TESTS: '1'
+      MFA_SECRET_ENCRYPTION_KEY: ci-only-mfa-key-please-change-123456
+      SESSION_SECRET: ci-only-session-secret-please-change-123456789
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --legacy-peer-deps
+      - name: Start throwaway PostgreSQL cluster
+        run: |
+          PG_BIN=$(dirname "$(ls /usr/lib/postgresql/*/bin/initdb | sort | tail -1)")
+          echo "PG_BIN=$PG_BIN" >> "$GITHUB_ENV"
+          "$PG_BIN/initdb" -D "$RUNNER_TEMP/pgdata" -U ciadmin --auth=trust >/dev/null
+          "$PG_BIN/pg_ctl" -D "$RUNNER_TEMP/pgdata" -o "-p 55433 -k $RUNNER_TEMP -c listen_addresses=127.0.0.1" -l "$RUNNER_TEMP/pg.log" start
+          "$PG_BIN/psql" -h 127.0.0.1 -p 55433 -U ciadmin -d postgres -c "CREATE ROLE tessera_ci LOGIN SUPERUSER PASSWORD 'ci-only-not-a-secret';" -c "CREATE DATABASE tessera_ci_test OWNER tessera_ci;"
+      - run: npm run db:migrate
+      - run: npm run db:apply-rls
+      - run: npx --yes tsx scripts/ensure-roles.ts
+      - run: npm test
+      - if: always()
+        continue-on-error: true
+        run: |
+          "$PG_BIN/pg_ctl" -D "$RUNNER_TEMP/pgdata" stop -m fast || true

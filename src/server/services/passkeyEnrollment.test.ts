@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { pool } from '../../db/index.ts';
 import { hashPassword } from './localAuth.ts';
 import { encryptMfaSecret } from './mfaSecrets.ts';
 import { verifyPasskeyEnrollmentProof } from './passkeyEnrollment.ts';
@@ -20,11 +21,18 @@ test(
   async () => {
   const previousKey = process.env['MFA_SECRET_ENCRYPTION_KEY'];
   process.env['MFA_SECRET_ENCRYPTION_KEY'] = 'test-mfa-key-for-passkey-step-up-0123456789';
+  const userId = `usr_test_passkey_${Date.now()}`;
   try {
     const secret = generateTotpSecret();
     const code = totpAt(base32Decode(secret.base32), Date.now());
+    // The TOTP step watermark FKs to users; create a throwaway fixture user
+    // instead of depending on seeded demo data (fresh CI databases have none).
+    await pool.query(
+      `INSERT INTO users (id, uid, email, display_name) VALUES ($1, $1, $2, 'Passkey Test')`,
+      [userId, `passkey-${Date.now()}@example.test`],
+    );
     const user = {
-      id: 'usr_demo_elena',
+      id: userId,
       mfaEnabled: true,
       mfaSecret: encryptMfaSecret(secret.base32),
       passwordHash: null,
@@ -35,6 +43,7 @@ test(
     const bad = await verifyPasskeyEnrollmentProof(user, { code: '000000' });
     assert.equal(bad.ok, false);
   } finally {
+    await pool.query(`DELETE FROM users WHERE id = $1`, [userId]).catch(() => undefined);
     if (previousKey === undefined) delete process.env['MFA_SECRET_ENCRYPTION_KEY'];
     else process.env['MFA_SECRET_ENCRYPTION_KEY'] = previousKey;
   }

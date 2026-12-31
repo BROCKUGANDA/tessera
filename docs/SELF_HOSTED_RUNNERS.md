@@ -20,11 +20,17 @@ only for CI and heavy verification jobs.
 | Preinstalled | Node 22, npm, git, PostgreSQL 18, Redis, Caddy |
 
 The host also serves other applications, so CI must not stop or reconfigure
-those services and must not use their databases. The current CI jobs run
-without a database (`TESSERA_DB_TESTS` is unset, so DB-gated tests skip). Any
-future DB-gated or commercial E2E job should use its own isolated test database
-on this host (e.g. a dedicated `tessera_ci` database and role), never an existing
-application database.
+those services and must not use their databases. The fast `lint-and-test` job
+runs without a database (`TESSERA_DB_TESTS` unset, so DB-gated tests skip);
+the `commercial-db` job runs the **full** DB-gated suite against a throwaway
+PostgreSQL cluster created inside `RUNNER_TEMP` (`initdb --auth=trust` on port
+55433, database `tessera_ci_test`), migrated and RLS-applied from scratch,
+with canonical roles/flags ensured by `scripts/ensure-roles.ts`. It never
+touches the host's PostgreSQL service or any application database. The job's
+env block was proven by a clean-environment local simulation on 2026-12-31
+(fresh database, no `.env` file: all 44 migrations applied, 290/290 tests
+passed). The only remaining hosted-CI blocker is the GitHub account billing
+lock, which is external to this repository.
 
 ## Install or reinstall the runner
 
