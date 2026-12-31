@@ -75,6 +75,40 @@ test('finance reconciliation includes refunded local rows instead of flagging mi
   assert.equal(result.reconciled, true);
 });
 
+test('finance reconciliation compares verified provider fees and flags missing fee evidence as unknown', () => {
+  const base = { reference: 'pay', status: 'success', amountMinor: 10000, currency: 'USD' };
+  const equal = reconcilePaystackSettlements(
+    [{ ...base, feeMinor: 150 }],
+    [{ ...base, feeMinor: 150 }],
+  );
+  assert.equal(equal.reconciled, true);
+  assert.equal(equal.matched, 1);
+  assert.equal(equal.feeComparable, 1);
+  assert.equal(equal.feeUnknown, 0);
+
+  const mismatch = reconcilePaystackSettlements(
+    [{ ...base, feeMinor: 150 }],
+    [{ ...base, feeMinor: 170 }],
+  );
+  assert.equal(mismatch.reconciled, false);
+  assert.equal(mismatch.matched, 1, 'amount/currency still match even when fees differ');
+  assert.deepEqual(mismatch.mismatches, [{ reference: 'pay', type: 'fee_mismatch', localFeeMinor: 150, remoteFeeMinor: 170 }]);
+
+  const missingLocal = reconcilePaystackSettlements(
+    [{ ...base, feeMinor: null }],
+    [{ ...base, feeMinor: 170 }],
+  );
+  assert.equal(missingLocal.reconciled, false);
+  assert.deepEqual(missingLocal.mismatches, [{ reference: 'pay', type: 'fee_evidence_missing', remoteFeeMinor: 170 }]);
+  assert.equal(missingLocal.feeComparable, 0);
+  assert.equal(missingLocal.feeUnknown, 1);
+
+  const bothUnknown = reconcilePaystackSettlements([{ ...base }], [{ ...base }]);
+  assert.equal(bothUnknown.reconciled, true, 'unknown fees are not treated as zero or as a proven mismatch');
+  assert.equal(bothUnknown.feeComparable, 0);
+  assert.equal(bothUnknown.feeUnknown, 1);
+});
+
 test('AI cost computation prices Gemini Helium input, cached input, output and thinking tokens', () => {
   assert.equal(AI_MODEL_PRICES[DEFAULT_AI_MODEL].inputPerMillionUsd, 1.5);
   assert.equal(AI_MODEL_PRICES[DEFAULT_AI_MODEL].cachedInputPerMillionUsd, 0.075);

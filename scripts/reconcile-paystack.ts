@@ -45,7 +45,7 @@ async function fetchPaystackSettlements(secret: string, from: Date, to: Date): P
     const json = (await resp.json().catch(() => ({}))) as {
       status?: boolean;
       message?: string;
-      data?: Array<{ reference?: string; status?: string; amount?: number; currency?: string; paid_at?: string | null; created_at?: string | null }>;
+      data?: Array<{ reference?: string; status?: string; amount?: number; currency?: string; fees?: number | string | null; paid_at?: string | null; created_at?: string | null }>;
     };
     if (!resp.ok || !json.status) throw new Error(json.message || `Paystack transaction list failed (HTTP ${resp.status}).`);
     const data = json.data || [];
@@ -59,6 +59,7 @@ async function fetchPaystackSettlements(secret: string, from: Date, to: Date): P
         status: String(row.status || 'unknown').toLowerCase(),
         amountMinor: Number(row.amount || 0),
         currency: String(row.currency || 'USD').toUpperCase(),
+        feeMinor: row.fees !== undefined && row.fees !== null && Number.isFinite(Number(row.fees)) ? Math.round(Number(row.fees)) : null,
       });
     }
     if (data.length < 100) break;
@@ -120,11 +121,26 @@ async function main(): Promise<void> {
           AND COALESCE(paid_at, created_at) >= $1 AND COALESCE(paid_at, created_at) < $2`,
       [from, to],
     );
+    const localReferences = localResult.rows.map((row) => String(row.reference));
+    const feeByReference = new Map<string, number>();
+    if (localReferences.length > 0) {
+      const feeResult = await client.query(
+        `SELECT reference_id, COALESCE(SUM(debit_minor), 0)::bigint AS fee_minor
+           FROM financial_ledger_entries
+          WHERE account = 'provider_fees' AND reference_id = ANY($1::text[])
+          GROUP BY reference_id`,
+        [localReferences],
+      );
+      for (const row of feeResult.rows) {
+        if (typeof row.reference_id === 'string' && Number.isFinite(Number(row.fee_minor))) feeByReference.set(row.reference_id, Number(row.fee_minor));
+      }
+    }
     const local: SettlementRecord[] = localResult.rows.map((row) => ({
       reference: String(row.reference),
       status: String(row.status).toLowerCase(),
       amountMinor: Number(row.amount_minor),
       currency: String(row.currency).toUpperCase(),
+      feeMinor: feeByReference.has(String(row.reference)) ? feeByReference.get(String(row.reference))! : null,
     }));
     const adjustmentsResult = await client.query(
       `SELECT kind, status, count(*)::int AS count, COALESCE(SUM(amount_minor), 0)::bigint AS amount_minor

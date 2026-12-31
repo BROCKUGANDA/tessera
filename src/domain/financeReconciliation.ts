@@ -3,13 +3,17 @@ export interface SettlementRecord {
   status: string;
   amountMinor: number;
   currency: string;
+  /** Provider fee in minor units, when verified evidence exists. Do not default unknown to zero. */
+  feeMinor?: number | null;
 }
 
 export type ReconciliationMismatchType =
   | 'missing_on_paystack'
   | 'missing_in_ledger'
   | 'amount_mismatch'
-  | 'currency_mismatch';
+  | 'currency_mismatch'
+  | 'fee_mismatch'
+  | 'fee_evidence_missing';
 
 export interface ReconciliationMismatch {
   reference: string;
@@ -18,12 +22,18 @@ export interface ReconciliationMismatch {
   remoteAmountMinor?: number;
   localCurrency?: string;
   remoteCurrency?: string;
+  localFeeMinor?: number;
+  remoteFeeMinor?: number;
 }
 
 export interface ReconciliationSummary {
   localSettled: number;
   remoteSettled: number;
   matched: number;
+  /** Matched payments where both sides had verified fee evidence. */
+  feeComparable: number;
+  /** Matched payments where at least one side had no fee evidence (unknown, not zero). */
+  feeUnknown: number;
   mismatches: ReconciliationMismatch[];
   reconciled: boolean;
 }
@@ -79,13 +89,42 @@ export function reconcilePaystackSettlements(
       });
       continue;
     }
+    const localFee = typeof local.feeMinor === 'number' && Number.isFinite(local.feeMinor) ? local.feeMinor : null;
+    const remoteFee = typeof remote.feeMinor === 'number' && Number.isFinite(remote.feeMinor) ? remote.feeMinor : null;
+    if (remoteFee !== null && localFee === null) {
+      mismatches.push({
+        reference,
+        type: 'fee_evidence_missing',
+        remoteFeeMinor: remoteFee,
+      });
+    } else if (localFee !== null && remoteFee !== null && localFee !== remoteFee) {
+      mismatches.push({
+        reference,
+        type: 'fee_mismatch',
+        localFeeMinor: localFee,
+        remoteFeeMinor: remoteFee,
+      });
+    }
     matched += 1;
+  }
+
+  let feeComparable = 0;
+  let feeUnknown = 0;
+  for (const record of localByRef.values()) {
+    const remote = remoteByRef.get(record.reference);
+    if (!remote) continue;
+    const localFee = typeof record.feeMinor === 'number' && Number.isFinite(record.feeMinor) ? record.feeMinor : null;
+    const remoteFee = typeof remote.feeMinor === 'number' && Number.isFinite(remote.feeMinor) ? remote.feeMinor : null;
+    if (localFee !== null && remoteFee !== null) feeComparable += 1;
+    else feeUnknown += 1;
   }
 
   return {
     localSettled: localSettled.length,
     remoteSettled: remoteSettled.length,
     matched,
+    feeComparable,
+    feeUnknown,
     mismatches,
     reconciled: mismatches.length === 0,
   };
