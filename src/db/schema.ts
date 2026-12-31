@@ -2221,6 +2221,29 @@ export const providerReconciliationRuns = pgTable(
   (t) => [index('idx_provider_reconciliation_runs_reconciled').on(t.reconciledAt)],
 );
 
+export const revenueRecognitionSchedules = pgTable(
+  'revenue_recognition_schedules',
+  {
+    id: text('id').primaryKey(),
+    organizationId: text('organization_id').notNull().references(() => organizations.id, { onDelete: 'cascade' }),
+    invoiceId: text('invoice_id').notNull().references(() => invoices.id, { onDelete: 'restrict' }),
+    subscriptionId: text('subscription_id').notNull().references(() => subscriptions.id, { onDelete: 'cascade' }),
+    currency: text('currency').notNull().default('USD'),
+    totalDeferredMinor: bigint('total_deferred_minor', { mode: 'number' }).notNull(),
+    recognizedMinor: bigint('recognized_minor', { mode: 'number' }).notNull().default(0),
+    periodStart: timestamp('period_start').notNull(),
+    periodEnd: timestamp('period_end').notNull(),
+    status: text('status').notNull().default('active'), // active | completed | cancelled
+    createdAt: timestamp('created_at').notNull().defaultNow(),
+    updatedAt: timestamp('updated_at').notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex('uq_revenue_schedule_invoice').on(t.invoiceId),
+    index('idx_revenue_schedule_status_period').on(t.status, t.periodEnd),
+    index('idx_revenue_schedule_org').on(t.organizationId),
+  ],
+);
+
 export const dunningAttempts = pgTable(
   'dunning_attempts',
   {

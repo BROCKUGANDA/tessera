@@ -7,6 +7,7 @@ import { syncSeatsUsed } from '../entitlements.ts';
 import { disablePaystackSubscription, splitPaystackSubscriptionCode } from '../paystack.ts';
 import { issueCreditNoteInTransaction } from './invoicing.ts';
 import { recordSubscriptionMovement } from './subscriptionMovements.ts';
+import { cancelRevenueSchedulesForOrganization } from './revenueRecognition.ts';
 
 export class FinanceResolutionError extends Error {
   status: number;
@@ -112,6 +113,7 @@ export async function revokeSubscriptionAfterFullRecovery(
           sourceReference: `full-recovery:${reference || organizationId}`,
           occurredAt: now,
         });
+        await cancelRevenueSchedulesForOrganization(tx, organizationId, now);
       }
     });
     await syncSeatsUsed(organizationId).catch((e) => console.error('Seat re-sync after refund revocation failed:', e instanceof Error ? e.message : e));

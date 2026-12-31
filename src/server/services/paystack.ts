@@ -13,6 +13,7 @@ import { billingPlanFromVersion, getActivePlanVersion, getPlanVersionById, getPr
 import { postLedgerEvent } from './commercial/ledger.ts';
 import { recordSubscriptionMovement } from './commercial/subscriptionMovements.ts';
 import { normalizeProviderFeeMinor, postProviderFeeJournal } from './commercial/providerFees.ts';
+import { createRevenueRecognitionScheduleInTransaction } from './commercial/revenueRecognition.ts';
 
 const PAYSTACK_API_BASE = 'https://api.paystack.co';
 
@@ -625,6 +626,17 @@ export async function activateSubscriptionFromTransaction(txId: string, meta: { 
       ? lineItems
       : [{ kind: 'plan', refKey: plan.key, description: `${planName} plan`, quantity: 1, unitAmountMinor: tx.amountMinor, amountMinor: tx.amountMinor }];
     if (invoice) {
+      if (!tx.isDemo) {
+        await createRevenueRecognitionScheduleInTransaction(txDb, {
+          organizationId: tx.organizationId,
+          invoiceId: invoice.id,
+          subscriptionId,
+          currency: tx.currency,
+          totalDeferredMinor: Number(tx.amountMinor) + invoiceDiscountMinor - invoiceTaxMinor,
+          periodStart: paidAt,
+          periodEnd: renewsAt,
+        });
+      }
       await txDb.insert(s.invoiceItems).values(
         invoiceLines.map((item) => ({
           id: `invi_${crypto.randomBytes(6).toString('hex')}`,
@@ -759,7 +771,7 @@ export async function activateSubscriptionFromTransaction(txId: string, meta: { 
       entries: [
         { account: 'cash', debitMinor: Number(tx.amountMinor), description: `Checkout payment ${tx.reference}` },
         ...(discountMinor > 0 ? [{ account: 'promotional_discounts', debitMinor: discountMinor, description: `Discounts on ${inv.invoiceNumber}` }] : []),
-        { account: 'subscription_revenue', creditMinor: revenueMinor, description: `Subscription revenue ${inv.invoiceNumber}` },
+        { account: 'deferred_revenue', creditMinor: revenueMinor, description: `Deferred subscription revenue ${inv.invoiceNumber}` },
         ...(taxMinor > 0 ? [{ account: 'tax_payable', creditMinor: taxMinor, description: `Tax on ${inv.invoiceNumber}` }] : []),
       ],
     }).catch((e) => console.error('Checkout ledger posting failed:', e instanceof Error ? e.message : e));
