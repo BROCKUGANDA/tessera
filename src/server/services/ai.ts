@@ -298,7 +298,8 @@ export async function summarizeHomeWithAi(
   }>(
     'home_summary',
     'You are the Tessera Personal Relationship Envoy. Provide a calm, concise 2-sentence operational summary and up to 3 prioritized actions referencing exact sourceId values from the input. Avoid hype or buzzwords.',
-    payload,
+    // R3-E-09: send the sanitized payload, not the raw user-controlled titles.
+    sanitizedPayload,
     {
       type: 'object',
       properties: {

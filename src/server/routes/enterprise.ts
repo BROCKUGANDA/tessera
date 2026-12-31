@@ -1,5 +1,6 @@
 import { friendlyReason } from './introductions.ts';
 import crypto from 'node:crypto';
+import { resolveTxt } from 'node:dns/promises';
 import { Router, type Request, type Response } from 'express';
 import { and, asc, desc, eq, gte, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
@@ -1309,23 +1310,31 @@ export function createEnterpriseRouter(): Router {
     try {
       const actor = req.actor!;
       const [org] = await db.select().from(s.organizations).where(eq(s.organizations.id, actor.organizationId));
-      let [cfg] = await db.select().from(s.ssoConfigs).where(eq(s.ssoConfigs.organizationId, actor.organizationId));
-      if (!cfg) {
-        const token = `tessera-verify=${crypto.randomBytes(10).toString('hex')}`;
-        [cfg] = await db
-          .insert(s.ssoConfigs)
-          .values({
-            id: `sso_${crypto.randomBytes(6).toString('hex')}`,
-            organizationId: actor.organizationId,
-            domainVerifyToken: token,
-            allowedDomains: org?.domain ? [org.domain] : [],
-            isDemo: actor.isSandbox,
-          })
-          .returning();
-      }
+      // R3-F-19: GET must not write. Missing config is represented as an unsaved
+      // default; PATCH creates the row and its DNS verification token.
+      const [cfg] = await db.select().from(s.ssoConfigs).where(eq(s.ssoConfigs.organizationId, actor.organizationId));
+      const effective = cfg ?? {
+        id: '',
+        organizationId: actor.organizationId,
+        providerType: 'none',
+        enabled: false,
+        enforceForDomain: false,
+        allowAdminBypass: true,
+        jitProvisioning: false,
+        defaultRole: 'member',
+        idpEntityId: '',
+        idpSsoUrl: '',
+        idpCertificate: '',
+        oidcIssuerUrl: '',
+        oidcClientId: '',
+        allowedDomains: org?.domain ? [org.domain] : [],
+        domainVerifyToken: '',
+        isDemo: actor.isSandbox,
+        updatedAt: new Date(),
+      };
       const origin = getAppOrigin(req);
       res.json({
-        config: cfg,
+        config: effective,
         domain: org?.domain || '',
         domainVerified: Boolean(org?.domainVerified),
         oidcSecretConfigured: hasEnv('OIDC_CLIENT_SECRET'),
@@ -1390,11 +1399,28 @@ export function createEnterpriseRouter(): Router {
       }
 
       const { domain: _d, ...ssoFields } = d;
-      const [updated] = await db
-        .update(s.ssoConfigs)
-        .set({ ...ssoFields, updatedAt: new Date() })
-        .where(eq(s.ssoConfigs.organizationId, actor.organizationId))
-        .returning();
+      let updated = (
+        await db
+          .update(s.ssoConfigs)
+          .set({ ...ssoFields, updatedAt: new Date() })
+          .where(eq(s.ssoConfigs.organizationId, actor.organizationId))
+          .returning()
+      )[0];
+      if (!updated) {
+        // R3-F-19: create the row on the explicit write, not on GET, and mint the
+        // DNS verification token at the same time.
+        [updated] = await db
+          .insert(s.ssoConfigs)
+          .values({
+            id: `sso_${crypto.randomBytes(6).toString('hex')}`,
+            organizationId: actor.organizationId,
+            ...ssoFields,
+            allowedDomains: ssoFields.allowedDomains ?? (d.domain ? [d.domain.trim().toLowerCase()] : []),
+            domainVerifyToken: `tessera-verify=${crypto.randomBytes(10).toString('hex')}`,
+            isDemo: actor.isSandbox,
+          })
+          .returning();
+      }
 
       await appendAuditEvent({
         organizationId: actor.organizationId,
@@ -1440,9 +1466,46 @@ export function createEnterpriseRouter(): Router {
         res.json({ domainVerified: next, message: `Sandbox domain verification set to ${next ? 'verified' : 'unverified'}.` });
         return;
       }
+      // R3-F-20: verify the published DNS TXT token for live workspaces.
+      const [cfg] = await db.select().from(s.ssoConfigs).where(eq(s.ssoConfigs.organizationId, actor.organizationId));
+      if (!cfg?.domainVerifyToken) {
+        res.status(409).json({ error: 'Save SSO configuration first so a DNS verification token is generated.' });
+        return;
+      }
+      const domain = org.domain.trim().toLowerCase();
+      if (!/^[a-z0-9.-]+$/.test(domain)) {
+        res.status(400).json({ error: 'The organization domain contains unsupported characters.' });
+        return;
+      }
+      let verified = false;
+      try {
+        const records = await Promise.race([
+          resolveTxt(`_tessera-verify.${domain}`),
+          new Promise<never>((_, reject) => setTimeout(() => reject(new Error('DNS lookup timed out')), 5000)),
+        ]);
+        verified = records.some((parts) => parts.join('') === cfg.domainVerifyToken);
+      } catch {
+        verified = false;
+      }
+      if (verified) {
+        await db.update(s.organizations).set({ domainVerified: true, updatedAt: new Date() }).where(eq(s.organizations.id, org.id));
+        await appendAuditEvent({
+          organizationId: actor.organizationId,
+          actorUserId: actor.userId,
+          actorLabel: actor.displayName,
+          action: 'security.domain_verified',
+          resourceType: 'organization',
+          resourceId: org.id,
+          summary: `Verified DNS TXT ownership for ${domain}.`,
+          correlationId: req.correlationId,
+          isDemo: actor.isSandbox,
+        });
+      }
       res.json({
-        domainVerified: org.domainVerified,
-        message: 'Publish the DNS TXT record on your domain zone; automated DNS lookup requires customer resolver access or enterprise support confirmation.',
+        domainVerified: verified,
+        message: verified
+          ? `DNS TXT record verified for ${domain}.`
+          : `No matching TXT record found at _tessera-verify.${domain}. Publish "${cfg.domainVerifyToken}" and retry.`,
       });
     } catch {
       res.status(500).json({ error: 'Unable to check domain verification.' });
