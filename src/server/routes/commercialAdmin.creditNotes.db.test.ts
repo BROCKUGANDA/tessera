@@ -112,9 +112,12 @@ test('platform credit-note endpoint requires MFA step-up and persists the alloca
     assert.deepEqual(schedule.rows[0], { total: '10000', recognized: '5000' }, 'schedule untouched by goodwill note');
 
     // Replay with the same idempotency key and a fresh TOTP step returns the same note.
+    // Anchor the "next step" to the step boundary +1s: Date.now() + 31_000 can jump
+    // two steps when the test starts in the last second of a 30s TOTP step.
+    const nextTotpStepMs = (Math.floor(Date.now() / 30_000) + 1) * 30_000 + 1_000;
     const replay = await fetch(url, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', 'idempotency-key': idempotencyKey, 'x-mfa-step-up': totpAt(secret.bytes, Date.now() + 31_000) },
+      headers: { 'content-type': 'application/json', 'idempotency-key': idempotencyKey, 'x-mfa-step-up': totpAt(secret.bytes, nextTotpStepMs) },
       body: JSON.stringify(body),
     });
     const replayBody = await replay.json() as { creditNote?: { id: string } };
