@@ -252,19 +252,22 @@ export const betterAuthVerifications = pgTable(
 );
 
 // Drizzle relations required by Better Auth's advanced.database.joins feature.
-// Better Auth joins session/account rows with their user; the relation field
-// names ("accounts", "user") mirror its adapter expectations.
+// Better Auth maps its logical models through our custom modelName values
+// (user -> users, account -> better_auth_account, session ->
+// better_auth_session), and the Drizzle adapter resolves relation fields by
+// those mapped names: user -> better_auth_accounts and {account,session} ->
+// users.
 export const usersRelations = relations(users, ({ many }) => ({
-  accounts: many(betterAuthAccounts),
-  sessions: many(betterAuthSessions),
+  better_auth_accounts: many(betterAuthAccounts),
+  better_auth_sessions: many(betterAuthSessions),
 }));
 
 export const betterAuthAccountsRelations = relations(betterAuthAccounts, ({ one }) => ({
-  user: one(users, { fields: [betterAuthAccounts.userId], references: [users.id] }),
+  users: one(users, { fields: [betterAuthAccounts.userId], references: [users.id] }),
 }));
 
 export const betterAuthSessionsRelations = relations(betterAuthSessions, ({ one }) => ({
-  user: one(users, { fields: [betterAuthSessions.userId], references: [users.id] }),
+  users: one(users, { fields: [betterAuthSessions.userId], references: [users.id] }),
 }));
 
 export const webauthnCredentials = pgTable(
