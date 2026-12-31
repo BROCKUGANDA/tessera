@@ -1,7 +1,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import http from 'node:http';
+import http, { type Server } from 'node:http';
 import {
   encryptOauthClientSecret,
   decryptOauthClientSecret,
@@ -16,6 +16,26 @@ import {
 const ORG_A = 'org_a';
 const ORG_B = 'org_b';
 const REMOTE = 'ra_test';
+
+async function startLoopback(server: Server): Promise<{ baseUrl: string; restore: () => Promise<void> }> {
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  const baseUrl = `http://127.0.0.1:${address.port}`;
+  // The internal test-agent URL allowlist is anchored to this env var; point it
+  // at this test's ephemeral port instead of requiring a fixed :3000 listener.
+  const previous = process.env['A2A_TEST_AGENT_BASE_URL'];
+  process.env['A2A_TEST_AGENT_BASE_URL'] = baseUrl;
+  return {
+    baseUrl,
+    restore: async () => {
+      if (previous === undefined) delete process.env['A2A_TEST_AGENT_BASE_URL'];
+      else process.env['A2A_TEST_AGENT_BASE_URL'] = previous;
+      server.closeAllConnections?.();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    },
+  };
+}
 
 function fakeAuditLog(): { calls: any[]; audit: (p: any) => Promise<string> } {
   const calls: any[] = [];
@@ -128,7 +148,7 @@ test('fetchA2aOauthToken exchanges client credentials against the token endpoint
       res.end(JSON.stringify({ access_token: 'dummy_token_123', token_type: 'Bearer', expires_in: 300, scope: 'sector_only' }));
     });
   });
-  await new Promise<void>((resolve) => server.listen(3000, '127.0.0.1', resolve));
+  const { baseUrl, restore } = await startLoopback(server);
   try {
     const res = await fetchA2aOauthToken({
       organizationId: ORG_A,
@@ -136,7 +156,7 @@ test('fetchA2aOauthToken exchanges client credentials against the token endpoint
       remoteAgentId: REMOTE,
       remoteName: 'Peer',
       isInternalTestAgent: true,
-      config: { clientId: 'cid', clientSecretStored: encryptOauthClientSecret('s3cret'), tokenEndpoint: 'http://127.0.0.1:3000/api/a2a/remote-test-agent/oauth-dummy/token', scopes: ['sector_only'] },
+      config: { clientId: 'cid', clientSecretStored: encryptOauthClientSecret('s3cret'), tokenEndpoint: `${baseUrl}/api/a2a/remote-test-agent/oauth-dummy/token`, scopes: ['sector_only'] },
       scope: 'sector_only',
       audit: log.audit,
     });
@@ -157,8 +177,7 @@ test('fetchA2aOauthToken exchanges client credentials against the token endpoint
     assert.equal(log.calls[0].resourceId, REMOTE);
     assert.ok(!JSON.stringify(log.calls).includes('dummy_token_123'));
   } finally {
-    server.closeAllConnections?.();
-    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await restore();
   }
 });
 
@@ -169,7 +188,7 @@ test('fetchA2aOauthToken fails on rejected grant and audits error outcome', asyn
     res.statusCode = 401;
     res.end(JSON.stringify({ error: 'invalid_client' }));
   });
-  await new Promise<void>((resolve) => server.listen(3000, '127.0.0.1', resolve));
+  const { baseUrl, restore } = await startLoopback(server);
   try {
     const res = await fetchA2aOauthToken({
       organizationId: ORG_A,
@@ -177,7 +196,7 @@ test('fetchA2aOauthToken fails on rejected grant and audits error outcome', asyn
       remoteAgentId: REMOTE,
       remoteName: 'Peer',
       isInternalTestAgent: true,
-      config: { clientId: 'cid', clientSecretStored: 'raw-secret', tokenEndpoint: 'http://127.0.0.1:3000/api/a2a/remote-test-agent/oauth-dummy/token', scopes: [] },
+      config: { clientId: 'cid', clientSecretStored: 'raw-secret', tokenEndpoint: `${baseUrl}/api/a2a/remote-test-agent/oauth-dummy/token`, scopes: [] },
       audit: log.audit,
     });
     assert.equal(res.ok, false);
@@ -186,8 +205,7 @@ test('fetchA2aOauthToken fails on rejected grant and audits error outcome', asyn
     assert.equal(log.calls[0].outcome, 'error');
     assert.ok(!JSON.stringify(log.calls).includes('raw-secret'));
   } finally {
-    server.closeAllConnections?.();
-    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await restore();
   }
 });
 
@@ -197,7 +215,7 @@ test('fetchA2aOauthToken fails when the endpoint returns no access_token', async
     res.setHeader('content-type', 'application/json');
     res.end(JSON.stringify({ token_type: 'Bearer' }));
   });
-  await new Promise<void>((resolve) => server.listen(3000, '127.0.0.1', resolve));
+  const { baseUrl, restore } = await startLoopback(server);
   try {
     const res = await fetchA2aOauthToken({
       organizationId: ORG_A,
@@ -205,14 +223,13 @@ test('fetchA2aOauthToken fails when the endpoint returns no access_token', async
       remoteAgentId: REMOTE,
       remoteName: 'Peer',
       isInternalTestAgent: true,
-      config: { clientId: 'cid', clientSecretStored: 'raw-secret', tokenEndpoint: 'http://127.0.0.1:3000/api/a2a/remote-test-agent/oauth-dummy/token', scopes: [] },
+      config: { clientId: 'cid', clientSecretStored: 'raw-secret', tokenEndpoint: `${baseUrl}/api/a2a/remote-test-agent/oauth-dummy/token`, scopes: [] },
       audit: log.audit,
     });
     assert.equal(res.ok, false);
     assert.equal(res.status, 502);
   } finally {
-    server.closeAllConnections?.();
-    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await restore();
   }
 });
 
