@@ -45,7 +45,6 @@ export class RequestSlotLimiter {
         if (index >= 0) this.waiters.splice(index, 1);
         resolve(false);
       }, timeoutMs);
-      timer.unref?.();
       this.waiters.push(grant);
     });
   }
