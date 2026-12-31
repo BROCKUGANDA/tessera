@@ -285,30 +285,68 @@ shared `basic_256mb` Postgres may still be the bottleneck. This local result is
 why a real staging benchmark is required before claiming a specific throughput
 multiplier.
 
-## Staging status and how to load-test next
+## Staging benchmark (2026-12-31)
 
-As of 2026-12-31 the Render workspace contains **only Production** (environment
-`Production` in project `a azmara`) and no staging service or staging database.
-The snippets above are therefore a **local two-instance staging simulation**,
-not a Render staging load test. Production was verified with leader/health
-checks and the existing `npm run smoke:prod` only; no high-concurrency probe was
-run against production.
+The Render workspace is on Hobby Tier and already had **25/25 services**
+(23 web services + `portfolio-db` + `meshwork-kv`), so Render rejected creating
+an isolated staging web service and Postgres (`400 Hobby Tier is limited to 25
+services`). The temporary empty `Staging` Render environment was removed. With
+owner approval, staging was built on the existing UpCloud host instead, fully
+isolated from production and from the live apps on that host:
 
-To create a real staging measurement:
+- Dedicated PostgreSQL 18 cluster on `127.0.0.1:55432` with its own data
+  directory `/var/lib/tessera-staging/pgdata` and database `tessera_staging`
+  (roles `tessera_staging_admin` / `tessera_app`); the live PostgreSQL cluster
+  on port 5432 was not touched.
+- App copied from committed source `63d38fc` and built under
+  `/opt/tessera-staging/app`; systemd units `tessera-staging-postgres`,
+  `tessera-staging-a` (port 3100) and `tessera-staging-b` (port 3101), with a
+  benchmark-only loopback proxy `tessera-staging-lb` (port 3110, now stopped).
+- Staging env mirrors production request settings (`SQL_POOL_MAX=16`,
+  `SQL_POOL_RESERVE=4`, leader election enabled, `ALLOW_SANDBOX=true`, shared
+  `SANDBOX_SESSION_KEY`), with no Paystack/Resend/Gemini credentials.
+- UFW allows only SSH, HTTP and HTTPS; the staging proxy/PG bind loopback and
+  ports 3100/3101 are not exposed externally. Production was not modified or
+  load-tested.
 
-1. Provision an isolated staging web service + staging Postgres database (do not
-   point staging at the shared `portfolio-db`/production database).
-2. Mirror the production env, with `SQL_POOL_MAX`/`SQL_POOL_RESERVE` sized to
-   the staging DB connection limit, `ALLOW_SANDBOX=true`, a shared
-   `SANDBOX_SESSION_KEY`, and `BACKGROUND_JOBS_LEADER_ELECTION=true`.
-3. Scale staging to 2 instances and verify one leader in `/api/health` across
-   repeated requests (`backgroundJobs.instanceId`, `isLeader`, `jobsRunning`).
-4. Run `scripts/load-test.mjs` against the staging URL at increasing
-   concurrency, sampling `/api/health` throughout and watching
-   `pool.waiting`, `concurrency.waiting`, `/api/health` latency, and the 503 rate
-   from the load test.
-5. Compare against a 1-instance staging run with the same pool settings before
-   deciding whether production should stay at 2 instances.
+`scripts/load-test.mjs` was run on the staging host at concurrency 24, 48, 96,
+384 and 800 with `--xff` (distinct synthetic client IPs), while
+`/api/health` was sampled every 250 ms per instance. Full method, CPU samples
+and the complete matrix are in
+[STAGING_BENCHMARK_2026-12-31.md](./STAGING_BENCHMARK_2026-12-31.md).
+
+| Clients | 1 inst req/s | 1 inst p50 / p95 | 1 inst 503s | 2 inst req/s | 2 inst p50 / p95 | 2 inst 503s |
+| --- | --- | --- | --- | --- | --- | --- |
+| 24 | 62.8 | 374 / 429 ms | 0% | 89.5 | 251 / 434 ms | 0% |
+| 48 | 68.4 | 697 / 755 ms | 0% | 100.6 | 471 / 575 ms | 0% |
+| 96 | 68.0 | 1391 / 1486 ms | 0% | 100.0 | 894 / 1258 ms | 0% |
+| 384 | 62.0 | 5939 / 6448 ms | 0% | 94.7 | 3682 / 4523 ms | 0% |
+| 800 | 74.5* | 10018 / 10651 ms | **18.31%** (542) | 95.8 | 8014 / 8811 ms | **0%** |
+
+*1-instance 800-client total includes 542 fast 503s; successful 200 throughput
+was 80.6 req/s.
+
+Across every run: `pool.waiting = 0`, health-monitor errors = 0, no 429s,
+max pool total 14-15 of 16, and exactly one leader (A) / one follower (B) with
+0 zero-leader or multi-leader polls. `concurrency.waiting` was the queue under
+load: at 800 clients it peaked at 789 (1 instance) vs 409 (2 instances).
+
+CPU samples during 96-client runs show the app Node process as the main
+bottleneck: ~120% CPU on one instance (~93-96% per process with two), while all
+Postgres backends together used ~50-65% of one core and the shared 4-vCPU host
+was ~86% busy with two instances plus the load generator/sampler. **PgBouncer is
+not indicated** (connection waits were zero and the leader lock needs a direct
+session connection); a DB plan upgrade is not supported by this evidence yet.
+
+**Decision:** production remains at **2 instances**. Two instances cost 2x the
+2c-4g web compute but deliver ~42-53% more throughput at 24-384 clients, lower
+latency/queueing, and avoid the 18% 503 shedding seen with one instance at 800
+clients. If expected peak API concurrency stays below roughly 200-300 clients,
+one 2c-4g instance still served every request with 200s; scaling back to one is
+an easy cost choice. For higher scale, add app CPU/instances within the
+100-connection budget or profile the Node hot path rather than enabling
+PgBouncer; revisit the DB plan only if Postgres CPU/latency becomes the binding
+constraint.
 
 ## Operational checks
 
