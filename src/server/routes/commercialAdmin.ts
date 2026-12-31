@@ -11,7 +11,7 @@ import { appendAuditEvent } from '../services/audit.ts';
 import { verifyMfaStepUpCode } from '../services/mfaStepUp.ts';
 import { createPlanVersion, listPublicPlans } from '../services/commercial/catalog.ts';
 import { grantCredits } from '../services/commercial/credits.ts';
-import { requestRefund } from '../services/commercial/invoicing.ts';
+import { issueCreditNote, requestRefund } from '../services/commercial/invoicing.ts';
 import { decideFinanceResolution, FinanceResolutionError, requestFinanceResolution } from '../services/commercial/billingCorrections.ts';
 import { getPaystackMode, isPaystackConfigured } from '../services/paystack.ts';
 import { getCancellationAnalytics, getCommercialAnalytics } from '../services/commercial/analytics.ts';
@@ -632,6 +632,61 @@ export function createCommercialAdminRouter(): Router {
       } catch (err) {
         console.error('POST /platform/commercial/invoices/:id/refund failed:', err instanceof Error ? err.message : err);
         res.status(400).json({ error: 'Unable to request refund.' });
+      }
+    });
+  });
+
+  router.post('/platform/commercial/invoices/:id/credit-notes', requireRole('platform_admin'), async (req: AuthedRequest, res) => {
+    await platformQuery(async () => {
+      try {
+        if (!(await requireStepUp(req, res))) return;
+        if (!rejectSandboxPlatformWrite(req, res)) return;
+        const actor = req.actor!;
+        const invoiceId = String(req.params.id || '');
+        const parsed = z.object({
+          amountMinor: z.number().int().positive().max(MAX_INT32),
+          reason: z.string().min(3).max(400),
+          allocationPolicy: z.enum(['standard', 'goodwill']).default('standard'),
+          sourceRef: z.string().trim().min(8).max(120).optional(),
+        }).safeParse(req.body);
+        if (!parsed.success) {
+          res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid credit note request.' });
+          return;
+        }
+        const suppliedKey = parsed.data.sourceRef || (typeof req.headers['idempotency-key'] === 'string' ? req.headers['idempotency-key'].trim() : '');
+        const keyCheck = z.string().min(8).max(120).safeParse(suppliedKey);
+        if (!keyCheck.success) {
+          res.status(400).json({ error: 'An Idempotency-Key header or sourceRef field (8–120 characters) is required for credit notes.' });
+          return;
+        }
+        const sourceRef = parsed.data.sourceRef || `admin-credit:${keyCheck.data}`;
+        const [invoice] = await db.select().from(s.invoices).where(eq(s.invoices.id, invoiceId)).limit(1);
+        if (!invoice) {
+          res.status(404).json({ error: 'Invoice not found.' });
+          return;
+        }
+        const creditNote = await issueCreditNote({
+          invoiceId,
+          amountMinor: parsed.data.amountMinor,
+          reason: parsed.data.reason,
+          actor: actor.userId,
+          sourceRef,
+          allocationPolicy: parsed.data.allocationPolicy,
+        });
+        await appendAuditEvent({
+          organizationId: invoice.organizationId,
+          actorUserId: actor.userId,
+          actorLabel: actor.displayName,
+          action: 'commercial.credit_note_issued',
+          resourceType: 'invoice',
+          resourceId: invoiceId,
+          summary: `Credit note ${creditNote.number} issued (${parsed.data.allocationPolicy}, ${creditNote.amountMinor} ${creditNote.currency}): ${parsed.data.reason}`,
+          correlationId: req.correlationId,
+        });
+        res.status(201).json({ creditNote });
+      } catch (err) {
+        console.error('POST /platform/commercial/invoices/:id/credit-notes failed:', err instanceof Error ? err.message : err);
+        res.status(400).json({ error: err instanceof Error ? err.message.slice(0, 240) : 'Unable to issue credit note.' });
       }
     });
   });
