@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { and, asc, eq, gt, isNull, or, sql } from 'drizzle-orm';
+import { and, asc, eq, gt, inArray, isNull, or, sql } from 'drizzle-orm';
 import { db } from '../../../db/index.ts';
 import * as s from '../../../db/schema.ts';
 
@@ -41,6 +41,8 @@ export interface ConsumeCreditsInput {
   idempotencyKey: string;
   reference?: string;
   reason?: string;
+  actorUserId?: string | null;
+  actorTeamId?: string | null;
 }
 
 export interface ConsumeCreditsResult {
@@ -57,6 +59,65 @@ export interface RefundUsageCreditsInput {
 }
 
 const CATEGORY_ORDER: CreditCategory[] = ['promotional', 'granted', 'purchased'];
+
+/**
+ * Active user/team budgets that apply to a spender. A budget's remaining amount
+ * is its allocation minus recorded consumption. Every applicable budget must
+ * have enough remaining capacity, so a member with both a personal and a team
+ * budget is constrained by both. No active budget means only the shared wallet
+ * constrains spending.
+ */
+export async function applicableCreditBudgets(
+  d: typeof db,
+  organizationId: string,
+  actorUserId?: string | null,
+  actorTeamId?: string | null,
+): Promise<Array<{ allocationId: string; remaining: number; amount: number }>> {
+  if (!actorUserId && !actorTeamId) return [];
+  let teamId = actorTeamId ?? null;
+  if (!teamId && actorUserId) {
+    const [membership] = await d
+      .select({ teamId: s.organizationMembers.teamId })
+      .from(s.organizationMembers)
+      .where(and(
+        eq(s.organizationMembers.organizationId, organizationId),
+        eq(s.organizationMembers.userId, actorUserId),
+        eq(s.organizationMembers.status, 'active'),
+      ))
+      .limit(1);
+    teamId = membership?.teamId ?? null;
+  }
+  const targets = [
+    ...(actorUserId ? [eq(s.creditAllocations.userId, actorUserId)] : []),
+    ...(teamId ? [eq(s.creditAllocations.teamId, teamId)] : []),
+  ];
+  if (targets.length === 0) return [];
+  const now = new Date();
+  const allocations = await d
+    .select()
+    .from(s.creditAllocations)
+    .where(and(
+      eq(s.creditAllocations.organizationId, organizationId),
+      or(isNull(s.creditAllocations.expiresAt), gt(s.creditAllocations.expiresAt, now)),
+      targets.length === 1 ? targets[0]! : or(...targets)!,
+    ))
+    .orderBy(asc(s.creditAllocations.createdAt), asc(s.creditAllocations.id));
+  if (allocations.length === 0) return [];
+  const usages = await d
+    .select({ allocationId: s.creditAllocationUsages.allocationId, amount: s.creditAllocationUsages.amount })
+    .from(s.creditAllocationUsages)
+    .where(and(
+      eq(s.creditAllocationUsages.organizationId, organizationId),
+      inArray(s.creditAllocationUsages.allocationId, allocations.map((row) => row.id)),
+    ));
+  const used = new Map<string, number>();
+  for (const usage of usages) used.set(usage.allocationId, (used.get(usage.allocationId) ?? 0) + Number(usage.amount || 0));
+  return allocations.map((row) => ({
+    allocationId: row.id,
+    amount: Number(row.amount),
+    remaining: Math.max(0, Number(row.amount) - (used.get(row.id) ?? 0)),
+  }));
+}
 
 function balanceField(category: CreditCategory): 'promotionalBalance' | 'grantedBalance' | 'purchasedBalance' {
   if (category === 'promotional') return 'promotionalBalance';
@@ -256,6 +317,13 @@ export async function consumeCreditsInTransaction(tx: typeof db, input: ConsumeC
   await tx.insert(s.creditWallets).values({ organizationId: input.organizationId }).onConflictDoNothing();
   const [wallet] = await tx.select().from(s.creditWallets).where(eq(s.creditWallets.organizationId, input.organizationId)).limit(1).for('update');
   if (!wallet) throw new Error('Credit wallet not found.');
+  const budgets = await applicableCreditBudgets(tx, input.organizationId, input.actorUserId, input.actorTeamId);
+  const blockedBudget = budgets.find((budget) => budget.remaining < amount);
+  if (blockedBudget) {
+    throw new InsufficientCreditsError(
+      `Credit budget exceeded: an applicable member or team budget has ${blockedBudget.remaining} credits remaining, but ${amount} are required. Ask an administrator to adjust the budget or purchase additional capacity.`,
+    );
+  }
   const total = wallet.purchasedBalance + wallet.promotionalBalance + wallet.grantedBalance;
   if (total < amount) {
     throw new InsufficientCreditsError(`Insufficient credits: ${total} available, ${amount} required.`);
@@ -316,6 +384,17 @@ export async function consumeCreditsInTransaction(tx: typeof db, input: ConsumeC
   if (remainingToConsume > 0) {
     throw new InsufficientCreditsError(`Insufficient usable credits: ${amount - remainingToConsume} available, ${amount} required.`);
   }
+  if (budgets.length > 0) {
+    await tx.insert(s.creditAllocationUsages).values(
+      budgets.map((budget) => ({
+        id: `cau_${crypto.randomBytes(8).toString('hex')}`,
+        organizationId: input.organizationId,
+        allocationId: budget.allocationId,
+        amount,
+        idempotencyKey: input.idempotencyKey,
+      })),
+    );
+  }
   return { consumed: amount, remaining: wallet.purchasedBalance + wallet.promotionalBalance + wallet.grantedBalance, transactions };
 }
 
@@ -332,6 +411,15 @@ export async function consumeCredits(input: ConsumeCreditsInput): Promise<Consum
  */
 export async function refundUsageCreditsInTransaction(tx: typeof db, input: RefundUsageCreditsInput): Promise<number> {
   await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`credits:${input.organizationId}`}))`);
+  // Releasing the usage releases the corresponding user/team budget consumption
+  // in the same transaction. The unique usage key makes a repeated release a
+  // no-op, and a later usage reusing the key can be charged to the budget again.
+  await tx
+    .delete(s.creditAllocationUsages)
+    .where(and(
+      eq(s.creditAllocationUsages.organizationId, input.organizationId),
+      eq(s.creditAllocationUsages.idempotencyKey, `usage:${input.usageIdempotencyKey}`),
+    ));
   const debitPrefix = `usage:${input.usageIdempotencyKey}:`;
   const debits = await tx
     .select()

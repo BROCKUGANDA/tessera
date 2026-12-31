@@ -140,7 +140,7 @@ export function createAgentsRouter(): Router {
       if (parsed.data.status === 'active' && existingAgent.status !== 'active') {
         // Count live active agents first so the meter and gate reflect the real state.
         await syncActiveAgentsUsage(actor.organizationId);
-        if (!(await usageGate(res, actor.organizationId, 'active_agents'))) return;
+        if (!(await usageGate(res, actor.organizationId, 'active_agents', actor.userId))) return;
       }
       const [updated] = await db
         .update(s.agents)
@@ -443,7 +443,7 @@ export function createAgentsRouter(): Router {
     try {
       const actor = req.actor!;
       if (!(await featureGate(res, actor.organizationId, 'a2aGatewayAllowlist'))) return;
-      if (!(await usageGate(res, actor.organizationId, 'a2a_requests'))) return;
+        if (!(await usageGate(res, actor.organizationId, 'a2a_requests', actor.userId))) return;
       const schema = z.object({
         remoteAgentId: z.string().min(2),
         sector: z.string().min(2).max(100),
@@ -489,7 +489,7 @@ export function createAgentsRouter(): Router {
         isDemo: actor.isSandbox,
       });
       if (result.status >= 200 && result.status < 300) {
-        if (!(await consumeUsage(res, actor.organizationId, 'a2a_requests', 1))) return;
+        if (!(await consumeUsage(res, actor.organizationId, 'a2a_requests', 1, actor.userId))) return;
       }
       res.status(result.status).json(result);
     } catch {

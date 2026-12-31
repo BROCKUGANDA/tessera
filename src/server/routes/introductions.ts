@@ -278,7 +278,7 @@ export function createIntroductionsRouter(): Router {
   router.post('/introductions', async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
-      if (!(await usageGate(res, actor.organizationId, 'mutual_intros'))) return;
+      if (!(await usageGate(res, actor.organizationId, 'mutual_intros', actor.userId))) return;
       const schema = z.object({
         matchId: z.string().optional(),
         personId: z.string().optional(),
@@ -649,7 +649,7 @@ export function createIntroductionsRouter(): Router {
       }
 
       if (evalResult.shouldReveal) {
-        if (!(await usageGate(res, actor.organizationId, 'mutual_intros'))) return;
+        if (!(await usageGate(res, actor.organizationId, 'mutual_intros', actor.userId))) return;
       }
 
       const targetParticipant = partRows.find((p) => p.role === parsed.data.actAsRole);
@@ -866,7 +866,7 @@ export function createIntroductionsRouter(): Router {
       if (!actor.isSandbox) {
         if (evalResult.shouldReveal) {
           notifyParticipants('proposal-revealed', proposalId, (email) => sendRevealEmail(email, proposal.title));
-          if (!(await consumeUsage(res, actor.organizationId, 'mutual_intros', 1))) return;
+          if (!(await consumeUsage(res, actor.organizationId, 'mutual_intros', 1, actor.userId))) return;
         } else {
           notifyParticipants('proposal-approved', proposalId, (email) => sendApprovalEmail(email, proposal.title));
         }
@@ -1624,7 +1624,7 @@ export function createIntroductionsRouter(): Router {
   router.post('/introductions/:id/brief', async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
-      if (!(await usageGate(res, actor.organizationId, 'ai_tasks'))) return;
+      if (!(await usageGate(res, actor.organizationId, 'ai_tasks', actor.userId))) return;
       const idParsed = idParamSchema.safeParse(req.params);
       if (!idParsed.success) {
         res.status(400).json({ error: firstFieldMessage(idParsed.error, 'Invalid identifier.') });
@@ -1652,7 +1652,7 @@ export function createIntroductionsRouter(): Router {
         .update(s.introductionRooms)
         .set({ brief: result.data.brief, suggestedTopics: result.data.suggestedTopics })
         .where(eq(s.introductionRooms.proposalId, proposalId));
-      if (!(await consumeUsage(res, actor.organizationId, 'ai_tasks', 1))) return;
+      if (!(await consumeUsage(res, actor.organizationId, 'ai_tasks', 1, actor.userId))) return;
       res.json({ ...result.data, model: result.model });
     } catch (err) {
       if (err instanceof AiUnavailableError) {

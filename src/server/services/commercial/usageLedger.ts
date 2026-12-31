@@ -35,6 +35,8 @@ export interface ReserveUsageInput {
   idempotencyKey: string;
   executionId?: string | null;
   billable?: boolean;
+  actorUserId?: string | null;
+  actorTeamId?: string | null;
 }
 
 export interface UsageReservation {
@@ -139,6 +141,8 @@ export async function reserveUsage(input: ReserveUsageInput): Promise<UsageReser
           idempotencyKey: `usage:${input.idempotencyKey}`,
           reference: `usage:${input.featureKey}`,
           reason: `Over-allowance usage for ${meta.label.toLowerCase()} (${overageUnits} over ${limitValue})`,
+          actorUserId: input.actorUserId,
+          actorTeamId: input.actorTeamId,
         });
         creditsCharged = debit.consumed;
       } catch (err) {

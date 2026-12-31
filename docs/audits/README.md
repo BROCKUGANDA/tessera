@@ -7,6 +7,7 @@ These reports were consolidated from the repository root to keep the top level n
 | [A2A OAuth](./AUDIT_A2AOAUTH.md) | Remote-agent OAuth and token handling |
 | [Commercial hardening (2026-12-31)](./COMMERCIAL_HARDENING_AUDIT_2026-12-31.md) | Commercial billing/credits/admin hardening, migration/RLS, UX and final gates |
 | [Commercial financial corrections (2026-12-31)](./COMMERCIAL_FINANCIAL_CORRECTIONS_2026-12-31.md) | Refund/dispute corrections, credit-note integrity, transactional ledger posting, repeat-delivery safety and invoice visibility |
+| [Credit budget enforcement (2026-12-31)](./CREDIT_BUDGET_ENFORCEMENT_2026-12-31.md) | Enforced member/team budgets in atomic credit-funded overage, refund release, API/UI consumption visibility and verification |
 | [Business modules audit](./BUSINESS_MODULES_AUDIT.md) | Original commercial module gap plan (superseded by the hardening audit) |
 | [Security review (2026-12-31)](./SECURITY_REVIEW_2026-12-31.md) | Independent adversarial commercial-launch review (snapshot + final addendum) |
 | [Commercial readiness](./AUDIT_COMMERCIAL_READINESS.md) | Broad application hardening and residual prerequisites |

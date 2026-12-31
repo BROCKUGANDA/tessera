@@ -67,6 +67,8 @@ interface CreditAllocation {
   amount: number;
   expiresAt: string | null;
   createdAt: string;
+  usedCredits?: number;
+  remainingCredits?: number;
 }
 
 interface ProcurementData {
@@ -369,7 +371,7 @@ export function BillingSettingsPage() {
   const allocateCredits = async () => {
     setAllocationError(null);
     if (!allocationForm.targetId) {
-      setAllocationError(`Select a ${allocationForm.targetType === 'user' ? 'member' : 'team'} to receive these credits.`);
+      setAllocationError(`Select a ${allocationForm.targetType === 'user' ? 'member' : 'team'} to receive this budget.`);
       return;
     }
     if (!isPositiveInteger(allocationForm.amount)) {
@@ -816,12 +818,12 @@ export function BillingSettingsPage() {
             )}
           </Surface>
           <Surface className="space-y-3 lg:col-span-2">
-            <h2 className="text-sm font-semibold text-ink">Credit budget earmarks (planning)</h2>
+            <h2 className="text-sm font-semibold text-ink">Credit budgets</h2>
             <p className="text-xs text-ink-muted">
-              Earmarks record how much of the shared workspace wallet is planned for a specific member or team, for reporting and
-              planning. They are informational only: they do <strong className="font-medium text-ink-secondary">not</strong> reserve
-              credits and do <strong className="font-medium text-ink-secondary">not</strong> restrict whether a member or team can spend
-              from the shared workspace wallet. Exactly one recipient is required, and earmarks cannot exceed the unallocated balance.
+              A budget caps how many credits a specific member or team may spend on credit-funded overage from the shared workspace wallet.
+              When a member has both a personal budget and a team budget, both limits apply. With no active budget, the shared wallet alone
+              limits spending. Remaining budget capacity counts against the unallocated balance, budgets expire automatically on their end date,
+              and are released as usage is refunded. Exactly one recipient is required.
             </p>
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
               <Field label="Allocate to">
@@ -867,7 +869,7 @@ export function BillingSettingsPage() {
               disabled={people.members.length === 0 && people.teams.length === 0}
               onClick={() => void allocateCredits()}
             >
-              Record earmark
+              Create budget
             </Button>
             {allocations.length === 0 ? (
               <p className="text-xs text-ink-muted">No allocations yet.</p>
@@ -876,7 +878,7 @@ export function BillingSettingsPage() {
                 <div key={a.id} className="flex flex-wrap justify-between gap-2 border-b border-line py-2 text-xs last:border-0">
                   <span className="min-w-0 break-words">{a.userId ? memberLabel(a.userId) : teamLabel(a.teamId)}</span>
                   <span>
-                    {a.amount.toLocaleString()} credits earmarked
+                    Used {(a.usedCredits ?? 0).toLocaleString()} of {a.amount.toLocaleString()} · {(a.remainingCredits ?? a.amount).toLocaleString()} remaining
                     {a.expiresAt ? ` · expires ${new Date(a.expiresAt).toLocaleDateString()}` : ' · no expiry'}
                   </span>
                 </div>

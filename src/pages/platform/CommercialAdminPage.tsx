@@ -1808,7 +1808,7 @@ export function CommercialAdminPage() {
           </Surface>
           <Surface className="space-y-2 lg:col-span-2">
             <h2 className="text-sm font-semibold text-ink">Credit allocations</h2>
-            <p className="text-xs text-ink-muted">Informational budget earmarks for planning and reporting. They do not reserve credits or restrict what a member or team can spend from the shared workspace wallet; metered overage draws from the wallet balance for AI tasks, discovery runs, mutual introductions, and A2A requests.</p>
+            <p className="text-xs text-ink-muted">Enforced member and team credit budgets. Active budgets cap credit-funded overage from the shared workspace wallet; a member covered by both a personal and a team budget must fit both. Budgets expire automatically and are released when usage is refunded. Workspace administrators manage them under Billing &amp; Subscription → Credits.</p>
             {(data.creditAllocations ?? []).length === 0 ? <p className="text-xs text-ink-muted">No allocations yet.</p> : (data.creditAllocations ?? []).map((a) => (
               <div key={a.id} className="flex flex-wrap justify-between gap-2 border-b border-line py-2 text-xs last:border-0">
                 <span className="min-w-0 break-all">{a.organizationId} · {a.userId ? `user ${a.userId}` : `team ${a.teamId}`}</span>

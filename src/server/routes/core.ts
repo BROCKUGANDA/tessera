@@ -521,7 +521,7 @@ export function createCoreRouter(): Router {
   router.post('/home/summary', async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
-      if (!(await usageGate(res, actor.organizationId, 'ai_tasks'))) return;
+      if (!(await usageGate(res, actor.organizationId, 'ai_tasks', actor.userId))) return;
       const [intros, intents] = await Promise.all([
         db.select().from(s.introductionProposals).where(eq(s.introductionProposals.organizationId, actor.organizationId)),
         db.select().from(s.intents).where(eq(s.intents.organizationId, actor.organizationId)),
@@ -541,7 +541,7 @@ export function createCoreRouter(): Router {
           title: p.title,
         })),
       }, { organizationId: actor.organizationId, isDemo: actor.isSandbox });
-      if (!(await consumeUsage(res, actor.organizationId, 'ai_tasks', 1))) return;
+      if (!(await consumeUsage(res, actor.organizationId, 'ai_tasks', 1, actor.userId))) return;
 
       res.json({ ...result.data, model: result.model, latencyMs: result.latencyMs });
     } catch (err) {
@@ -607,7 +607,7 @@ export function createCoreRouter(): Router {
   router.post('/intents/extract', async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
-      if (!(await usageGate(res, actor.organizationId, 'ai_tasks'))) return;
+      if (!(await usageGate(res, actor.organizationId, 'ai_tasks', actor.userId))) return;
       const extractParsed = z.object({ prompt: z.string().nullable().optional() }).optional().safeParse(req.body);
       if (!extractParsed.success) {
         res.status(400).json({ error: firstFieldMessage(extractParsed.error, 'Invalid intent prompt.') });
@@ -642,7 +642,7 @@ export function createCoreRouter(): Router {
           isDemo: actor.isSandbox,
         });
       }
-      if (!(await consumeUsage(res, actor.organizationId, 'ai_tasks', 1))) return;
+      if (!(await consumeUsage(res, actor.organizationId, 'ai_tasks', 1, actor.userId))) return;
       res.json({ extracted: result.data, model: result.model, latencyMs: result.latencyMs });
     } catch (err) {
       if (err instanceof AiUnavailableError) {

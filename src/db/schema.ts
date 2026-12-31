@@ -2095,6 +2095,22 @@ export const creditAllocations = pgTable('credit_allocations', {
   createdAt: timestamp('created_at').notNull().defaultNow(),
 });
 
+export const creditAllocationUsages = pgTable(
+  'credit_allocation_usages',
+  {
+    id: text('id').primaryKey(),
+    organizationId: text('organization_id').notNull().references(() => organizations.id, { onDelete: 'cascade' }),
+    allocationId: text('allocation_id').notNull().references(() => creditAllocations.id, { onDelete: 'cascade' }),
+    amount: integer('amount').notNull(),
+    idempotencyKey: text('idempotency_key').notNull(),
+    createdAt: timestamp('created_at').notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex('uq_credit_allocation_usage_key').on(t.organizationId, t.allocationId, t.idempotencyKey),
+    index('idx_credit_allocation_usage_allocation').on(t.allocationId),
+  ],
+);
+
 export const paymentMethods = pgTable(
   'payment_methods',
   {

@@ -20,7 +20,7 @@ import { BILLING_PLANS, type PlanKey } from '../../domain/billingAndTools.ts';
 import { subscriptionKeepsAccess } from '../../domain/subscriptionAccess.ts';
 import { requireEntitlement, resolveEntitlements, resolvedUsageLimit } from './commercial/entitlements.ts';
 import { creditFundedOverageAllowed, recordUsage, UsageLimitError } from './commercial/usageLedger.ts';
-import { getUsableCreditBalance } from './commercial/credits.ts';
+import { applicableCreditBudgets, getUsableCreditBalance } from './commercial/credits.ts';
 
 export interface Entitlement {
   planKey: PlanKey;
@@ -256,7 +256,7 @@ export async function currentUsage(organizationId: string, metricKey: string): P
  * Credit-funded overage meters pass when the wallet has enough usable credits
  * for the next unit; the atomic debit in reserveUsage remains the final guard.
  */
-export async function usageGate(res: JsonRes, organizationId: string, metricKey: string): Promise<boolean> {
+export async function usageGate(res: JsonRes, organizationId: string, metricKey: string, actorUserId?: string | null): Promise<boolean> {
   const ent = await loadEntitlement(organizationId);
   const [subRow] = await bypassScope(() =>
     db.select().from(s.subscriptions).where(eq(s.subscriptions.organizationId, organizationId)).limit(1),
@@ -310,6 +310,18 @@ export async function usageGate(res: JsonRes, organizationId: string, metricKey:
       });
       return false;
     }
+    if (actorUserId) {
+      const budgets = await bypassScope(() => applicableCreditBudgets(db, organizationId, actorUserId));
+      const blockedBudget = budgets.find((budget) => budget.remaining < requiredCredits);
+      if (blockedBudget) {
+        res.status(402).json({
+          error: `Your credit budget allows ${blockedBudget.remaining} more credits, but ${requiredCredits} are needed for the next ${meta.label.toLowerCase()} overage. Ask an administrator to adjust the budget or purchase additional capacity.`,
+          code: 'INSUFFICIENT_CREDITS',
+          metricKey,
+        });
+        return false;
+      }
+    }
   }
   return true;
 }
@@ -320,6 +332,7 @@ export async function incrementUsage(
   metricKey: UsageMetricKey,
   delta: number = 1,
   _periodLabel: string = currentPeriodLabel(),
+  actorUserId?: string | null,
 ): Promise<number> {
   const reservation = await recordUsage({
     organizationId,
@@ -327,14 +340,15 @@ export async function incrementUsage(
     quantity: delta,
     idempotencyKey: `legacy:${organizationId}:${metricKey}:${crypto.randomUUID()}`,
     billable: true,
+    actorUserId,
   });
   return reservation.quantity;
 }
 
 /** Atomically consumes quota or sends a 402 before the caller reports success. */
-export async function consumeUsage(res: JsonRes, organizationId: string, metricKey: UsageMetricKey, delta: number = 1): Promise<boolean> {
+export async function consumeUsage(res: JsonRes, organizationId: string, metricKey: UsageMetricKey, delta: number = 1, actorUserId?: string | null): Promise<boolean> {
   try {
-    await incrementUsage(organizationId, metricKey, delta);
+    await incrementUsage(organizationId, metricKey, delta, undefined, actorUserId);
     return true;
   } catch (err) {
     if (err instanceof UsageLimitError) {

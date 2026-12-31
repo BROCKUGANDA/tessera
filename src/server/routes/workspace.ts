@@ -959,9 +959,9 @@ export function createWorkspaceRouter(): Router {
         res.status(400).json({ error: firstFieldMessage(parsed.error, 'Provide a topic (at least 3 characters).') });
         return;
       }
-      if (!(await usageGate(res, actor.organizationId, 'ai_tasks'))) return;
+      if (!(await usageGate(res, actor.organizationId, 'ai_tasks', actor.userId))) return;
       const result = await draftMessageWithAi(parsed.data, { organizationId: actor.organizationId, isDemo: actor.isSandbox });
-      if (!(await consumeUsage(res, actor.organizationId, 'ai_tasks', 1))) return;
+      if (!(await consumeUsage(res, actor.organizationId, 'ai_tasks', 1, actor.userId))) return;
       res.json({ ...result.data, model: result.model, latencyMs: result.latencyMs });
     } catch (err) {
       if (err instanceof AiUnavailableError) {
@@ -985,9 +985,9 @@ export function createWorkspaceRouter(): Router {
         res.status(400).json({ error: firstFieldMessage(parsed.error, 'Provide meeting title and attendee label.') });
         return;
       }
-      if (!(await usageGate(res, actor.organizationId, 'ai_tasks'))) return;
+      if (!(await usageGate(res, actor.organizationId, 'ai_tasks', actor.userId))) return;
       const result = await generateMeetingPrepWithAi(parsed.data, { organizationId: actor.organizationId, isDemo: actor.isSandbox });
-      if (!(await consumeUsage(res, actor.organizationId, 'ai_tasks', 1))) return;
+      if (!(await consumeUsage(res, actor.organizationId, 'ai_tasks', 1, actor.userId))) return;
       res.json({ ...result.data, model: result.model, latencyMs: result.latencyMs });
     } catch (err) {
       if (err instanceof AiUnavailableError) {

@@ -133,7 +133,7 @@ export function createDiscoveryRouter(): Router {
         });
 
       if (items.length > 0) {
-        if (!(await consumeUsage(res, actor.organizationId, 'discovery_runs', 1))) return;
+        if (!(await consumeUsage(res, actor.organizationId, 'discovery_runs', 1, actor.userId))) return;
       }
       const pageItems = items.slice(page.offset, page.offset + page.limit);
       res.json({
@@ -152,7 +152,7 @@ export function createDiscoveryRouter(): Router {
   router.post('/discover/run', async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
-      if (!(await usageGate(res, actor.organizationId, 'discovery_runs'))) return;
+      if (!(await usageGate(res, actor.organizationId, 'discovery_runs', actor.userId))) return;
       const schema = z.object({
         intentId: z.string().min(2),
         mode: z.enum(['intent', 'relationship', 'internal_network', 'federated', 'event_ecosystem', 'serendipity', 'offer_reciprocal']).default('intent'),
@@ -357,7 +357,7 @@ export function createDiscoveryRouter(): Router {
         correlationId: req.correlationId,
         isDemo: actor.isSandbox,
       });
-      if (!(await consumeUsage(res, actor.organizationId, 'discovery_runs', 1))) return;
+      if (!(await consumeUsage(res, actor.organizationId, 'discovery_runs', 1, actor.userId))) return;
 
       res.json({ run, candidatesFound: createdOrUpdated, suppressedCount });
     } catch (err) {
@@ -470,7 +470,7 @@ export function createDiscoveryRouter(): Router {
         res.status(404).json({ error: 'Match not found.' });
         return;
       }
-      if (!(await usageGate(res, actor.organizationId, 'ai_tasks'))) return;
+      if (!(await usageGate(res, actor.organizationId, 'ai_tasks', actor.userId))) return;
       const [intent] = await db.select().from(s.intents).where(eq(s.intents.id, match.intentId));
       const [person] = await db.select().from(s.people).where(eq(s.people.id, match.personId));
       const result = await explainMatchWithAi({
@@ -483,7 +483,7 @@ export function createDiscoveryRouter(): Router {
           rationale: sg.rationale,
         })),
       }, { organizationId: actor.organizationId, isDemo: actor.isSandbox });
-      if (!(await consumeUsage(res, actor.organizationId, 'ai_tasks', 1))) return;
+      if (!(await consumeUsage(res, actor.organizationId, 'ai_tasks', 1, actor.userId))) return;
       await db
         .update(s.matchCandidates)
         .set({ aiExplanation: result.data.explanation })

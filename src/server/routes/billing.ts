@@ -2291,8 +2291,19 @@ export function createBillingRouter(): Router {
 
   router.get('/org/billing/credits/allocations', requireRole('org_admin', 'platform_admin'), async (req: AuthedRequest, res) => {
     try {
-      const rows = await db.select().from(s.creditAllocations).where(eq(s.creditAllocations.organizationId, req.actor!.organizationId)).orderBy(desc(s.creditAllocations.createdAt));
-      res.json({ allocations: rows });
+      const organizationId = req.actor!.organizationId;
+      const [rows, usageRows] = await Promise.all([
+        db.select().from(s.creditAllocations).where(eq(s.creditAllocations.organizationId, organizationId)).orderBy(desc(s.creditAllocations.createdAt)),
+        db.select({ allocationId: s.creditAllocationUsages.allocationId, amount: s.creditAllocationUsages.amount }).from(s.creditAllocationUsages).where(eq(s.creditAllocationUsages.organizationId, organizationId)),
+      ]);
+      const used = new Map<string, number>();
+      for (const usage of usageRows) used.set(usage.allocationId, (used.get(usage.allocationId) ?? 0) + Number(usage.amount || 0));
+      res.json({
+        allocations: rows.map((allocation) => {
+          const usedCredits = used.get(allocation.id) ?? 0;
+          return { ...allocation, usedCredits, remainingCredits: Math.max(0, Number(allocation.amount) - usedCredits) };
+        }),
+      });
     } catch {
       res.status(500).json({ error: 'Unable to load credit allocations.' });
     }
@@ -2331,10 +2342,13 @@ export function createBillingRouter(): Router {
         await txDb.insert(s.creditWallets).values({ organizationId: actor.organizationId }).onConflictDoNothing();
         const [wallet] = await txDb.select().from(s.creditWallets).where(eq(s.creditWallets.organizationId, actor.organizationId)).limit(1).for('update');
         const totalBalance = (wallet?.purchasedBalance ?? 0) + (wallet?.promotionalBalance ?? 0) + (wallet?.grantedBalance ?? 0);
-        const activeAllocations = await txDb.select({ amount: s.creditAllocations.amount }).from(s.creditAllocations).where(and(eq(s.creditAllocations.organizationId, actor.organizationId), or(isNull(s.creditAllocations.expiresAt), gt(s.creditAllocations.expiresAt, new Date()))));
-        const allocated = activeAllocations.reduce((sum, row) => sum + Number(row.amount || 0), 0);
-        if (allocated + parsed.data.amount > totalBalance) {
-          const error = new Error(`Allocation exceeds available wallet balance (${totalBalance - allocated} unallocated credits).`);
+        const activeAllocations = await txDb.select({ id: s.creditAllocations.id, amount: s.creditAllocations.amount }).from(s.creditAllocations).where(and(eq(s.creditAllocations.organizationId, actor.organizationId), or(isNull(s.creditAllocations.expiresAt), gt(s.creditAllocations.expiresAt, new Date()))));
+        const usageRows = await txDb.select({ allocationId: s.creditAllocationUsages.allocationId, amount: s.creditAllocationUsages.amount }).from(s.creditAllocationUsages).where(eq(s.creditAllocationUsages.organizationId, actor.organizationId));
+        const usedByAllocation = new Map<string, number>();
+        for (const usage of usageRows) usedByAllocation.set(usage.allocationId, (usedByAllocation.get(usage.allocationId) ?? 0) + Number(usage.amount || 0));
+        const committedCapacity = activeAllocations.reduce((sum, row) => sum + Math.max(0, Number(row.amount || 0) - (usedByAllocation.get(row.id) ?? 0)), 0);
+        if (committedCapacity + parsed.data.amount > totalBalance) {
+          const error = new Error(`Allocation exceeds available wallet balance (${totalBalance - committedCapacity} unallocated credits).`);
           Object.assign(error, { status: 402, code: 'INSUFFICIENT_CREDITS' });
           throw error;
         }
@@ -2350,7 +2364,7 @@ export function createBillingRouter(): Router {
         return row;
       });
       await appendAuditEvent({ organizationId: actor.organizationId, actorUserId: actor.userId, actorLabel: actor.displayName, action: 'billing.credits_allocated', resourceType: 'credit_allocation', resourceId: allocation.id, summary: `Allocated ${allocation.amount} credits to ${allocation.userId ? `user ${allocation.userId}` : `team ${allocation.teamId}`}.`, correlationId: req.correlationId, isDemo: actor.isSandbox });
-      res.status(201).json({ allocation });
+      res.status(201).json({ allocation: { ...allocation, usedCredits: 0, remainingCredits: allocation.amount } });
     } catch (err) {
       console.error('POST /org/billing/credits/allocations failed:', err instanceof Error ? err.message : err);
       const status = (err as { status?: number }).status;
