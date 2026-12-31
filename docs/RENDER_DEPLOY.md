@@ -11,6 +11,9 @@
 2. In Render dashboard: New → Blueprint → connect repo → Render reads `render.yaml`.
 3. Fill in `sync: false` secrets in the Render dashboard (SQL_*, GEMINI_API_KEY, PAYSTACK_*, OAuth_*).
 4. Render provisions the web service and runs `npm ci && npm run build`, then `npm start`.
+   - `npm run build` emits `dist/client` (static + client assets) and `dist/server` (SSR bundle).
+   - Public marketing routes are server-rendered and hydrated; auth/app/org/platform/checkout routes keep the CSR shell.
+   - Pushing to `main` triggers Render auto-deploy; there is no active self-hosted deploy workflow.
 
 ## Environment variables required
 See `.env.example`. Critical:
@@ -37,8 +40,12 @@ Then seed (dev/demo only):
 npx tsx src/db/seed.ts  # (if a runner script is added)
 ```
 
-## Self-hosted runners
-For CI/CD on OVH/Hetzner, see `docs/SELF_HOSTED_RUNNERS.md`.
+## Deployment verification
+- Render polls `/api/health`; after deploy run:
+  - `PROD_BASE_URL=https://tessera.aiazimara.com npm run smoke:prod`
+  - `node scripts/smoke-views.mjs --base=https://tessera.aiazimara.com --prod`
+  - `node scripts/verify-ssr.mjs --base=https://tessera.aiazimara.com`
+- `docs/SELF_HOSTED_RUNNERS.md` is retained as an optional VPS reference; no self-hosted deploy job is wired to `main`.
 
 ## Access & keys status
 - Firebase client config: present (`firebase-applet-config.json`)
