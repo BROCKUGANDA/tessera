@@ -14,22 +14,28 @@ version bump.
    - `node scripts/release-version.mjs --apply` computes the next version from
      the conventional commits since the last reachable `v*` tag, or detects
      that this commit was already tagged by an earlier run of the job.
-   - It verifies `main` still points at the CI-verified commit; if `main`
-     advanced, it skips publication and the next green `main` run releases.
-     The version commit is never rebased onto newer commits, so the tag and
-     the container image always describe the same tested tree.
-   - It logs in to GHCR, builds the production `Dockerfile` and pushes
-     `ghcr.io/brockuganda/tessera:vX.Y.Z` and `:latest` (with build provenance
-     and SBOM attestations), then generates the release SBOM and checksums
-     (restoring the tracked SBOM file so the version commit only contains
-     `package.json` and `package-lock.json`).
+   - **Gate:** for a new release it verifies `main` still points at the
+     CI-verified commit; if `main` advanced it skips publication and the next
+     green `main` run releases. For an already-tagged resume it checks out the
+     release tag commit (so the built tree carries the bumped `package.json`
+     and matches the tag) and requires the tag to be reachable from
+     `origin/main`. The version commit is never rebased onto newer commits, so
+     the tag and the container image always describe the same tested tree.
    - It commits `chore(release): vX.Y.Z [skip ci] [skip render]` (or just tags
-     the baseline commit), pushes commit and tag atomically, and publishes the
-     GitHub Release with generated notes and the SBOM/checksums attached.
+     the baseline commit) and pushes the commit and tag atomically. If `main`
+     moved in the meantime the push is rejected before any image or release is
+     published.
+   - Only after the push succeeds does it log in to GHCR, build the production
+     `Dockerfile` from that tree and push `ghcr.io/brockuganda/tessera:vX.Y.Z`
+     and `:latest` (with build provenance and SBOM attestations). It then
+     generates the release SBOM and checksums (restoring the tracked SBOM file
+     so the version commit only contains `package.json` and `package-lock.json`)
+     and publishes the GitHub Release with generated notes and the SBOM and
+     checksums attached.
    - If nothing is releasable, the job exits without touching tags, releases or
-     packages. Re-running a failed job whose tag was already pushed resumes
-     image push and release/asset publication instead of computing a new
-     version.
+     packages. Re-running a failed job whose tag was already pushed checks out
+     the tag commit and resumes image push and release/asset publication instead
+     of computing a new version.
 
 ## Version rules (conventional commits)
 
