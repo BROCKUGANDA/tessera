@@ -74,5 +74,20 @@
   "description": "Tessera — agentic relationship intelligence and mutual-consent introduction platform by AI Azimara.",
   "engines": {
     "node": ">=20"
-  }
+  },
+  "main": "index.js",
+  "directories": {
+    "doc": "docs"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/BROCKUGANDA/tessera.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "bugs": {
+    "url": "https://github.com/BROCKUGANDA/tessera/issues"
+  },
+  "homepage": "https://github.com/BROCKUGANDA/tessera#readme"
 }
