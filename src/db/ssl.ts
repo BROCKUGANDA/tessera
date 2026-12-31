@@ -25,7 +25,7 @@ export function isSecureDbSslMode(raw: string | undefined): boolean {
 }
 
 export function resolvePgSsl(
-  raw?: string,
+  raw: string | undefined = process.env['SQL_SSL'],
   ca: string | undefined = process.env['SQL_SSL_CA'],
 ): PgSslConfig | undefined {
   const mode = (raw || '').trim().toLowerCase();
