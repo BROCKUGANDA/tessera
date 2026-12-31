@@ -27,7 +27,7 @@ interface AuthContextValue {
     password: string,
     refCode?: string,
     accountType?: 'organization' | 'individual',
-  ) => Promise<MeResponse | null>;
+  ) => Promise<MeResponse | 'verification_sent' | null>;
   sendResetEmail: (email: string) => Promise<boolean>;
   resetPassword: (token: string, password: string) => Promise<boolean>;
   startSandbox: (persona?: RoleKey) => Promise<MeResponse | null>;
@@ -157,17 +157,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       password: string,
       refCode?: string,
       accountType: 'organization' | 'individual' = 'organization',
-    ): Promise<MeResponse | null> => {
+    ): Promise<MeResponse | 'verification_sent' | null> => {
       setAuthenticating(true);
       setError(null);
       try {
         setSandboxToken(null);
         setSsoSessionToken(null);
-        const data = await apiJson<{ token?: string }>('/api/public/auth/sign-up', {
+        const data = await apiJson<{ token?: string; accepted?: boolean }>('/api/public/auth/sign-up', {
           method: 'POST',
           body: JSON.stringify({ fullName: displayName, email, password, accountType, ref: refCode || '' }),
         });
-        if (!data.token) throw new Error('Account created, but sign-in did not return a session token.');
+        if (!data.token) return 'verification_sent';
         setSsoSessionToken(data.token);
         return await refreshMe();
       } catch (err) {

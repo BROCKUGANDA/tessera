@@ -51,7 +51,7 @@ import { startRetryConsumer } from './src/server/services/agentTaskRetry.ts';
 import { ensureEmailOutboxPoller } from './src/server/services/emailOutbox.ts';
 import { startLifecycleScheduler } from './src/server/services/lifecycle.ts';
 import { startHealthMonitor } from './src/server/services/healthMonitor.ts';
-import { tenantLocked } from './src/domain/edgeFallbacks.ts';
+import { tenantGate } from './src/domain/edgeFallbacks.ts';
 import { subscriptionAccessGate } from './src/server/services/subscriptionGate.ts';
 import { getAddonCatalog, listCurrencyRates, listPublicPlans } from './src/server/services/commercial/catalog.ts';
 import type { RoleKey } from './src/domain/policyEngine.ts';
@@ -563,7 +563,8 @@ async function start() {
         .from(s.organizations)
         .where(eq(s.organizations.id, actor.organizationId))
         .limit(1);
-      if (org && tenantLocked(org.status)) {
+      const gate = tenantGate(org?.status, 'write');
+      if (!gate.ok) {
         // The offboarding request locks writes, but cancelling that same request must
         // stay reachable for the org admin - otherwise the workspace is purged after
         // the grace period with no way back (R3-F-01 / R3-D-03).
@@ -571,7 +572,7 @@ async function start() {
         if (!allowedWhileLocked) {
           res.status(423).json({
             error: 'This workspace is locked for writes while its data remains available for export.',
-            code: 'TENANT_LOCKED',
+            code: gate.code,
           });
           return;
         }

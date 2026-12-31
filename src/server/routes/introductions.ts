@@ -26,7 +26,7 @@ import { evaluatePolicy } from '../../domain/policyEngine.ts';
 import { blockedEntityDecision, applyProposalAmendment, resolveIntroductionStatus, type BlockRule } from '../../domain/edgeFallbacks.ts';
 import { appendAuditEvent, recordSecurityEvent } from '../services/audit.ts';
 import { draftIntroBriefWithAi, AiUnavailableError } from '../services/ai.ts';
-import { incrementUsage, usageGate } from '../services/entitlements.ts';
+import { consumeUsage, usageGate } from '../services/entitlements.ts';
 import {
   fireAndForget,
   sendApprovalEmail,
@@ -865,9 +865,7 @@ export function createIntroductionsRouter(): Router {
       if (!actor.isSandbox) {
         if (evalResult.shouldReveal) {
           notifyParticipants('proposal-revealed', proposalId, (email) => sendRevealEmail(email, proposal.title));
-          await incrementUsage(actor.organizationId, 'mutual_intros', 1).catch((e) =>
-            console.error('Mutual intro usage increment failed:', e instanceof Error ? e.message : e),
-          );
+          if (!(await consumeUsage(res, actor.organizationId, 'mutual_intros', 1))) return;
         } else {
           notifyParticipants('proposal-approved', proposalId, (email) => sendApprovalEmail(email, proposal.title));
         }
@@ -1216,6 +1214,10 @@ export function createIntroductionsRouter(): Router {
         res.status(409).json({ error: friendlyReason(check.reason) });
         return;
       }
+      if (!canTransition(proposal.state as IntroductionState, 'withdrawn')) {
+        res.status(409).json({ error: 'This proposal can no longer be withdrawn in its current state.' });
+        return;
+      }
 
       const partRowsAll = await db
         .select()
@@ -1233,10 +1235,21 @@ export function createIntroductionsRouter(): Router {
         return;
       }
 
-      await db
+      const [withdrawn] = await db
         .update(s.introductionProposals)
-        .set({ state: 'withdrawn', updatedAt: new Date() })
-        .where(eq(s.introductionProposals.id, proposalId));
+        .set({ state: 'withdrawn', updatedAt: new Date(), version: sql`${s.introductionProposals.version} + 1` })
+        .where(
+          and(
+            eq(s.introductionProposals.id, proposalId),
+            eq(s.introductionProposals.state, proposal.state),
+            eq(s.introductionProposals.version, proposal.version),
+          ),
+        )
+        .returning({ id: s.introductionProposals.id });
+      if (!withdrawn) {
+        res.status(409).json({ error: 'The proposal changed while you were withdrawing. Refresh and try again.' });
+        return;
+      }
       if (actor.isSandbox) {
         await db
           .update(s.introductionParticipants)
@@ -1638,9 +1651,7 @@ export function createIntroductionsRouter(): Router {
         .update(s.introductionRooms)
         .set({ brief: result.data.brief, suggestedTopics: result.data.suggestedTopics })
         .where(eq(s.introductionRooms.proposalId, proposalId));
-      await incrementUsage(actor.organizationId, 'ai_tasks', 1).catch((e) =>
-        console.error('AI task usage increment failed:', e instanceof Error ? e.message : e),
-      );
+      if (!(await consumeUsage(res, actor.organizationId, 'ai_tasks', 1))) return;
       res.json({ ...result.data, model: result.model });
     } catch (err) {
       if (err instanceof AiUnavailableError) {

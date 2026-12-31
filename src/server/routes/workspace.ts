@@ -8,7 +8,7 @@ import * as s from '../../db/schema.ts';
 import { computeRelationshipHealth, generateIcsCalendar } from '../../domain/billingAndTools.ts';
 import type { AuthedRequest } from '../middleware/auth.ts';
 import { appendAuditEvent } from '../services/audit.ts';
-import { featureGate, incrementUsage, usageGate } from '../services/entitlements.ts';
+import { consumeUsage, featureGate, usageGate } from '../services/entitlements.ts';
 import {
   AiUnavailableError,
   draftMessageWithAi,
@@ -943,9 +943,7 @@ export function createWorkspaceRouter(): Router {
       }
       if (!(await usageGate(res, actor.organizationId, 'ai_tasks'))) return;
       const result = await draftMessageWithAi(parsed.data, { organizationId: actor.organizationId, isDemo: actor.isSandbox });
-      await incrementUsage(actor.organizationId, 'ai_tasks', 1).catch((e) =>
-        console.error('AI task usage increment failed:', e instanceof Error ? e.message : e),
-      );
+      if (!(await consumeUsage(res, actor.organizationId, 'ai_tasks', 1))) return;
       res.json({ ...result.data, model: result.model, latencyMs: result.latencyMs });
     } catch (err) {
       if (err instanceof AiUnavailableError) {
@@ -971,9 +969,7 @@ export function createWorkspaceRouter(): Router {
       }
       if (!(await usageGate(res, actor.organizationId, 'ai_tasks'))) return;
       const result = await generateMeetingPrepWithAi(parsed.data, { organizationId: actor.organizationId, isDemo: actor.isSandbox });
-      await incrementUsage(actor.organizationId, 'ai_tasks', 1).catch((e) =>
-        console.error('AI task usage increment failed:', e instanceof Error ? e.message : e),
-      );
+      if (!(await consumeUsage(res, actor.organizationId, 'ai_tasks', 1))) return;
       res.json({ ...result.data, model: result.model, latencyMs: result.latencyMs });
     } catch (err) {
       if (err instanceof AiUnavailableError) {

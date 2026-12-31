@@ -19,7 +19,7 @@ import {
 import { BILLING_PLANS, type PlanKey } from '../../domain/billingAndTools.ts';
 import { subscriptionKeepsAccess } from '../../domain/subscriptionAccess.ts';
 import { requireEntitlement, resolveEntitlements, resolvedUsageLimit } from './commercial/entitlements.ts';
-import { recordUsage } from './commercial/usageLedger.ts';
+import { recordUsage, UsageLimitError } from './commercial/usageLedger.ts';
 
 export interface Entitlement {
   planKey: PlanKey;
@@ -302,6 +302,20 @@ export async function incrementUsage(
     billable: true,
   });
   return reservation.quantity;
+}
+
+/** Atomically consumes quota or sends a 402 before the caller reports success. */
+export async function consumeUsage(res: JsonRes, organizationId: string, metricKey: UsageMetricKey, delta: number = 1): Promise<boolean> {
+  try {
+    await incrementUsage(organizationId, metricKey, delta);
+    return true;
+  } catch (err) {
+    if (err instanceof UsageLimitError) {
+      res.status(err.status).json({ error: err.message, code: err.code, metricKey: err.metricKey });
+      return false;
+    }
+    throw err;
+  }
 }
 
 /**

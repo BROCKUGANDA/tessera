@@ -1178,7 +1178,10 @@ export const usageRecords = pgTable('usage_records', {
   periodLabel: text('period_label').notNull(),
   recordedAt: timestamp('recorded_at').notNull().defaultNow(),  isDemo: boolean('is_demo').notNull().default(false),
   },
-  (t) => [index('idx_usageRecords_organizationId').on(t.organizationId)],
+  (t) => [
+    index('idx_usageRecords_organizationId').on(t.organizationId),
+    uniqueIndex('uq_usage_records_org_metric_period').on(t.organizationId, t.metricKey, t.periodLabel),
+  ],
 );
 
 export const aiCostEvents = pgTable(

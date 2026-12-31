@@ -11,7 +11,7 @@ import { clampAutonomyLevel, evaluatePolicy } from '../../domain/policyEngine.ts
 import { validateExternalUrl } from '../../domain/securityGuards.ts';
 import { appendAuditEvent } from '../services/audit.ts';
 import { fireAndForget, sendAccountDeletionScheduledEmail, sendOpsNotificationEmail, supportOpsEmail } from '../services/email.ts';
-import { featureGate, incrementUsage, syncActiveAgentsUsage, usageGate } from '../services/entitlements.ts';
+import { consumeUsage, featureGate, syncActiveAgentsUsage, usageGate } from '../services/entitlements.ts';
 import { deletionGraceDays, scheduledDeletionAt } from '../services/lifecycle.ts';
 import { encryptOauthClientSecret } from '../services/a2aOauth.ts';
 import { dispatchA2ADiscovery } from '../services/a2aGateway.ts';
@@ -437,9 +437,7 @@ export function createAgentsRouter(): Router {
         isDemo: actor.isSandbox,
       });
       if (result.status >= 200 && result.status < 300) {
-        await incrementUsage(actor.organizationId, 'a2a_requests', 1).catch((e) =>
-          console.error('A2A usage increment failed:', e instanceof Error ? e.message : e),
-        );
+        if (!(await consumeUsage(res, actor.organizationId, 'a2a_requests', 1))) return;
       }
       res.status(result.status).json(result);
     } catch {
@@ -745,9 +743,9 @@ export function createAgentsRouter(): Router {
       const [consents, blockRows, supRows, auditRows, integrations, sessionsRows] = await Promise.all([
         db.select().from(s.consentRecords).where(eq(s.consentRecords.userId, actor.userId)).orderBy(desc(s.consentRecords.createdAt)),
         db.select().from(s.blocks).where(eq(s.blocks.userId, actor.userId)).orderBy(desc(s.blocks.createdAt)),
-        db.select().from(s.suppressionRules).where(eq(s.suppressionRules.organizationId, actor.organizationId)),
+        db.select().from(s.suppressionRules).where(and(eq(s.suppressionRules.organizationId, actor.organizationId), eq(s.suppressionRules.subjectKey, actor.userId))),
         // R3-D-12: this is the personal privacy center; only the caller's own
-        // audit events belong here, never org-wide actor actions.
+        // audit events and suppression rules belong here, never org-wide rows.
         db.select().from(s.auditEvents).where(and(eq(s.auditEvents.organizationId, actor.organizationId), eq(s.auditEvents.actorUserId, actor.userId))).orderBy(desc(s.auditEvents.createdAt)).limit(25),
         db.select().from(s.connectedIntegrations).where(eq(s.connectedIntegrations.organizationId, actor.organizationId)),
         db.select().from(s.sessions).where(eq(s.sessions.userId, actor.userId)),
@@ -766,7 +764,7 @@ export function createAgentsRouter(): Router {
                 {
                   id: 'sess_current',
                   deviceLabel: 'Current browser session',
-                  authMethod: actor.isSandbox ? 'sandbox_preview' : 'firebase_google',
+                  authMethod: actor.isSandbox ? 'sandbox_preview' : 'password',
                   revoked: false,
                   lastSeenAt: new Date().toISOString(),
                 },
@@ -968,7 +966,7 @@ export function createAgentsRouter(): Router {
     try {
       const actor = req.actor!;
       const actorEmail = String(actor.email || '').toLowerCase();
-      const [profile, intents, offers, consents, blocks, memories, notes, tasks, meetings, savedViews, relationships, introParticipants, supportCases, notificationPrefs, consentRevocations, agentTasks, billingTxRows, notificationRows, sessionRows] = await Promise.all([
+      const [profile, intents, offers, consents, blocks, memories, notes, tasks, meetings, savedViews, relationships, introParticipants, supportCases, notificationPrefs, consentRevocations, agentTasks, billingTxRows, notificationRows, sessionRows, discoveryRuns, matchCandidates, matchFeedbackRows, expertiseRecords, opportunities, sentInvitations, connectedIntegrations, referralLinks, hostedSalonEvents, salonRsvps, endorsements, ownAuditEvents] = await Promise.all([
         db.select().from(s.userProfiles).where(eq(s.userProfiles.userId, actor.userId)),
         db.select().from(s.intents).where(eq(s.intents.userId, actor.userId)),
         db.select().from(s.offers).where(eq(s.offers.userId, actor.userId)),
@@ -991,6 +989,18 @@ export function createAgentsRouter(): Router {
         db.select().from(s.paystackTransactions).where(eq(s.paystackTransactions.userId, actor.userId)),
         db.select().from(s.notifications).where(eq(s.notifications.userId, actor.userId)),
         db.select().from(s.sessions).where(eq(s.sessions.userId, actor.userId)),
+        db.select().from(s.discoveryRuns).where(eq(s.discoveryRuns.userId, actor.userId)),
+        db.select().from(s.matchCandidates).where(eq(s.matchCandidates.userId, actor.userId)),
+        db.select().from(s.matchFeedback).where(eq(s.matchFeedback.userId, actor.userId)),
+        db.select().from(s.expertiseRecords).where(eq(s.expertiseRecords.userId, actor.userId)),
+        db.select().from(s.opportunities).where(eq(s.opportunities.ownerUserId, actor.userId)),
+        db.select().from(s.workspaceInvitations).where(eq(s.workspaceInvitations.invitedByUserId, actor.userId)),
+        db.select().from(s.connectedIntegrations).where(eq(s.connectedIntegrations.userId, actor.userId)),
+        db.select().from(s.referralLinks).where(eq(s.referralLinks.ownerUserId, actor.userId)),
+        db.select().from(s.salonEvents).where(eq(s.salonEvents.hostUserId, actor.userId)),
+        db.select().from(s.salonEventRsvps).where(eq(s.salonEventRsvps.userId, actor.userId)),
+        db.select().from(s.endorsements).where(eq(s.endorsements.authorUserId, actor.userId)),
+        db.select().from(s.auditEvents).where(and(eq(s.auditEvents.organizationId, actor.organizationId), eq(s.auditEvents.actorUserId, actor.userId))).orderBy(desc(s.auditEvents.createdAt)).limit(100),
       ]);
       await appendAuditEvent({
         organizationId: actor.organizationId,
@@ -1027,6 +1037,18 @@ export function createAgentsRouter(): Router {
         paystackTransactions: billingTxRows,
         notifications: notificationRows,
         sessions: sessionRows,
+        discoveryRuns,
+        matchCandidates,
+        matchFeedback: matchFeedbackRows,
+        expertiseRecords,
+        opportunities,
+        sentInvitations,
+        connectedIntegrations,
+        referralLinks,
+        hostedSalonEvents,
+        salonEventRsvps: salonRsvps,
+        endorsements,
+        auditEvents: ownAuditEvents,
       });
     } catch {
       res.status(500).json({ error: 'Unable to export data.' });

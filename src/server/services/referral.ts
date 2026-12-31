@@ -1,4 +1,4 @@
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { db } from '../../db/index.ts';
 import * as s from '../../db/schema.ts';
 import { emitWebhookEvent } from './webhookDispatcher.ts';
@@ -19,17 +19,35 @@ export async function creditReferralSignup(rawRef: unknown, referredOrganization
       .where(eq(s.referralLinks.code, code))
       .limit(1);
     if (!link || link.isDemo) return;
-    await db
-      .update(s.referralLinks)
-      .set({ signups: sql`${s.referralLinks.signups} + 1` })
-      .where(eq(s.referralLinks.id, link.id));
-    await db.insert(s.referralEvents).values({
-      id: `refev_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
-      organizationId: link.organizationId,
-      referredOrganizationId: referredOrganizationId ?? null,
-      eventType: 'signup',
-      metadata: { referralCode: code },
-    }).catch(() => undefined);
+    if (referredOrganizationId) {
+      const [existing] = await db
+        .select({ id: s.referralEvents.id })
+        .from(s.referralEvents)
+        .where(and(eq(s.referralEvents.referredOrganizationId, referredOrganizationId), eq(s.referralEvents.eventType, 'signup')))
+        .limit(1);
+      if (existing) return;
+    }
+    const eventId = referredOrganizationId ? `refev_signup_${referredOrganizationId}` : `refev_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    const credited = await db.transaction(async (tx) => {
+      const [event] = await tx
+        .insert(s.referralEvents)
+        .values({
+          id: eventId,
+          organizationId: link.organizationId,
+          referredOrganizationId: referredOrganizationId ?? null,
+          eventType: 'signup',
+          metadata: { referralCode: code },
+        })
+        .onConflictDoNothing()
+        .returning({ id: s.referralEvents.id });
+      if (!event) return false;
+      await tx
+        .update(s.referralLinks)
+        .set({ signups: sql`${s.referralLinks.signups} + 1` })
+        .where(eq(s.referralLinks.id, link.id));
+      return true;
+    });
+    if (!credited) return;
     await db
       .insert(s.notifications)
       .values({

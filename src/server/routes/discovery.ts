@@ -7,8 +7,9 @@ import { db } from '../../db/index.ts';
 import * as s from '../../db/schema.ts';
 import type { AuthedRequest } from '../middleware/auth.ts';
 import { evaluateMatch } from '../../domain/matchEngine.ts';
+import { blockedEntityDecision, type BlockRule } from '../../domain/edgeFallbacks.ts';
 import { appendAuditEvent } from '../services/audit.ts';
-import { incrementUsage, usageGate } from '../services/entitlements.ts';
+import { consumeUsage, usageGate } from '../services/entitlements.ts';
 import { explainMatchWithAi, AiUnavailableError } from '../services/ai.ts';
 
 export function createDiscoveryRouter(): Router {
@@ -34,15 +35,17 @@ export function createDiscoveryRouter(): Router {
       const industry = queryParsed.data.industry.trim().toLowerCase();
       const region = queryParsed.data.region.trim().toLowerCase();
 
-      const [ppl, cos, rels, runs, blockRows] = await Promise.all([
+      const [ppl, cos, rels, runs, blockRows, supRows] = await Promise.all([
         db.select().from(s.people).where(eq(s.people.organizationId, actor.organizationId)),
         db.select().from(s.companies).where(eq(s.companies.organizationId, actor.organizationId)),
         db.select().from(s.relationships).where(eq(s.relationships.organizationId, actor.organizationId)),
         db.select().from(s.discoveryRuns).where(eq(s.discoveryRuns.organizationId, actor.organizationId)).orderBy(desc(s.discoveryRuns.createdAt)).limit(5),
-        db.select().from(s.blocks).where(eq(s.blocks.organizationId, actor.organizationId)),
+        db.select().from(s.blocks).where(eq(s.blocks.userId, actor.userId)),
+        db.select().from(s.suppressionRules).where(and(eq(s.suppressionRules.organizationId, actor.organizationId), eq(s.suppressionRules.subjectKey, actor.userId), eq(s.suppressionRules.active, true))),
       ]);
 
-      const blockedValues = new Set(blockRows.map((b) => b.targetValue.toLowerCase()));
+      const blockRules: BlockRule[] = blockRows.map((b) => ({ targetType: b.targetType as BlockRule['targetType'], targetValue: b.targetValue }));
+      const suppressedIds = new Set(supRows.map((r) => r.counterpartyKey));
       const cMap = new Map(cos.map((c) => [c.id, c]));
       const selfPerson = ppl.find((p) => p.linkedUserId === actor.userId);
       const directNeighbors = new Set<string>();
@@ -57,10 +60,20 @@ export function createDiscoveryRouter(): Router {
         .filter((p) => p.visibilityScope !== 'never_match')
         .filter((p) => p.visibilityScope !== 'private_agent' || p.ownerUserId === actor.userId)
         .filter((p) => {
+          if (suppressedIds.has(p.id)) return false;
           const co = p.companyId ? cMap.get(p.companyId) : null;
-          if (co && blockedValues.has(co.name.toLowerCase())) return false;
-          if (blockedValues.has(p.fullName.toLowerCase())) return false;
-          return true;
+          return !blockedEntityDecision(
+            {
+              id: p.id,
+              fullName: p.fullName,
+              email: p.email,
+              companyId: p.companyId,
+              companyName: co?.name ?? null,
+              industry: p.industry,
+              region: p.region,
+            },
+            blockRules,
+          ).blocked;
         })
         .filter((p) => {
           if (mode === 'federated') return p.isFederated;
@@ -113,10 +126,7 @@ export function createDiscoveryRouter(): Router {
         });
 
       if (items.length > 0) {
-        if (!(await usageGate(res, actor.organizationId, 'discovery_runs'))) return;
-        await incrementUsage(actor.organizationId, 'discovery_runs', 1).catch((e) =>
-          console.error('Discovery usage increment failed:', e instanceof Error ? e.message : e),
-        );
+        if (!(await consumeUsage(res, actor.organizationId, 'discovery_runs', 1))) return;
       }
       res.json({ mode, results: items, recentRuns: runs });
     } catch (err) {
@@ -154,13 +164,13 @@ export function createDiscoveryRouter(): Router {
         db.select().from(s.people).where(eq(s.people.organizationId, actor.organizationId)),
         db.select().from(s.companies).where(eq(s.companies.organizationId, actor.organizationId)),
         db.select().from(s.relationships).where(eq(s.relationships.organizationId, actor.organizationId)),
-        db.select().from(s.suppressionRules).where(and(eq(s.suppressionRules.organizationId, actor.organizationId), eq(s.suppressionRules.active, true))),
-        db.select().from(s.blocks).where(eq(s.blocks.organizationId, actor.organizationId)),
+        db.select().from(s.suppressionRules).where(and(eq(s.suppressionRules.organizationId, actor.organizationId), eq(s.suppressionRules.subjectKey, actor.userId), eq(s.suppressionRules.active, true))),
+        db.select().from(s.blocks).where(eq(s.blocks.userId, actor.userId)),
       ]);
 
       const cMap = new Map(cos.map((c) => [c.id, c]));
       const suppressedIds = new Set(supRows.map((r) => r.counterpartyKey));
-      const blockedVals = new Set(blockRows.map((b) => b.targetValue.toLowerCase()));
+      const blockRules: BlockRule[] = blockRows.map((b) => ({ targetType: b.targetType as BlockRule['targetType'], targetValue: b.targetValue }));
       const selfPerson = ppl.find((p) => p.linkedUserId === actor.userId);
 
       // Compute 2-hop connector map
@@ -178,7 +188,19 @@ export function createDiscoveryRouter(): Router {
         if (p.linkedUserId === actor.userId || p.nodeKind !== 'person') continue;
         if (p.visibilityScope === 'private_agent' && p.ownerUserId !== actor.userId) continue;
         const co = p.companyId ? cMap.get(p.companyId) : null;
-        if (suppressedIds.has(p.id) || blockedVals.has(p.fullName.toLowerCase()) || (co && blockedVals.has(co.name.toLowerCase()))) {
+        const blockDecision = blockedEntityDecision(
+          {
+            id: p.id,
+            fullName: p.fullName,
+            email: p.email,
+            companyId: p.companyId,
+            companyName: co?.name ?? null,
+            industry: p.industry,
+            region: p.region,
+          },
+          blockRules,
+        );
+        if (suppressedIds.has(p.id) || blockDecision.blocked) {
           suppressedCount += 1;
           continue;
         }
@@ -322,9 +344,7 @@ export function createDiscoveryRouter(): Router {
         correlationId: req.correlationId,
         isDemo: actor.isSandbox,
       });
-      await incrementUsage(actor.organizationId, 'discovery_runs', 1).catch((e) =>
-        console.error('Discovery usage increment failed:', e instanceof Error ? e.message : e),
-      );
+      if (!(await consumeUsage(res, actor.organizationId, 'discovery_runs', 1))) return;
 
       res.json({ run, candidatesFound: createdOrUpdated, suppressedCount });
     } catch (err) {
@@ -450,9 +470,7 @@ export function createDiscoveryRouter(): Router {
           rationale: sg.rationale,
         })),
       }, { organizationId: actor.organizationId, isDemo: actor.isSandbox });
-      await incrementUsage(actor.organizationId, 'ai_tasks', 1).catch((e) =>
-        console.error('AI task usage increment failed:', e instanceof Error ? e.message : e),
-      );
+      if (!(await consumeUsage(res, actor.organizationId, 'ai_tasks', 1))) return;
       await db
         .update(s.matchCandidates)
         .set({ aiExplanation: result.data.explanation })

@@ -224,21 +224,30 @@ async function rechainAuditLedger(organizationId: string, sys: SystemDb): Promis
 export async function sweepExpiredIntroductions(now: Date, sys: SystemDb): Promise<number> {
   let swept = 0;
   try {
+    const expirableStates = ['eligible', 'proposal_created', 'awaiting_participant_approvals', 'awaiting_connector_approval'] as const;
     const stale = await sys
       .select({ id: s.introductionProposals.id, organizationId: s.introductionProposals.organizationId })
       .from(s.introductionProposals)
       .where(
         and(
-          or(eq(s.introductionProposals.state, 'awaiting_participant_approvals'), eq(s.introductionProposals.state, 'awaiting_connector_approval')),
+          inArray(s.introductionProposals.state, expirableStates),
           lt(s.introductionProposals.expiresAt, now),
           eq(s.introductionProposals.isDemo, false),
         ),
       );
     for (const p of stale) {
-      await sys
+      const [updated] = await sys
         .update(s.introductionProposals)
         .set({ state: 'expired', updatedAt: now, version: sql`${s.introductionProposals.version} + 1` })
-        .where(eq(s.introductionProposals.id, p.id));
+        .where(
+          and(
+            eq(s.introductionProposals.id, p.id),
+            inArray(s.introductionProposals.state, expirableStates),
+            lt(s.introductionProposals.expiresAt, now),
+          ),
+        )
+        .returning({ id: s.introductionProposals.id });
+      if (!updated) continue;
       await appendAuditEvent({
         organizationId: p.organizationId,
         actorUserId: null,

@@ -10,7 +10,7 @@ import * as s from '../../db/schema.ts';
 import { provisionRealUserWorkspace } from '../../db/seed.ts';
 import { shouldBootstrapPlatformAdmin } from '../services/adminBootstrap.ts';
 import { appendAuditEvent, recordSecurityEvent } from '../services/audit.ts';
-import { fireAndForget, sendFounderAccountEventEmail, sendOpsNotificationEmail, sendPasswordChangedEmail, sendPasswordResetEmail, sendVerificationEmail, sendWelcomeEmail, supportOpsEmail } from '../services/email.ts';
+import { fireAndForget, sendAccountExistsEmail, sendFounderAccountEventEmail, sendOpsNotificationEmail, sendPasswordChangedEmail, sendPasswordResetEmail, sendVerificationEmail, sendWelcomeEmail, supportOpsEmail } from '../services/email.ts';
 import { hashPassword, mintEmailVerificationToken, mintPasswordResetToken, timingEqualizer, verifyEmailVerificationToken, verifyPassword, verifyPasswordResetToken } from '../services/localAuth.ts';
 import { isLocked, recordFailure, resetFailures } from '../services/lockout.ts';
 import { verifyMfaStepUpCode } from '../services/mfaStepUp.ts';
@@ -104,7 +104,11 @@ export function createLocalAuthRouter(): Router {
       const fullName = parsed.data.fullName.trim();
       const existing = await findUserByEmail(email);
       if (existing) {
-        res.status(409).json({ error: 'An account already exists for this email address. Try signing in instead.' });
+        // B-11: never reveal whether an email is registered. The same accepted
+        // response is returned for new and existing addresses; the existing
+        // account holder gets a sign-in reminder instead.
+        fireAndForget('account-exists', () => sendAccountExistsEmail(email));
+        res.status(202).json({ accepted: true, message: 'Check your inbox to continue.' });
         return;
       }
 
@@ -139,13 +143,6 @@ export function createLocalAuthRouter(): Router {
       const workspaceRole = parsed.data.accountType === 'individual' ? 'member' : 'org_admin';
       const orgId = await provisionRealUserWorkspace(userId, email, fullName, workspaceRole);
       await db.update(s.users).set({ activeOrganizationId: orgId, updatedAt: new Date() }).where(eq(s.users.id, userId));
-      const [membership] = await db
-        .select()
-        .from(s.organizationMembers)
-        .where(and(eq(s.organizationMembers.organizationId, orgId), eq(s.organizationMembers.userId, userId)));
-      const role = membership?.roleKey || workspaceRole;
-      const platformRole = 'user';
-      const { token } = await mintBoundSessionJwt({ sub: userId, org: orgId, role, name: fullName, email }, 'password_signup');
       void creditReferralSignup(parsed.data.ref || undefined, orgId);
       fireAndForget('welcome', () => sendWelcomeEmail(email, fullName));
       fireAndForget('verify-email', () => sendVerificationEmail(email, verificationLink(userId, email, req)));
@@ -162,11 +159,9 @@ export function createLocalAuthRouter(): Router {
         isDemo: false,
       }).catch(() => undefined);
 
-      res.status(201).json({
-        token,
-        user: { id: userId, email, displayName: fullName, organizationId: orgId, role, platformRole },
-        redirectTo: dashboardForRole(role, platformRole),
-      });
+      // B-11: no session is issued before email ownership is verified. The
+      // response is deliberately identical to the existing-address branch.
+      res.status(202).json({ accepted: true, message: 'Check your inbox to continue.' });
     } catch (err) {
       console.error('Local sign-up failed:', err instanceof Error ? err.message : err);
       res.status(500).json({ error: 'Unable to create your account right now.' });
@@ -284,7 +279,6 @@ export function createLocalAuthRouter(): Router {
         isDemo: false,
       }).catch(() => undefined);
       const { token } = await mintBoundSessionJwt({ sub: user.id, org: orgId, role, name: user.displayName, email: user.email }, 'password');
-      void creditReferralSignup(parsed.data.ref || undefined, orgId);
       res.json({
         token,
         user: { id: user.id, email: user.email, displayName: user.displayName, organizationId: orgId, role, platformRole },

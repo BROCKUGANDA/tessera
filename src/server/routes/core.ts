@@ -14,7 +14,7 @@ import { tenantSubscriptionRow } from '../services/subscriptionGate.ts';
 import { appendAuditEvent } from '../services/audit.ts';
 import { fireAndForget, sendVerificationEmail } from '../services/email.ts';
 import { mintEmailVerificationToken } from '../services/localAuth.ts';
-import { incrementUsage, requireIntentRoom, usageGate } from '../services/entitlements.ts';
+import { consumeUsage, requireIntentRoom, usageGate } from '../services/entitlements.ts';
 import {
   extractIntentWithAi,
   summarizeHomeWithAi,
@@ -427,9 +427,7 @@ export function createCoreRouter(): Router {
           title: p.title,
         })),
       }, { organizationId: actor.organizationId, isDemo: actor.isSandbox });
-      await incrementUsage(actor.organizationId, 'ai_tasks', 1).catch((e) =>
-        console.error('AI task usage increment failed:', e instanceof Error ? e.message : e),
-      );
+      if (!(await consumeUsage(res, actor.organizationId, 'ai_tasks', 1))) return;
 
       res.json({ ...result.data, model: result.model, latencyMs: result.latencyMs });
     } catch (err) {
@@ -530,9 +528,7 @@ export function createCoreRouter(): Router {
           isDemo: actor.isSandbox,
         });
       }
-      await incrementUsage(actor.organizationId, 'ai_tasks', 1).catch((e) =>
-        console.error('AI task usage increment failed:', e instanceof Error ? e.message : e),
-      );
+      if (!(await consumeUsage(res, actor.organizationId, 'ai_tasks', 1))) return;
       res.json({ extracted: result.data, model: result.model, latencyMs: result.latencyMs });
     } catch (err) {
       if (err instanceof AiUnavailableError) {

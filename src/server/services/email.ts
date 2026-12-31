@@ -271,6 +271,20 @@ export async function sendVerificationEmail(to: string, link: string): Promise<b
   );
 }
 
+export async function sendAccountExistsEmail(to: string): Promise<boolean> {
+  return send(
+    to,
+    'You already have a Tessera account',
+    shell(
+      'An account already exists',
+      `${paragraph('Someone tried to create a new Tessera account with this email address. If this was you, sign in or reset your password instead.')}${paragraph('<span style="color:#8E623B;">If this wasn’t you, no action is needed.</span>')}`,
+      'Account Security',
+      { label: 'Sign in', url: `${appUrl()}/auth/sign-in` },
+    ),
+    plainText('An account already exists', ['Someone tried to create a Tessera account with this email.', `Sign in: ${appUrl()}/auth/sign-in`]),
+  );
+}
+
 export async function sendPasswordResetEmail(to: string, link: string): Promise<boolean> {
   return send(
     to,

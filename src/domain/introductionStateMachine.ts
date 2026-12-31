@@ -38,13 +38,14 @@ export const REVEALED_STATES: ReadonlySet<IntroductionState> = new Set([
 ]);
 
 export const ALLOWED_TRANSITIONS: Record<IntroductionState, ReadonlySet<IntroductionState>> = {
-  draft: new Set(['candidate_detected', 'cancelled']),
-  candidate_detected: new Set(['policy_check', 'blocked', 'cancelled']),
-  policy_check: new Set(['eligible', 'blocked', 'failed', 'cancelled']),
-  eligible: new Set(['proposal_created', 'expired', 'cancelled']),
+  draft: new Set(['candidate_detected', 'withdrawn', 'cancelled']),
+  candidate_detected: new Set(['policy_check', 'blocked', 'withdrawn', 'cancelled']),
+  policy_check: new Set(['eligible', 'blocked', 'failed', 'withdrawn', 'cancelled']),
+  eligible: new Set(['proposal_created', 'expired', 'withdrawn', 'cancelled']),
   proposal_created: new Set([
     'awaiting_participant_approvals',
     'awaiting_connector_approval',
+    'withdrawn',
     'cancelled',
     'expired',
   ]),

@@ -349,6 +349,15 @@ test('privacy attack: blocked or suppressed counterparty cannot be re-proposed',
 
 // Collusion between two malicious accounts cannot obtain a third party's data
 // through the match engine: never_match and explicit exclusions remove the candidate.
+test('withdraw transitions match every pre-reveal state accepted by evaluateWithdrawAction (R3-D-11)', () => {
+  for (const state of ['draft', 'candidate_detected', 'policy_check', 'eligible', 'proposal_created', 'awaiting_participant_approvals', 'awaiting_connector_approval', 'mutually_approved', 'identity_release_pending'] as IntroductionState[]) {
+    assert.equal(canTransition(state, 'withdrawn'), true, `${state} should transition to withdrawn`);
+  }
+  for (const state of ['introduction_active', 'meeting_scheduled', 'completed'] as IntroductionState[]) {
+    assert.equal(canTransition(state, 'withdrawn'), false, `${state} must not transition to withdrawn`);
+  }
+});
+
 test('privacy attack: never_match and exclusions remove candidate from matching (no score probing)', () => {
   const intent: IntentCriteria = {
     title: 'Climate infra computing partner',

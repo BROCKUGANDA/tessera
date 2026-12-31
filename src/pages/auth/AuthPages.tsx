@@ -30,7 +30,7 @@ const COPY: Record<AuthVariant, { eyebrow: string; heading: string; subtitle: st
   'sign-up': {
     eyebrow: 'Create Workspace',
     heading: 'Create your Tessera account.',
-    subtitle: 'Start free trial - 2 days: provision a private workspace, publish standing intentions and run private discovery in minutes. Upgrade to keep access when the trial ends.',
+    subtitle: 'Create your account, verify your email, then sign in to your private workspace. The 2-day trial starts when your workspace is provisioned.',
   },
   verify: {
     eyebrow: 'Email Verified',
@@ -196,6 +196,10 @@ export function AuthPage({ variant }: { variant: AuthVariant }) {
       setPendingAction('email');
       try {
         const loaded = await signUpEmail(fullName, email, password, refCode || undefined, accountType);
+        if (loaded === 'verification_sent') {
+          setNotice('Check your inbox to verify your email, then sign in to continue.');
+          return;
+        }
         if (loaded) navigate(landingFor(loaded));
       } finally {
         setPendingAction(null);
