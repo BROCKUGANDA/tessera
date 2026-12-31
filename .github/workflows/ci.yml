@@ -12,7 +12,7 @@ permissions:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   lint-and-test:
@@ -40,3 +40,87 @@ jobs:
       - run: npm ci --legacy-peer-deps
       - run: npm audit --audit-level=high
       - run: mkdir -p docs/commercial-readiness/evidence/engineering && npm run sbom
+
+  release:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [lint-and-test, security-scan]
+    runs-on: [self-hosted, linux, upcloud, tessera]
+    timeout-minutes: 45
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          fetch-tags: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Compute next version
+        id: version
+        run: node scripts/release-version.mjs --apply --github-output "$GITHUB_OUTPUT"
+      - name: Confirm release is excluded from ci and render
+        if: steps.version.outputs.released == 'true' && steps.version.outputs.baseline != 'true'
+        run: echo "Release commit will carry [skip ci] [skip render]"
+      - name: Log in to GitHub Container Registry
+        if: steps.version.outputs.released == 'true'
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - name: Build and push container image
+        if: steps.version.outputs.released == 'true'
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          docker --version
+          docker buildx version
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}"
+          docker buildx build \
+            --push \
+            --platform linux/amd64 \
+            --tag "$IMAGE:$TAG" \
+            --tag "$IMAGE:latest" \
+            --provenance=mode=max \
+            --sbom=true \
+            .
+      - name: Generate release SBOM and checksums
+        if: steps.version.outputs.released == 'true'
+        run: |
+          set -euo pipefail
+          npm ci --legacy-peer-deps
+          npm run sbom
+          cp docs/commercial-readiness/evidence/engineering/sbom.cdx.json release-sbom.cdx.json
+          sha256sum Dockerfile release-sbom.cdx.json > release-checksums.sha256
+      - name: Commit version bump and push tag
+        if: steps.version.outputs.released == 'true'
+        env:
+          BASELINE: ${{ steps.version.outputs.baseline }}
+          VERSION: ${{ steps.version.outputs.version }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if [ "$BASELINE" = "true" ]; then
+            git tag -a "$TAG" -m "Release $TAG"
+            git push --atomic origin "refs/tags/$TAG"
+          else
+            git add package.json package-lock.json
+            git commit -m "chore(release): v${VERSION} [skip ci] [skip render]"
+            git fetch origin main
+            git rebase origin/main
+            git tag -a "$TAG" -m "Release $TAG"
+            git push --atomic origin "HEAD:main" "refs/tags/$TAG"
+          fi
+      - name: Publish GitHub Release
+        if: steps.version.outputs.released == 'true'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: node scripts/release-publish.mjs
+      - name: Nothing to release
+        if: steps.version.outputs.released != 'true'
+        run: echo "No breaking/feat/fix/perf commits since the last tag; no release published."

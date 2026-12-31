@@ -14,6 +14,18 @@
 2. **Live route (needs explicit owner approval):** one approved low-value live checkout completed by a human through the hosted checkout, then the same event matrix observed live. No automated agent should enter real card data or initiate live charges.
 3. Until one of those happens, WP2 stays **External blocker** (Gate B). Everything certifiable without a live settled transaction is already covered in-repo: sandbox settlement idempotency, webhook signature schemes, fee-evidence handling (unknown ≠ zero), refund/dispute corrections, reconciliation, and the scripted dunning lifecycle.
 
+## Certification harness (in-repo, ready for test-mode keys)
+
+`scripts/paystack-certify.mjs` (matrix and prerequisites in [wp2_provider_lifecycle_certification.md](../commercial-readiness/evidence/commercial/wp2_provider_lifecycle_certification.md)) automates the test-mode cells S5-01…S5-14: checkout initialize, verify settlement, real webhook ingestion, duplicate/stale replay, renewal via `charge_authorization`, cancel/resume, provider-originated refund and fee-field presence. It refuses live keys by construction (exit 2, no requests, no evidence file), reports dashboard-assisted cells as `manual-required`, and writes redacted evidence only from a real test-mode run.
+
+```bash
+npm run certify:paystack -- --plan     # list cells; no requests
+npm run certify:paystack               # phase 1: prints test checkout URL + reference
+npm run certify:paystack -- --reference <reference>   # phase 2: full matrix
+```
+
+Required once keys exist: test-mode key pair + webhook secret on a staging Tessera deployment reachable by Paystack, its `/api/webhooks/paystack` URL registered in the Paystack test dashboard, a non-sandbox staging org_admin token, and optionally a read-only staging DB URL for row assertions. Until such a run exists, S5 remains an External blocker and no evidence file is committed.
+
 ## Re-running the probe
 
 ```bash
