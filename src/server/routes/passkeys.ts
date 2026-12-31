@@ -475,6 +475,10 @@ export function createPasskeysRouter(): Router {
         res.status(401).json({ error: 'Sign-in is disabled for this account.' });
         return;
       }
+      if (!user.emailVerified) {
+        res.status(403).json({ error: 'Verify your email before signing in. Check your inbox for the verification link.', code: 'EMAIL_NOT_VERIFIED' });
+        return;
+      }
       const orgId = stored.orgId || user.activeOrganizationId;
       if (!orgId) {
         res.status(401).json({ error: 'Account has no workspace to sign in to.' });

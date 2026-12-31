@@ -210,6 +210,10 @@ export function createLocalAuthRouter(): Router {
         res.status(401).json({ error: 'Invalid email address or password.' });
         return;
       }
+      if (!user.emailVerified) {
+        res.status(403).json({ error: 'Verify your email before signing in. Check your inbox for the verification link.', code: 'EMAIL_NOT_VERIFIED' });
+        return;
+      }
 
       await scopeRequestTenant(user.activeOrganizationId ?? `org_${user.id}`);
       let orgId = user.activeOrganizationId;

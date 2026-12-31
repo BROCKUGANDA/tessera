@@ -27,6 +27,12 @@ test(
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ fullName: 'B11 Probe', email, password: 'CorrectHorseBattery9!', accountType: 'individual', ref: '' }),
       });
+    const signIn = () =>
+      fetch(`http://127.0.0.1:${port}/api/public/auth/sign-in`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ email, password: 'CorrectHorseBattery9!', ref: '' }),
+      });
 
     try {
       const first = await post();
@@ -38,6 +44,11 @@ test(
       assert.equal(second.status, 202);
       assert.deepEqual(firstBody, secondBody);
       assert.equal('token' in firstBody, false);
+
+      const beforeVerify = await signIn();
+      const beforeVerifyBody = await beforeVerify.json();
+      assert.equal(beforeVerify.status, 403);
+      assert.equal(beforeVerifyBody.code, 'EMAIL_NOT_VERIFIED');
     } finally {
       (server as unknown as { closeAllConnections?: () => void }).closeAllConnections?.();
       await new Promise<void>((resolve) => server.close(() => resolve()));

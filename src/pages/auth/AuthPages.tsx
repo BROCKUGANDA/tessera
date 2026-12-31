@@ -35,7 +35,7 @@ const COPY: Record<AuthVariant, { eyebrow: string; heading: string; subtitle: st
   verify: {
     eyebrow: 'Email Verified',
     heading: 'Your email is ready.',
-    subtitle: 'First-party Tessera accounts are verified at sign-up. Sign in to continue to your dashboard.',
+    subtitle: 'Email verification is required before sign-in. Confirm your address, then sign in to continue to your dashboard.',
   },
   recover: {
     eyebrow: 'Password Recovery',
