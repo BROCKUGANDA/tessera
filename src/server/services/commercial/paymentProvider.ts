@@ -26,6 +26,7 @@ export interface VerifiedPayment {
   cardBrand: string | null;
   cardLast4: string | null;
   cardBank: string | null;
+  feeMinor?: number | null;
   authorizationCode: string | null;
   expMonth: number | null;
   expYear: number | null;

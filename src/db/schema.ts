@@ -1371,6 +1371,7 @@ export const paystackTransactions = pgTable(
     currency: text('currency').notNull().default('USD'),
     amountMinor: bigint('amount_minor', { mode: 'number' }).notNull(),
     amountUsd: integer('amount_usd').notNull(),
+    providerFeeMinor: bigint('provider_fee_minor', { mode: 'number' }),
     extraSeats: integer('extra_seats').notNull().default(0),
     addons: jsonb('addons').$type<string[]>().notNull().default([]),
     promoCode: text('promo_code'),

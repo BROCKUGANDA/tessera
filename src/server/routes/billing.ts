@@ -677,7 +677,7 @@ export function createPaystackWebhookHandler() {
               fireAndForget('charge-mismatch-founder', () => sendOpsNotificationEmail(supportOpsEmail(), `Rejected Paystack charge.success amount mismatch`, reference || eventId, [['Reference', reference || ''], ['Paid', `${currency} ${paid}`], ['Expected', `${tx.currency} ${tx.amountMinor}`]], `Under/overpayment rejected; Paystack retries.`));
               return { status: 502, body: { received: true, rejected: true, error: 'Charge amount does not match the initialized transaction; retryable webhook error recorded.' } };
             }
-            await activateSubscriptionFromTransaction(tx.id, { actorLabel: 'Paystack Webhook', channel: String(data['channel'] || tx.channel), gatewayResponse: String(data['gateway_response'] || 'Webhook charge.success'), cardBrand: webhookString(auth['brand']) || webhookString(auth['card_type']) || null, cardLast4: webhookString(auth['last4']) || null, cardBank: webhookString(auth['bank']) || null, customerCode: webhookString(customer['customer_code']) || null, authorizationCode: webhookString(auth['authorization_code']) || null, expMonth: Number.isFinite(Number(auth['exp_month'])) ? Number(auth['exp_month']) : null, expYear: Number.isFinite(Number(auth['exp_year'])) ? Number(auth['exp_year']) : null });
+            await activateSubscriptionFromTransaction(tx.id, { actorLabel: 'Paystack Webhook', channel: String(data['channel'] || tx.channel), gatewayResponse: String(data['gateway_response'] || 'Webhook charge.success'), cardBrand: webhookString(auth['brand']) || webhookString(auth['card_type']) || null, cardLast4: webhookString(auth['last4']) || null, cardBank: webhookString(auth['bank']) || null, customerCode: webhookString(customer['customer_code']) || null, authorizationCode: webhookString(auth['authorization_code']) || null, expMonth: Number.isFinite(Number(auth['exp_month'])) ? Number(auth['exp_month']) : null, expYear: Number.isFinite(Number(auth['exp_year'])) ? Number(auth['exp_year']) : null, providerFeeMinor: data['fees'] !== undefined && data['fees'] !== null && Number.isFinite(Number(data['fees'])) ? Number(data['fees']) : null });
           } else if (reference) {
             // R3-C-12: never silently accept a paid charge that matched no local
             // transaction or subscription. Surface it for reconciliation.
@@ -1705,6 +1705,7 @@ export function createBillingRouter(): Router {
               authorizationCode: verified.authorizationCode,
               expMonth: verified.expMonth,
               expYear: verified.expYear,
+              providerFeeMinor: verified.feeMinor ?? null,
               correlationId: req.correlationId,
             });
         res.json({ verified: true, transaction: result.transaction, invoice: result.invoice });

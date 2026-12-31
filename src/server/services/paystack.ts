@@ -336,6 +336,7 @@ export interface PaystackVerifyResult {
   cardBrand: string | null;
   cardLast4: string | null;
   cardBank: string | null;
+  feeMinor: number | null;
   authorizationCode: string | null;
   expMonth: number | null;
   expYear: number | null;
@@ -366,6 +367,7 @@ export async function verifyPaystackTransaction(reference: string): Promise<Pays
         currency?: string;
         channel?: string;
         gateway_response?: string;
+        fees?: number | string | null;
         paid_at?: string | null;
         customer?: { customer_code?: string };
         authorization?: { brand?: string; card_type?: string; last4?: string; bank?: string; authorization_code?: string; exp_month?: number; exp_year?: number };
@@ -385,6 +387,7 @@ export async function verifyPaystackTransaction(reference: string): Promise<Pays
       cardBrand: json.data.authorization?.brand || json.data.authorization?.card_type || null,
       cardLast4: json.data.authorization?.last4 || null,
       cardBank: json.data.authorization?.bank || null,
+      feeMinor: json.data.fees !== undefined && json.data.fees !== null && Number.isFinite(Number(json.data.fees)) ? Math.round(Number(json.data.fees)) : null,
       authorizationCode: json.data.authorization?.authorization_code || null,
       expMonth: typeof json.data.authorization?.exp_month === 'number' ? json.data.authorization.exp_month : null,
       expYear: typeof json.data.authorization?.exp_year === 'number' ? json.data.authorization.exp_year : null,
@@ -423,7 +426,7 @@ export interface SubscriptionActivationResult {
   alreadyProcessed: boolean;
 }
 
-export async function activateSubscriptionFromTransaction(txId: string, meta: { actorUserId?: string | null; actorLabel?: string; channel?: string; gatewayResponse?: string; cardBrand?: string | null; cardLast4?: string | null; cardBank?: string | null; customerCode?: string | null; authorizationCode?: string | null; expMonth?: number | null; expYear?: number | null; correlationId?: string; chargedAmountUsd?: number; nextRenewsAt?: Date | null } = {}): Promise<SubscriptionActivationResult> {
+export async function activateSubscriptionFromTransaction(txId: string, meta: { actorUserId?: string | null; actorLabel?: string; channel?: string; gatewayResponse?: string; cardBrand?: string | null; cardLast4?: string | null; cardBank?: string | null; customerCode?: string | null; authorizationCode?: string | null; expMonth?: number | null; expYear?: number | null; correlationId?: string; chargedAmountUsd?: number; nextRenewsAt?: Date | null; providerFeeMinor?: number | null } = {}): Promise<SubscriptionActivationResult> {
   const settled = await db.transaction(async (txDb) => {
     const [tx] = await txDb.select().from(s.paystackTransactions).where(eq(s.paystackTransactions.id, txId)).for('update');
     if (!tx) throw new Error('Transaction not found.');
@@ -436,7 +439,10 @@ export async function activateSubscriptionFromTransaction(txId: string, meta: { 
     }
     if (tx.status === 'success') { const [inv] = await txDb.select().from(s.invoices).where(eq(s.invoices.paystackReference, tx.reference)).limit(1); return { transaction: tx, invoice: inv ?? null, alreadyProcessed: true, planName: '', invoiceNumber: '', totalSeats: 0 }; }
     const paidAt = new Date();
-    const [updatedTx] = await txDb.update(s.paystackTransactions).set({ status: 'success', channel: meta.channel || tx.channel, gatewayResponse: meta.gatewayResponse || (tx.mode === 'sandbox' ? 'Approved (synthetic sandbox checkout)' : 'Approved via Paystack'), paidAt }).where(and(eq(s.paystackTransactions.id, tx.id), eq(s.paystackTransactions.status, 'initialized'))).returning();
+    const providerFeeMinor = typeof meta.providerFeeMinor === 'number' && Number.isFinite(meta.providerFeeMinor) && meta.providerFeeMinor >= 0 && meta.providerFeeMinor <= Number(tx.amountMinor)
+      ? Math.round(meta.providerFeeMinor)
+      : null;
+    const [updatedTx] = await txDb.update(s.paystackTransactions).set({ status: 'success', channel: meta.channel || tx.channel, gatewayResponse: meta.gatewayResponse || (tx.mode === 'sandbox' ? 'Approved (synthetic sandbox checkout)' : 'Approved via Paystack'), paidAt, ...(providerFeeMinor !== null ? { providerFeeMinor } : {}) }).where(and(eq(s.paystackTransactions.id, tx.id), eq(s.paystackTransactions.status, 'initialized'))).returning();
     if (!updatedTx) throw new Error('Transaction settlement raced with another request.');
     const plan = BILLING_PLANS[(tx.planKey as PlanKey)] ?? BILLING_PLANS.professional;
     const [activePlanVersion] = await txDb
@@ -720,8 +726,24 @@ export async function activateSubscriptionFromTransaction(txId: string, meta: { 
     }
     return { transaction: updatedTx, invoice: invoice ?? null, alreadyProcessed: false, planName, invoiceNumber, totalSeats, previousSubscriptionCode, subscriptionConfigurationChanged, paymentMethodId };
   });
-  if (settled.alreadyProcessed) return { transaction: settled.transaction, invoice: settled.invoice, alreadyProcessed: true };
   const tx = settled.transaction;
+  if (!tx.isDemo && Number(tx.providerFeeMinor || 0) > 0) {
+    // Keep the gross checkout going through cash, then move the verified
+    // provider fee out of cash as a separate expense journal. Unknown fees are
+    // left null and surfaced by provider reconciliation, never assumed zero.
+    await postLedgerEvent({
+      organizationId: tx.organizationId,
+      referenceType: 'payment_fee',
+      referenceId: tx.reference,
+      currency: tx.currency,
+      idempotencyKey: `payment-fee:${tx.reference}`,
+      entries: [
+        { account: 'provider_fees', debitMinor: Number(tx.providerFeeMinor), description: `Paystack fee ${tx.reference}` },
+        { account: 'cash', creditMinor: Number(tx.providerFeeMinor), description: `Paystack fee withheld ${tx.reference}` },
+      ],
+    }).catch((e) => console.error('Provider fee ledger posting failed:', e instanceof Error ? e.message : e));
+  }
+  if (settled.alreadyProcessed) return { transaction: settled.transaction, invoice: settled.invoice, alreadyProcessed: true };
   if (!tx.isDemo && settled.invoice) {
     const inv = settled.invoice;
     const discountMinor = Number(inv.discountMinor || 0);

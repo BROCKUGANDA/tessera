@@ -10,6 +10,7 @@
 4. **Unknown fees are counted separately.** When neither side supplies verified fee evidence, no mismatch is fabricated: the pair still counts as amount/currency matched but increments `feeUnknown`. `feeComparable` counts pairs with fee evidence on both sides.
 5. **CLI evidence collection.** The Paystack reconciliation command reads numeric `fees` from provider transaction rows when present, sums verified local `provider_fees` ledger debits by payment reference, and passes both to the domain comparison. It reports `feeComparable`, `feeUnknown`, and fee mismatch entries in the existing JSON output and exits non-zero when the reconciliation is not clean.
 6. **Existing amount/currency logic preserved.** Missing-on-provider, missing-in-ledger, amount and currency mismatches, refunded local rows and pending/failed exclusions retain their existing behavior.
+7. **Subscription checkout fee capture.** Verified Paystack `fees` are persisted on the local `paystack_transactions.provider_fee_minor` column (NULL means unknown, never assumed zero) and posted as a balanced, idempotent `payment_fee` journal (`provider_fees` debit / `cash` credit) after settlement. A replay or following webhook does not post the fee twice; rejected/out-of-range fee evidence is left unknown for reconciliation. This closes the subscription-checkout gap described in item 3.
 
 ## Verification
 
@@ -18,6 +19,7 @@
 | TypeScript lint | PASS |
 | Secret scan | PASS (448 files scanned) |
 | Reconciliation domain tests | 8/8 PASS, including new verified-fee-equal, fee mismatch, remote fee with missing local evidence, and both-unknown cases |
+| Subscription fee-capture DB test | 1/1 PASS — fee stored, balanced separate expense journal, idempotent on replay |
 | CLI load/argument check | PASS — reconciliation script imports and enforces its argument usage (intentional exit 1 for an unknown flag) |
 | Full serialized DB suite (`SQL_PORT=55432 TESSERA_DB_TESTS=1 npm test`) | **248 tests, 248 pass, 0 fail, 0 skipped** (349.6s) |
 
@@ -25,7 +27,7 @@ No live Paystack API call was made and no provider statement was imported. The e
 
 ## Remaining
 
-- Checkout, subscription activation, credit-pack and marketplace settlement still post gross cash without provider-fee expense entries; fee capture from authoritative provider verification/settlement evidence and corresponding ledger postings is not implemented.
+- Subscription checkout now captures verified provider fees and posts the separate expense journal. Credit-pack, marketplace, seat and other one-off settlement paths still post gross cash without provider-fee expense entries; extend the same verified-fee capture to those paths.
 - Provider settlement/payout references, actual net settled amounts, and statement import are not reconciled beyond totals.
 - Reconciliation output is CLI JSON, not a persisted finance report or admin workspace.
 - Revenue recognition, live provider certification, and external launch evidence remain open.
