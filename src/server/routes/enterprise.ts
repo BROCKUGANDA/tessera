@@ -2227,16 +2227,20 @@ export function createEnterpriseRouter(): Router {
 
   // --- OAUTH READINESS & CSV/VCARD IMPORTS & EXPORTS ---
   router.get('/integrations/readiness', async (req: AuthedRequest, res) => {
-    const origin = getAppOrigin(req);
-    const providers = Object.entries(OAUTH_PROVIDERS).map(([key, p]) => ({
-      providerKey: key,
-      name: p.name,
-      configured: hasEnv(p.clientIdEnv) && hasEnv(p.clientSecretEnv),
-      requiredEnvVars: [p.clientIdEnv, p.clientSecretEnv],
-      redirectUri: `${origin}/api/v1/integrations/${key}/callback`,
-      scopes: p.scopes,
-    }));
-    res.json({ providers });
+    try {
+      const origin = getAppOrigin(req);
+      const providers = Object.entries(OAUTH_PROVIDERS).map(([key, p]) => ({
+        providerKey: key,
+        name: p.name,
+        configured: hasEnv(p.clientIdEnv) && hasEnv(p.clientSecretEnv),
+        requiredEnvVars: [p.clientIdEnv, p.clientSecretEnv],
+        redirectUri: `${origin}/api/v1/integrations/${key}/callback`,
+        scopes: p.scopes,
+      }));
+      res.json({ providers });
+    } catch {
+      res.status(500).json({ error: 'Unable to read integration readiness.' });
+    }
   });
 
   router.get('/integrations/:providerKey/oauth-url', async (req: AuthedRequest, res) => {

@@ -5,7 +5,6 @@ import { z } from 'zod';
 import { firstFieldMessage } from '../zodFriendly.ts';
 import { db, bypassScope, scopeRequestTenant, tenantAls } from '../../db/index.ts';
 import * as s from '../../db/schema.ts';
-import { ensurePromoCodes } from '../../db/seedExpansion.ts';
 import {
   BILLING_ADDONS,
   BILLING_PLANS,
@@ -44,7 +43,6 @@ async function resolvePromo(code: string | null | undefined): Promise<{
 }> {
   const cleaned = (code || '').trim().toUpperCase();
   if (!cleaned) return { code: null, discountPercent: 0 };
-  await ensurePromoCodes();
   const [row] = await db.select().from(s.promoCodes).where(eq(s.promoCodes.code, cleaned));
   if (!row || !row.active) {
     return { code: null, discountPercent: 0, error: 'Promo code is invalid or no longer active.' };
@@ -610,7 +608,6 @@ export function createBillingRouter(): Router {
   router.get('/billing/overview', requireRole('org_admin', 'platform_admin'), async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
-      await ensurePromoCodes();
       const [subRows, profileRows, txRows, invoiceRows, promoRows, planRows, currencyRows] = await Promise.all([
         db.select().from(s.subscriptions).where(eq(s.subscriptions.organizationId, actor.organizationId)),
         db.select().from(s.billingProfiles).where(eq(s.billingProfiles.organizationId, actor.organizationId)),

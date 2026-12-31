@@ -34,10 +34,10 @@ export const DEFAULT_COMPLIANCE_CONTROLS = [
 
 export async function ensurePromoCodes(): Promise<void> {
   const promos = [
-    { id: 'prm_tessera20', code: 'TESSERA20', description: '20% launch partner discount on any plan', discountPercent: 20, active: true, maxRedemptions: 500, redemptionCount: 14, expiresAt: daysFromNow(180), isDemo: false },
-    { id: 'prm_azimara15', code: 'AZIMARA15', description: '15% AI Azimara ecosystem member credit', discountPercent: 15, active: true, maxRedemptions: 1000, redemptionCount: 38, expiresAt: daysFromNow(365), isDemo: false },
-    { id: 'prm_founder10', code: 'FOUNDER10', description: '10% early-stage founder fellowship discount', discountPercent: 10, active: true, maxRedemptions: 300, redemptionCount: 9, expiresAt: daysFromNow(120), isDemo: false },
-    { id: 'prm_annual25', code: 'ANNUAL25', description: '25% institutional multi-seat welcome code', discountPercent: 25, active: true, maxRedemptions: 100, redemptionCount: 4, expiresAt: daysFromNow(90), isDemo: false },
+    { id: 'prm_tessera20', code: 'TESSERA20', description: '20% launch partner discount on any plan', discountPercent: 20, active: true, maxRedemptions: 500, redemptionCount: 0, expiresAt: daysFromNow(180), isDemo: false },
+    { id: 'prm_azimara15', code: 'AZIMARA15', description: '15% AI Azimara ecosystem member credit', discountPercent: 15, active: true, maxRedemptions: 1000, redemptionCount: 0, expiresAt: daysFromNow(365), isDemo: false },
+    { id: 'prm_founder10', code: 'FOUNDER10', description: '10% early-stage founder fellowship discount', discountPercent: 10, active: true, maxRedemptions: 300, redemptionCount: 0, expiresAt: daysFromNow(120), isDemo: false },
+    { id: 'prm_annual25', code: 'ANNUAL25', description: '25% institutional multi-seat welcome code', discountPercent: 25, active: true, maxRedemptions: 100, redemptionCount: 0, expiresAt: daysFromNow(90), isDemo: false },
   ];
   for (const p of promos) {
     await db.insert(s.promoCodes).values(p).onConflictDoNothing();
