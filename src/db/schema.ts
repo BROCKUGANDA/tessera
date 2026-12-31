@@ -1815,6 +1815,7 @@ export const billingAdjustments = pgTable(
     currency: text('currency').notNull().default('USD'),
     paystackEventId: text('paystack_event_id'),
     providerEventId: text('provider_event_id'),
+    providerObjectId: text('provider_object_id'),
     reason: text('reason').notNull().default(''),
     gatewayResponse: text('gateway_response').notNull().default(''),
     isDemo: boolean('is_demo').notNull().default(false),

@@ -770,6 +770,7 @@ export function createPaystackWebhookHandler() {
                     .set({
                       status,
                       providerEventId: eventId,
+                      providerObjectId: correctionIdentity,
                       gatewayResponse: [reservation.gatewayResponse, providerMessage].filter(Boolean).join(' · ') || eventType,
                       updatedAt: new Date(),
                     })
@@ -785,6 +786,7 @@ export function createPaystackWebhookHandler() {
                     currency,
                     paystackEventId: eventId,
                     providerEventId: eventId,
+                    providerObjectId: correctionIdentity,
                     reason: webhookString(data['merchant_note']) || webhookString(data['customer_note']) || eventType,
                     gatewayResponse: webhookString(data['gateway_response']) || eventType,
                     isDemo: tx.isDemo,
@@ -853,6 +855,7 @@ export function createPaystackWebhookHandler() {
                     currency,
                     paystackEventId: eventId,
                     providerEventId: eventId,
+                    providerObjectId: disputeIdentity,
                     reason: webhookString(data['reason']) || webhookString(data['merchant_note']) || eventType,
                     gatewayResponse: resolution || eventType,
                     isDemo: tx.isDemo,
@@ -989,21 +992,46 @@ function disputeResolutionLost(resolution: string): boolean {
  */
 async function recoveredAmountForReference(organizationId: string, reference: string): Promise<number> {
   const rows = await db
-    .select({ kind: s.billingAdjustments.kind, status: s.billingAdjustments.status, amountMinor: s.billingAdjustments.amountMinor })
+    .select({
+      id: s.billingAdjustments.id,
+      kind: s.billingAdjustments.kind,
+      status: s.billingAdjustments.status,
+      amountMinor: s.billingAdjustments.amountMinor,
+      createdAt: s.billingAdjustments.createdAt,
+      providerObjectId: s.billingAdjustments.providerObjectId,
+    })
     .from(s.billingAdjustments)
     .where(and(eq(s.billingAdjustments.organizationId, organizationId), eq(s.billingAdjustments.reference, reference)));
-  let refunded = 0;
-  let lostDispute = 0;
+  const refunds = new Map<string, number>();
+  const disputes = new Map<string, { status: string; amountMinor: number; createdAt: Date; id: string }>();
+  let legacyLostDispute = 0;
   for (const row of rows) {
     const amount = Math.max(0, Number(row.amountMinor || 0));
     if (row.kind === 'refund' && row.status === 'processed') {
-      refunded += amount;
-    } else if (row.kind === 'dispute' && row.status.startsWith('resolved:')) {
-      const resolution = row.status.slice('resolved:'.length);
-      if (disputeResolutionLost(resolution)) lostDispute = Math.max(lostDispute, amount);
+      const key = row.providerObjectId || `legacy-refund:${row.id}`;
+      refunds.set(key, Math.max(refunds.get(key) ?? 0, amount));
+    } else if (row.kind === 'dispute') {
+      if (row.providerObjectId) {
+        const current = disputes.get(row.providerObjectId);
+        const next = { status: row.status, amountMinor: amount, createdAt: row.createdAt, id: row.id };
+        // A resolution is terminal even when its row is written in the same
+        // millisecond as the creation event. Between two resolutions, use the
+        // later recorded event (tie-broken by its id).
+        const nextRank = next.status.startsWith('resolved:') ? 2 : 1;
+        const currentRank = current && current.status.startsWith('resolved:') ? 2 : 1;
+        if (!current || nextRank > currentRank || (nextRank === currentRank && (next.createdAt > current.createdAt || (next.createdAt.getTime() === current.createdAt.getTime() && next.id > current.id)))) {
+          disputes.set(row.providerObjectId, next);
+        }
+      } else if (row.status.startsWith('resolved:') && disputeResolutionLost(row.status.slice('resolved:'.length))) {
+        legacyLostDispute = Math.max(legacyLostDispute, amount);
+      }
     }
   }
-  return refunded + lostDispute;
+  const refunded = [...refunds.values()].reduce((sum, amount) => sum + amount, 0);
+  const lostDisputes = [...disputes.values()]
+    .filter((row) => row.status.startsWith('resolved:') && disputeResolutionLost(row.status.slice('resolved:'.length)))
+    .reduce((sum, row) => sum + row.amountMinor, 0);
+  return refunded + lostDisputes + legacyLostDispute;
 }
 
 async function revokeSubscriptionAfterRefund(organizationId: string, reason: string, reference?: string): Promise<void> {
@@ -1037,7 +1065,7 @@ export function createBillingRouter(): Router {
   router.get('/billing/overview', requireBillingAccess, async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
-      const [subRows, profileRows, txRows, invoiceRows, promoRows, planRows, currencyRows, addonRows, paymentMethodRows, addonPurchaseRows] = await Promise.all([
+      const [subRows, profileRows, txRows, invoiceRows, promoRows, planRows, currencyRows, addonRows, paymentMethodRows, addonPurchaseRows, creditNoteRows] = await Promise.all([
         db.select().from(s.subscriptions).where(eq(s.subscriptions.organizationId, actor.organizationId)),
         db.select().from(s.billingProfiles).where(eq(s.billingProfiles.organizationId, actor.organizationId)),
         db
@@ -1076,7 +1104,27 @@ export function createBillingRouter(): Router {
           .where(eq(s.addOnPurchases.organizationId, actor.organizationId))
           .orderBy(desc(s.addOnPurchases.startsAt))
           .limit(20),
+        db
+          .select()
+          .from(s.creditNotes)
+          .where(eq(s.creditNotes.organizationId, actor.organizationId))
+          .orderBy(desc(s.creditNotes.issuedAt))
+          .limit(200),
       ]);
+      const notesByInvoice = new Map<string, typeof creditNoteRows>();
+      for (const note of creditNoteRows) {
+        const list = notesByInvoice.get(note.invoiceId) ?? [];
+        list.push(note);
+        notesByInvoice.set(note.invoiceId, list);
+      }
+      const invoicesWithCredits = invoiceRows.map((invoice) => {
+        const creditNotes = notesByInvoice.get(invoice.id) ?? [];
+        return {
+          ...invoice,
+          creditNotes,
+          creditedMinor: creditNotes.reduce((sum, note) => sum + Number(note.amountMinor || 0), 0),
+        };
+      });
 
       res.json({
         paystackConfigured: isPaystackConfigured(),
@@ -1087,7 +1135,7 @@ export function createBillingRouter(): Router {
         usage: await listUsage(actor.organizationId),
         billingProfile: profileRows[0] ?? null,
         transactions: txRows,
-        invoices: invoiceRows,
+        invoices: invoicesWithCredits,
         availablePromos: promoRows
           .filter((p) => (!p.expiresAt || p.expiresAt.getTime() > Date.now()) && p.redemptionCount < p.maxRedemptions)
           .map((p) => ({ code: p.code, description: p.description, discountPercent: p.discountPercent })),
@@ -2396,13 +2444,32 @@ export function createBillingRouter(): Router {
   router.get('/billing/invoices', requireBillingAccess, async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
-      const rows = await db
-        .select()
-        .from(s.invoices)
-        .where(eq(s.invoices.organizationId, actor.organizationId))
-        .orderBy(desc(s.invoices.issuedAt))
-        .limit(100);
-      res.json({ invoices: rows });
+      const [rows, creditNoteRows] = await Promise.all([
+        db
+          .select()
+          .from(s.invoices)
+          .where(eq(s.invoices.organizationId, actor.organizationId))
+          .orderBy(desc(s.invoices.issuedAt))
+          .limit(100),
+        db
+          .select()
+          .from(s.creditNotes)
+          .where(eq(s.creditNotes.organizationId, actor.organizationId))
+          .orderBy(desc(s.creditNotes.issuedAt))
+          .limit(500),
+      ]);
+      const notesByInvoice = new Map<string, typeof creditNoteRows>();
+      for (const note of creditNoteRows) {
+        const list = notesByInvoice.get(note.invoiceId) ?? [];
+        list.push(note);
+        notesByInvoice.set(note.invoiceId, list);
+      }
+      res.json({
+        invoices: rows.map((invoice) => {
+          const creditNotes = notesByInvoice.get(invoice.id) ?? [];
+          return { ...invoice, creditNotes, creditedMinor: creditNotes.reduce((sum, note) => sum + Number(note.amountMinor || 0), 0) };
+        }),
+      });
     } catch (err) {
       console.error('GET /billing/invoices failed:', err instanceof Error ? err.message : err);
       res.status(500).json({ error: 'Unable to load invoices.' });
@@ -2490,7 +2557,18 @@ export function createBillingRouter(): Router {
       }
       const [org] = await db.select().from(s.organizations).where(eq(s.organizations.id, actor.organizationId));
       const [profile] = await db.select().from(s.billingProfiles).where(eq(s.billingProfiles.organizationId, actor.organizationId));
-      res.json({ invoice, organization: org ?? null, billingProfile: profile ?? null });
+      const creditNotes = await db
+        .select()
+        .from(s.creditNotes)
+        .where(and(eq(s.creditNotes.organizationId, actor.organizationId), eq(s.creditNotes.invoiceId, invoice.id)))
+        .orderBy(desc(s.creditNotes.issuedAt));
+      res.json({
+        invoice,
+        creditNotes,
+        creditedMinor: creditNotes.reduce((sum, note) => sum + Number(note.amountMinor || 0), 0),
+        organization: org ?? null,
+        billingProfile: profile ?? null,
+      });
     } catch {
       res.status(500).json({ error: 'Unable to load invoice.' });
     }

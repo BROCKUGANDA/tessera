@@ -37,7 +37,17 @@ interface BillingOverview {
     lastCardBrand?: string | null;
     lastCardLast4?: string | null;
   } | null;
-  invoices: Array<{ id: string; invoiceNumber: string; amountMinor: number; currency: string; status: string; issuedAt: string; planName: string }>;
+  invoices: Array<{
+    id: string;
+    invoiceNumber: string;
+    amountMinor: number;
+    currency: string;
+    status: string;
+    issuedAt: string;
+    planName: string;
+    creditedMinor?: number;
+    creditNotes?: Array<{ id: string; number: string; amountMinor: number; currency: string; reason: string; status: string; issuedAt: string }>;
+  }>;
   plans: Array<BillingPlanDef & { annualDiscountPercent: number }>;
   addons?: BillingAddonDef[];
   paymentMethods?: Array<{ id: string; provider: string; brand: string; last4: string; expMonth: number | null; expYear: number | null; isDefault: boolean; status: string }>;
@@ -1121,6 +1131,18 @@ export function BillingSettingsPage() {
                 <div className="min-w-0">
                   <p className="text-sm text-ink">{inv.invoiceNumber} · {inv.planName}</p>
                   <p className="text-xs text-ink-muted">{new Date(inv.issuedAt).toLocaleDateString()} · {formatCurrencyMinor(inv.amountMinor, inv.currency)}</p>
+                  {(inv.creditedMinor ?? 0) > 0 && (
+                    <div className="mt-1 space-y-0.5">
+                      <p className="text-xs text-ink-muted">
+                        Credited {formatCurrencyMinor(inv.creditedMinor ?? 0, inv.currency)} · net {formatCurrencyMinor(Math.max(0, inv.amountMinor - (inv.creditedMinor ?? 0)), inv.currency)}
+                      </p>
+                      {inv.creditNotes?.map((note) => (
+                        <p key={note.id} className="text-xs text-ink-muted">
+                          Credit note {note.number} · {formatCurrencyMinor(note.amountMinor, note.currency)} · {note.reason}
+                        </p>
+                      ))}
+                    </div>
+                  )}
                 </div>
                 <div className="flex items-center gap-2">
                   <StatusLine tone={inv.status === 'paid' ? 'ok' : inv.status === 'void' ? 'neutral' : 'warn'} label={inv.status} />
