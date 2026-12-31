@@ -429,6 +429,8 @@ export function SecurityPage() {
         eyebrow="Security Architecture"
         title="Engineered to verify, never ask for blind faith."
         subtitle="A factual overview of the controls implemented in Tessera today—distinguishing live runtime safeguards from future external-audit milestones."
+        actionTo="/security/whitepaper"
+        actionLabel="Read security whitepaper"
       />
       <section className="bg-salon-ivory py-20 text-[#211B1D]">
         <div className="mx-auto max-w-[1200px] space-y-12 px-6 lg:px-8">
@@ -446,6 +448,129 @@ export function SecurityPage() {
             enterprise security reviews. Independent third-party attestations (such as SOC 2 or ISO
             27001) require formal external examination and are not claimed prior to completion.
           </div>
+        </div>
+      </section>
+    </PublicShell>
+  );
+}
+
+export function SecurityWhitepaperPage() {
+  const sections = [
+    ['Identity and access', 'First-party email/password authentication uses scrypt password hashing, email verification, HS256 session JWTs bound to server-side session rows, TOTP MFA with replay watermarks, and WebAuthn passkeys. Password reset revokes existing sessions and passkeys. Organization and platform routes are role-gated in middleware and verified server-side.'],
+    ['Tenant isolation', 'The server resolves the actor organization from membership records and applies explicit organization predicates to tenant queries. Production PostgreSQL runs with a least-privilege runtime role and row-level security; migration/admin access is separate. Cross-tenant access is covered by negative tests.'],
+    ['Mutual-consent disclosure', 'Introductions follow an 18-state server-side protocol. Approvals bind to an exact proposal version; stale versions, replays, expired proposals, and post-reveal withdrawals are rejected. Identities remain sealed until every required participant approves, and direct contact sharing requires separate consent.'],
+    ['AI, agents, and external requests', 'AI runs server-side and is advisory; domain policy and the state machine authorize disclosure. Untrusted text is sanitized and separated from system instructions. Outbound A2A and integration URLs are SSRF-checked, and inbound webhooks use HMAC signatures and idempotency.'],
+    ['Billing and financial controls', 'Paystack payments are verified server-side and through signed webhooks; client success responses are never trusted. Transactions and webhook events are idempotent and locked. Entitlements, seats, usage allowances, credits, invoices, proration, dunning, and refunds are enforced by server-side billing services.'],
+    ['Audit, monitoring, and deployment', 'Organization audit events are SHA-256 hash-chained and verifiable on demand. Authentication, MFA, billing, extension, and API routes are rate-limited. TypeScript, tests, secret scanning, SSR/CSR verification, smoke checks, migrations, and RLS verification gate releases. Production runs on Render with pre-deploy migrations and health checks.'],
+  ];
+
+  return (
+    <PublicShell>
+      <EditorialHero
+        eyebrow="Security Whitepaper"
+        title="A factual control overview for security review."
+        subtitle="How Tessera protects identity, tenant boundaries, mutual-consent disclosures, billing operations, and AI-assisted workflows—without overstating external assurance."
+        actionTo="/contact"
+        actionLabel="Request evidence package"
+      />
+      <section className="bg-salon-ivory py-20 text-[#211B1D]">
+        <div className="mx-auto max-w-3xl space-y-8 px-6 text-sm leading-relaxed text-[#4E3D41] lg:px-8">
+          {sections.map(([heading, body], index) => (
+            <div key={heading} className="space-y-2 border-t border-[#CFC0B1] pt-5">
+              <p className="font-mono text-xs text-[#8E623B]">0{index + 1}</p>
+              <h2 className="text-base font-semibold text-[#211B1D]">{heading}</h2>
+              <p>{body}</p>
+            </div>
+          ))}
+          <div className="rounded-[6px] border border-[#DFD2C5] bg-white p-6 text-xs leading-relaxed text-[#4E3D41]">
+            <strong className="text-[#211B1D]">Compliance honesty:</strong> Tessera does not claim SOC 2,
+            ISO 27001, PCI DSS, or independent penetration-test attestation. The full whitepaper, control evidence
+            index, subprocessor list, and DPA draft are available to reviewers on request at{' '}
+            <a className="font-medium text-[#8E623B] underline underline-offset-2" href={`mailto:${founderContactEmail()}`}>
+              {founderContactEmail()}
+            </a>
+            .
+          </div>
+          <p className="text-xs text-[#614E53]">
+            Full document: <span className="font-mono">docs/security/TESSERA_SECURITY_WHITEPAPER.md</span>
+          </p>
+        </div>
+      </section>
+    </PublicShell>
+  );
+}
+
+export function CookiePolicyPage() {
+  const rows = [
+    ['refc_<referral-id>', 'First-party cookie', 'Prevents duplicate referral click counting. SameSite=Lax; Path=/.', '24 hours'],
+    ['tessera_session_token', 'Browser sessionStorage', 'Holds the signed session token for the current browser session; cleared on sign-out.', 'Browser session'],
+    ['tessera_workbench_theme', 'Browser localStorage', 'Remembers light/dark interface preference.', 'Until cleared'],
+    ['tessera_cookie_notice_v1', 'Browser localStorage', 'Remembers that this notice was acknowledged.', 'Until cleared'],
+  ];
+
+  return (
+    <PublicShell>
+      <EditorialHero
+        eyebrow="Legal & Governance"
+        title="Cookie Policy"
+        subtitle="The cookies and browser storage Tessera uses today, and what we deliberately do not use."
+        actionTo="/contact"
+        actionLabel="Ask a privacy question"
+      />
+      <section className="bg-salon-ivory py-16 text-[#211B1D]">
+        <div className="mx-auto max-w-3xl space-y-8 px-6 text-sm leading-relaxed text-[#4E3D41] lg:px-8">
+          <div className="space-y-2">
+            <h2 className="text-base font-semibold text-[#211B1D]">1. What we use</h2>
+            <p>
+              Tessera uses a small set of first-party cookies and browser storage to keep you signed in, remember
+              interface preferences, prevent duplicate referral clicks, and remember that you dismissed the cookie
+              notice. We do not currently use advertising, retargeting, third-party analytics, or session-replay
+              cookies.
+            </p>
+          </div>
+          <div className="overflow-x-auto rounded-[6px] border border-[#DFD2C5] bg-white">
+            <table className="w-full min-w-[620px] text-left text-xs">
+              <thead className="border-b border-[#DFD2C5] text-[#211B1D]">
+                <tr>
+                  <th className="px-4 py-3 font-semibold">Name</th>
+                  <th className="px-4 py-3 font-semibold">Type</th>
+                  <th className="px-4 py-3 font-semibold">Purpose</th>
+                  <th className="px-4 py-3 font-semibold">Duration</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map(([name, type, purpose, duration]) => (
+                  <tr key={name} className="border-b border-[#EFE5DC] last:border-0">
+                    <td className="px-4 py-3 font-mono text-[11px] text-[#211B1D]">{name}</td>
+                    <td className="px-4 py-3">{type}</td>
+                    <td className="px-4 py-3">{purpose}</td>
+                    <td className="px-4 py-3">{duration}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <div className="space-y-2">
+            <h2 className="text-base font-semibold text-[#211B1D]">2. Managing your choices</h2>
+            <p>
+              You can clear or block cookies and site storage in your browser settings. Blocking{' '}
+              <span className="font-mono text-[11px]">tessera_session_token</span> or sessionStorage prevents sign-in
+              and authenticated workspace use. Clearing the theme or notice keys only resets interface preferences.
+            </p>
+          </div>
+          <div className="space-y-2">
+            <h2 className="text-base font-semibold text-[#211B1D]">3. Changes and contact</h2>
+            <p>
+              If analytics, marketing tags, or other non-essential cookies are introduced, this policy will be
+              updated and consent will be requested where required before those technologies are set. Questions:
+              {' '}
+              <a className="font-medium text-[#8E623B] underline underline-offset-2" href={`mailto:${founderContactEmail()}`}>
+                {founderContactEmail()}
+              </a>
+              .
+            </p>
+          </div>
+          <p className="text-xs text-[#614E53]">Last updated: 2026-12-31</p>
         </div>
       </section>
     </PublicShell>

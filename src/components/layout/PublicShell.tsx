@@ -50,8 +50,10 @@ const FOOTER_COLUMNS = [
     links: [
       { to: '/trust', label: 'Trust & Privacy' },
       { to: '/security', label: 'Security Architecture' },
+      { to: '/security/whitepaper', label: 'Security Whitepaper' },
       { to: '/privacy', label: 'Privacy Notice' },
       { to: '/terms', label: 'Terms of Service' },
+      { to: '/cookies', label: 'Cookie Policy' },
       { to: '/status', label: 'System Status' },
     ],
   },

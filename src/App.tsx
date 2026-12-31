@@ -17,16 +17,19 @@ import { PlanGate } from './components/billing/PlanGate';
 import { canManageBilling } from './domain/policyEngine';
 import { PublicShell } from './components/layout/PublicShell';
 import { SeoManager } from './components/layout/SeoManager';
+import { CookieNotice } from './components/layout/CookieNotice';
 import { HomePage } from './pages/public/HomePage';
 import {
   AboutPage,
   AudiencePage,
+  CookiePolicyPage,
   HowItWorksPage,
   LegalPage,
   PricingPage,
   ProductPage,
   PublicIntegrationsPage,
   SecurityPage,
+  SecurityWhitepaperPage,
   TrustPage,
 } from './pages/public/SubPages';
 import { ContactPage } from './pages/public/ContactPage';
@@ -310,6 +313,8 @@ export function AppRoutes() {
                 <Route path="/for-talent" element={<AudiencePage slug="talent" />} />
                 <Route path="/trust" element={<TrustPage />} />
                 <Route path="/security" element={<SecurityPage />} />
+                <Route path="/security/whitepaper" element={<SecurityWhitepaperPage />} />
+                <Route path="/cookies" element={<CookiePolicyPage />} />
                 <Route path="/integrations" element={<PublicIntegrationsPage />} />
                 <Route path="/pricing" element={<PricingPage />} />
                 <Route path="/about" element={<AboutPage />} />
@@ -446,6 +451,7 @@ export default function App() {
         <Suspense fallback={<LoadingScreen label="Loading room…" />}>
           <AppRoutes />
         </Suspense>
+        <CookieNotice />
       </BrowserRouter>
     </AppProviders>
   );

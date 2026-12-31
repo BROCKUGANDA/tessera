@@ -115,6 +115,15 @@ export const PUBLIC_ROUTES: Record<string, RouteSeoEntry> = {
     priority: 0.8,
     changefreq: 'monthly',
   },
+  '/security/whitepaper': {
+    title: 'Security Whitepaper | Tessera by AI Azimara',
+    description:
+      'Tessera security whitepaper for enterprise security review: identity and sessions, tenant isolation and RLS, mutual-consent disclosure, AI and A2A controls, billing security, and compliance honesty.',
+    keywords:
+      'Tessera security whitepaper, vendor security review, relationship intelligence security, tenant isolation, RLS, security questionnaire',
+    priority: 0.7,
+    changefreq: 'monthly',
+  },
   '/integrations': {
     title: 'Integrations — Optional, Metadata-First by Design | Tessera',
     description:
@@ -175,6 +184,13 @@ export const PUBLIC_ROUTES: Record<string, RouteSeoEntry> = {
     title: 'Privacy Notice | Tessera by AI Azimara',
     description: 'How Tessera collects, uses, protects and retains personal data, and how to exercise your privacy rights.',
     keywords: 'Tessera privacy notice, data protection, privacy rights, AI Azimara privacy',
+    priority: 0.3,
+    changefreq: 'yearly',
+  },
+  '/cookies': {
+    title: 'Cookie Policy | Tessera by AI Azimara',
+    description: 'The first-party cookies and browser storage Tessera uses today, and the advertising or analytics cookies we deliberately do not use.',
+    keywords: 'Tessera cookie policy, browser storage, essential cookies, privacy notice',
     priority: 0.3,
     changefreq: 'yearly',
   },

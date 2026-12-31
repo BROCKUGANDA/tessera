@@ -31,7 +31,7 @@ async function get(path) {
   return fetch(base + path, { redirect: 'manual', headers: { Accept: 'text/html' } });
 }
 
-const publicRoutes = ['/', '/product', '/pricing', '/about', '/security'];
+const publicRoutes = ['/', '/product', '/pricing', '/about', '/security', '/security/whitepaper', '/cookies'];
 for (const path of publicRoutes) {
   const res = await get(path);
   const html = await res.text();
