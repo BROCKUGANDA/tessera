@@ -8,6 +8,7 @@ import {
   type ReactNode,
 } from 'react';
 import { apiJson, logOut, setSandboxToken } from './firebase';
+import { authClient } from './betterAuthClient';
 import { publishAuthEvent, subscribeAuthEvents } from './sessionSync';
 import type { MeResponse } from './types';
 import type { RoleKey } from '../domain/policyEngine';
@@ -218,20 +219,25 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       dispatch({ type: 'auth_start' });
       try {
         setSandboxToken(null);
-        const data = await apiJson<{ token?: string; mfaRequired?: boolean }>('/api/public/auth/sign-in', {
-          method: 'POST',
-          body: JSON.stringify({ email, password, ref: refCode || '', ...(code ? { code } : {}) }),
-        });
-        if (!data.token) throw new Error('Sign-in did not return a session token.');
+        const result = await authClient.signIn.email(
+          { email, password },
+          code ? { headers: { 'x-mfa-code': code } } : undefined,
+        );
+        const signInError = (result as { error?: { message?: string; code?: string } }).error;
+        if (signInError) {
+          if (signInError.code === 'MFA_REQUIRED' || signInError.code === 'INVALID_MFA_CODE') {
+            if (mountedRef.current) {
+              dispatch({ type: 'mfa_required', pending: { email, password, refCode: refCode || '' } });
+              if (signInError.code === 'INVALID_MFA_CODE') {
+                dispatch({ type: 'error', message: signInError.message || 'Invalid authenticator code.' });
+              }
+            }
+            return null;
+          }
+          throw new Error(signInError.message || 'Unable to sign in.');
+        }
         return await refreshMe();
       } catch (err) {
-        const details = (err as { details?: { mfaRequired?: boolean } })?.details;
-        if (details?.mfaRequired) {
-          if (mountedRef.current) {
-            dispatch({ type: 'mfa_required', pending: { email, password, refCode: refCode || '' } });
-          }
-          return null;
-        }
         if (mountedRef.current) {
           dispatch({ type: 'error', message: err instanceof Error ? err.message : 'Unable to sign in.' });
         }
@@ -378,6 +384,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [refreshMe]);
 
   const signOutAll = useCallback(async () => {
+    await authClient.signOut().catch((e) => console.error('[Tessera] Better Auth sign-out failed:', e));
     await logOut().catch((e) => console.error('[Tessera] sign-out failed:', e));
     if (mountedRef.current) dispatch({ type: 'sign_out' });
     publishAuthEvent('logout');

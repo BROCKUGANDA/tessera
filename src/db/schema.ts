@@ -46,11 +46,14 @@ export const users = pgTable(
   'users',
   {
     id: text('id').primaryKey(),
-    uid: text('uid').notNull().unique(), // local_<random> or demo_<slug>
+    // Better Auth generates users without app-only uid; the DB default supplies
+    // local_<random> for those inserts while app sign-up keeps explicit uids.
+    uid: text('uid').notNull().unique().default(sql`('local_' || md5(random()::text || clock_timestamp()::text))`), // local_<random> or demo_<slug>
     email: text('email').notNull(),
     passwordHash: text('password_hash'), // scrypt hash for first-party email/password auth
     passwordSalt: text('password_salt'), // per-user random salt (hex)
     displayName: text('display_name').notNull(),
+    image: text('image'), // Better Auth user.image compatibility (optional)
     emailVerified: boolean('email_verified').notNull().default(false),
     platformRole: text('platform_role').notNull().default('user'), // user | platform_admin
     mfaEnabled: boolean('mfa_enabled').notNull().default(false),
@@ -186,6 +189,66 @@ export const sessions = pgTable(
   isDemo: boolean('is_demo').notNull().default(false),
   },
   (t) => [index('idx_sessions_user').on(t.userId)],
+);
+
+// Better Auth owns credentials, sessions and verification tokens. It reuses the
+// application users table above (mapped via src/server/betterAuth.ts) so domain
+// IDs/FKs remain stable. These tables deliberately have no organization_id:
+// apply-rls.mjs only tenant-isolates tables with that column, and Auth must
+// resolve a session before any tenant is known.
+export const betterAuthAccounts = pgTable(
+  'better_auth_account',
+  {
+    id: text('id').primaryKey(),
+    accountId: text('account_id').notNull(),
+    providerId: text('provider_id').notNull(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    accessToken: text('access_token'),
+    refreshToken: text('refresh_token'),
+    idToken: text('id_token'),
+    accessTokenExpiresAt: timestamp('access_token_expires_at'),
+    refreshTokenExpiresAt: timestamp('refresh_token_expires_at'),
+    scope: text('scope'),
+    password: text('password'),
+    createdAt: timestamp('created_at').notNull().defaultNow(),
+    updatedAt: timestamp('updated_at').notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex('uq_better_auth_account_provider_account').on(t.providerId, t.accountId),
+    index('idx_better_auth_account_user').on(t.userId),
+  ],
+);
+
+export const betterAuthSessions = pgTable(
+  'better_auth_session',
+  {
+    id: text('id').primaryKey(),
+    expiresAt: timestamp('expires_at').notNull(),
+    token: text('token').notNull().unique(),
+    createdAt: timestamp('created_at').notNull().defaultNow(),
+    updatedAt: timestamp('updated_at').notNull().defaultNow(),
+    ipAddress: text('ip_address'),
+    userAgent: text('user_agent'),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+  },
+  (t) => [index('idx_better_auth_session_user').on(t.userId), index('idx_better_auth_session_expires').on(t.expiresAt)],
+);
+
+export const betterAuthVerifications = pgTable(
+  'better_auth_verification',
+  {
+    id: text('id').primaryKey(),
+    identifier: text('identifier').notNull(),
+    value: text('value').notNull(),
+    expiresAt: timestamp('expires_at').notNull(),
+    createdAt: timestamp('created_at').notNull().defaultNow(),
+    updatedAt: timestamp('updated_at').notNull().defaultNow(),
+  },
+  (t) => [index('idx_better_auth_verification_identifier').on(t.identifier), index('idx_better_auth_verification_expires').on(t.expiresAt)],
 );
 
 export const webauthnCredentials = pgTable(

@@ -9,6 +9,7 @@ Tessera is a full-stack, mutual-consent relationship intelligence platform: stru
 - **Frontend:** React 19, Vite, React Router 7, Tailwind CSS v4, Recharts, lucide-react
 - **Backend:** Express (TypeScript, run with `tsx`), Zod validation, Drizzle ORM on PostgreSQL
 - **Auth:** First-party email/password authentication with salted scrypt password hashing, signed HS256 session JWTs, role-based access control (`member`, `relationship_manager`, `org_admin`, `platform_admin`), role-aware dashboard routing, password recovery and isolated synthetic sandbox persona tokens. No external identity provider is required.
+- **Better Auth:** Email/password sign-in and interactive sessions are served by Better Auth at `/api/auth` (`src/server/betterAuth.ts`), using the shared `users` table plus dedicated `better_auth_account`, `better_auth_session` and `better_auth_verification` tables. The React `AuthProvider` signs in through `authClient.signIn.email` (`src/lib/betterAuthClient.ts`, with `sentinelClient()`), while the `dash()` plugin is configured with `BETTER_AUTH_API_KEY`. Existing roles, organizations, active-workspace resolution, TOTP step-up, passkeys and SAML remain app-owned; legacy JWT sessions are still accepted in parallel for existing sessions and the passkey/SAML bridge while the transition completes.
 - **Integrations:** Gemini (server-side AI orchestration), Resend (branded transactional email — every inquiry, demo, compliance, support, billing and account event routes to `founder@aiazimara.com` and a matching user confirmation), Paystack (billing), SCIM 2.0, outbound webhooks, A2A/MCP
 - **Data protection:** Per-request PostgreSQL tenant client + row-level security (RLS) policies, encrypted secrets at rest, hash-chained audit ledger
 
@@ -68,6 +69,7 @@ See [`.env.example`](./.env.example) for the full annotated list. Minimum for a 
 
 - `SQL_HOST`, `SQL_PORT`, `SQL_USER`, `SQL_PASSWORD`, `SQL_DB_NAME`, `SQL_SSL`
 - `SESSION_SECRET` (32+ random characters) — signs session and password-reset tokens (required)
+- `BETTER_AUTH_API_KEY` — Better Auth Infrastructure key for the `dash()` / `sentinelClient()` integration (stored in ignored `.env`; also set on the Render service)
 - `GEMINI_API_KEY`, `RESEND_API_KEY`, `PAYSTACK_*` — optional feature modules
 
 ## Project layout

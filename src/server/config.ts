@@ -109,6 +109,14 @@ export function validateProductionConfig(env: Environment): string[] {
   if (appUrl && !parseHttpsOrigin(appUrl)) {
     problems.push('APP_URL must be a production HTTPS origin without a path.');
   }
+  const betterAuthUrl = (env['BETTER_AUTH_URL'] || '').trim();
+  if (betterAuthUrl && !parseHttpsOrigin(betterAuthUrl)) {
+    problems.push('BETTER_AUTH_URL must be a production HTTPS origin without a path.');
+  }
+  const betterAuthSecret = (env['BETTER_AUTH_SECRET'] || '').trim();
+  if (betterAuthSecret && betterAuthSecret.length < 32) {
+    problems.push('BETTER_AUTH_SECRET must be at least 32 characters when set.');
+  }
 
   const corsOrigins = (env['CORS_ORIGIN'] || '').split(',').map((origin) => origin.trim()).filter(Boolean);
   if (corsOrigins.length === 0 || corsOrigins.some((origin) => !parseHttpsOrigin(origin))) {

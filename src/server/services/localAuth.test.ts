@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { hashPassword, verifyPassword, mintPasswordResetToken, verifyPasswordResetToken } from './localAuth.ts';
+import { encodeBetterAuthPassword, hashBetterAuthPassword, verifyBetterAuthPassword } from './betterAuthPassword.ts';
 
 test('password hashing uses unique salts and verifies with constant-time comparison', () => {
   const a = hashPassword('Str0ng!Passw0rd#2026');
@@ -30,4 +31,18 @@ test('password reset tokens are signed, expire and reject tampering', () => {
     if (previous === undefined) delete process.env['SESSION_SECRET'];
     else process.env['SESSION_SECRET'] = previous;
   }
+});
+
+test('Better Auth password bridge verifies legacy scrypt hashes and fails closed on malformed values', async () => {
+  const legacy = hashPassword('BridgePassword9!');
+  const encoded = encodeBetterAuthPassword(legacy.salt, legacy.hash);
+  assert.equal(encoded.startsWith('scrypt-v1$16384$8$1$'), true);
+  assert.equal(await verifyBetterAuthPassword('BridgePassword9!', encoded), true);
+  assert.equal(await verifyBetterAuthPassword('wrong-password', encoded), false);
+
+  const newlyHashed = await hashBetterAuthPassword('BridgePassword9!');
+  assert.equal(await verifyBetterAuthPassword('BridgePassword9!', newlyHashed), true);
+  assert.equal(await verifyBetterAuthPassword('BridgePassword9!', 'not-a-hash'), false);
+  assert.equal(await verifyBetterAuthPassword('BridgePassword9!', 'scrypt-v1$16384$8$1$bad$bad'), false);
+  assert.equal(await verifyBetterAuthPassword('BridgePassword9!', 'scrypt-v1$16384$8$1$' + '00'.repeat(16) + '$' + '00'.repeat(64)), false);
 });

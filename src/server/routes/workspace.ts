@@ -915,12 +915,35 @@ export function createWorkspaceRouter(): Router {
 
   router.get('/me/sessions', async (req: AuthedRequest, res) => {
     try {
-      const rows = await db
-        .select()
-        .from(s.sessions)
-        .where(eq(s.sessions.userId, req.actor!.userId))
-        .orderBy(desc(s.sessions.lastSeenAt));
-      res.json({ sessions: rows });
+      const actor = req.actor!;
+      const [legacyRows, betterAuthRows] = await Promise.all([
+        db
+          .select()
+          .from(s.sessions)
+          .where(eq(s.sessions.userId, actor.userId))
+          .orderBy(desc(s.sessions.lastSeenAt)),
+        db
+          .select()
+          .from(s.betterAuthSessions)
+          .where(eq(s.betterAuthSessions.userId, actor.userId))
+          .orderBy(desc(s.betterAuthSessions.updatedAt)),
+      ]);
+      const mappedBetterAuth = betterAuthRows.map((row) => ({
+        id: row.id,
+        userId: row.userId,
+        organizationId: actor.organizationId,
+        deviceLabel: (row.userAgent || 'Web browser').slice(0, 120),
+        authMethod: 'password',
+        revoked: false,
+        lastSeenAt: row.updatedAt,
+        expiresAt: row.expiresAt,
+        createdAt: row.createdAt,
+        isDemo: false,
+      }));
+      const sessions = [...legacyRows, ...mappedBetterAuth].sort(
+        (a, b) => new Date(b.lastSeenAt).getTime() - new Date(a.lastSeenAt).getTime(),
+      );
+      res.json({ sessions });
     } catch {
       res.status(500).json({ error: 'Unable to load sessions.' });
     }
@@ -938,6 +961,9 @@ export function createWorkspaceRouter(): Router {
         .update(s.sessions)
         .set({ revoked: true })
         .where(and(eq(s.sessions.id, parsedParams.data.id), eq(s.sessions.userId, req.actor!.userId)));
+      await db
+        .delete(s.betterAuthSessions)
+        .where(and(eq(s.betterAuthSessions.id, parsedParams.data.id), eq(s.betterAuthSessions.userId, req.actor!.userId)));
       res.json({ ok: true });
     } catch {
       res.status(500).json({ error: 'Unable to revoke session.' });

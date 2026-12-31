@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
 import type { Request, Response, NextFunction } from 'express';
 import { eq, and } from 'drizzle-orm';
+import { APIError } from 'better-auth/api';
+import { fromNodeHeaders } from 'better-auth/node';
 import { db, withSystemDb } from '../../db/index.ts';
 import { scopeRequestTenant, bypassScope } from '../../db/index.ts';
 import * as s from '../../db/schema.ts';
@@ -17,6 +19,7 @@ import { externalParticipantAllowed, hashSecretToken } from '../../domain/securi
 import { shouldBootstrapPlatformAdmin } from '../services/adminBootstrap.ts';
 import { resolveActiveApiKeyOwner } from '../services/apiKeyOwner.ts';
 import { verifySessionJwt } from '../services/sessionJwt.ts';
+import { auth as betterAuth } from '../betterAuth.ts';
 import { recordSecurityEvent } from '../services/audit.ts';
 import { csrfHeaderMatchesCookie, parseCookies, SESSION_COOKIE_NAME } from '../cookies.ts';
 
@@ -65,8 +68,17 @@ export interface AuthActor {
   accountStatus?: 'active' | 'deactivated' | 'pending_deletion';
   /** Session row id of the presented session JWT (kept alive on account deletion-request). */
   sessionId?: string;
-  authSource?: 'api_key' | 'sandbox' | 'bearer' | 'cookie';
+  authSource?: 'api_key' | 'sandbox' | 'bearer' | 'cookie' | 'better_auth';
   sessionExpiresAt?: string;
+}
+
+export interface BetterAuthSessionInfo {
+  id: string;
+  expiresAt: string;
+  createdAt?: string;
+  updatedAt?: string;
+  ipAddress?: string | null;
+  userAgent?: string | null;
 }
 
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
@@ -106,6 +118,14 @@ export interface AuthedRequest extends Request {
   correlationId?: string;
   /** Raw session JWT from the cookie; used to refresh Set-Cookie on admin surfaces. */
   sessionToken?: string;
+  /** Current Better Auth session when authSource === 'better_auth'. */
+  betterAuthSession?: BetterAuthSessionInfo;
+}
+
+function forwardBetterAuthCookies(headers: Headers, res: Response): void {
+  const withSetCookie = headers as Headers & { getSetCookie?: () => string[] };
+  const cookies = typeof withSetCookie.getSetCookie === 'function' ? withSetCookie.getSetCookie() : [];
+  for (const cookie of cookies) res.append('Set-Cookie', cookie);
 }
 
 export function correlationMiddleware(req: AuthedRequest, res: Response, next: NextFunction): void {
@@ -274,9 +294,11 @@ export async function requireAuth(
 
   const header = req.headers.authorization;
   const bearerToken = header?.startsWith('Bearer ') ? header.slice('Bearer '.length).trim() : '';
-  const cookieToken = parseCookies(req.headers.cookie)[SESSION_COOKIE_NAME] || '';
+  const cookies = parseCookies(req.headers.cookie);
+  const cookieToken = cookies[SESSION_COOKIE_NAME] || '';
   const token = bearerToken || cookieToken;
   const authSource: 'bearer' | 'cookie' = bearerToken ? 'bearer' : 'cookie';
+  const hasBetterAuthCookie = Object.keys(cookies).some((name) => /better-auth\.session_token$/.test(name));
 
   if (authSource === 'cookie' && token.startsWith(SANDBOX_TOKEN_PREFIX)) {
     res.status(401).json({ error: 'Session token is invalid or expired.' });
@@ -330,7 +352,104 @@ export async function requireAuth(
     }
   }
 
-  // Path 2: Tessera passkey session JWT (HS256 signed with SESSION_SECRET).
+  // Path 2: Better Auth cookie session (authoritative for the React sign-in cutover).
+  // Explicit Bearer credentials keep using the legacy JWT path below for API clients.
+  if (!bearerToken && hasBetterAuthCookie) {
+    try {
+      const { headers: refreshedHeaders, response: betterAuthResult } = await betterAuth.api.getSession({
+        headers: fromNodeHeaders(req.headers),
+        returnHeaders: true,
+        query: { disableCookieCache: true },
+      });
+      forwardBetterAuthCookies(refreshedHeaders, res);
+      if (!betterAuthResult) {
+        res.status(401).json({ error: 'Session token is invalid or expired.' });
+        return;
+      }
+      if (
+        !SAFE_METHODS.has(req.method.toUpperCase()) &&
+        !cookieOriginAllowed(req) &&
+        !csrfHeaderMatchesCookie(req)
+      ) {
+        res.status(403).json({ error: 'Cross-site request refused.' });
+        return;
+      }
+      const [userRow] = await db
+        .select()
+        .from(s.users)
+        .where(eq(s.users.id, betterAuthResult.session.userId))
+        .limit(1);
+      if (!userRow) {
+        res.status(401).json({ error: 'Session references an unknown user.' });
+        return;
+      }
+      if (userRow.status === 'deactivated') {
+        res.status(403).json({ error: 'This account has been deactivated.' });
+        return;
+      }
+      const isAdmin = userRow.platformRole === 'platform_admin';
+      const activeOrgId = userRow.activeOrganizationId || `org_${userRow.id}`;
+      await scopeRequestTenant(activeOrgId);
+      const [membership] = await db
+        .select()
+        .from(s.organizationMembers)
+        .where(
+          and(
+            eq(s.organizationMembers.organizationId, activeOrgId),
+            eq(s.organizationMembers.userId, userRow.id),
+          ),
+        )
+        .limit(1);
+      if ((!membership || membership.status !== 'active') && !isAdmin) {
+        res.status(403).json({
+          error: membership
+            ? 'Your membership in this workspace is not active. Contact your workspace administrator.'
+            : 'Your session is no longer valid for this organization.',
+        });
+        return;
+      }
+      const sessionExpiresAt = new Date(betterAuthResult.session.expiresAt).toISOString();
+      req.betterAuthSession = {
+        id: String(betterAuthResult.session.id),
+        expiresAt: sessionExpiresAt,
+        createdAt: betterAuthResult.session.createdAt
+          ? new Date(betterAuthResult.session.createdAt).toISOString()
+          : undefined,
+        updatedAt: betterAuthResult.session.updatedAt
+          ? new Date(betterAuthResult.session.updatedAt).toISOString()
+          : undefined,
+        ipAddress: betterAuthResult.session.ipAddress ?? null,
+        userAgent: betterAuthResult.session.userAgent ?? null,
+      };
+      req.actor = {
+        userId: userRow.id,
+        uid: `sso_${userRow.uid}`,
+        email: userRow.email,
+        displayName: userRow.displayName,
+        organizationId: activeOrgId,
+        role: isAdmin ? 'platform_admin' : ((membership?.roleKey as RoleKey) || 'member'),
+        platformRole: isAdmin ? 'platform_admin' : 'user',
+        isSandbox: false,
+        accountStatus: (userRow.status as AuthActor['accountStatus']) || 'active',
+        authSource: 'better_auth',
+        sessionExpiresAt,
+      };
+      if (!enforceExternalParticipantScope(req, res)) return;
+      next();
+      return;
+    } catch (err) {
+      const statusCode = err instanceof APIError ? Number(err.statusCode) : 0;
+      if (statusCode === 401 || statusCode === 403) {
+        res.status(401).json({ error: 'Session token is invalid or expired.' });
+        return;
+      }
+      console.error('Better Auth session resolution failed:', err instanceof Error ? err.message : 'Unknown error');
+      res.status(503).json({ error: 'Unable to verify your session right now. Please retry.' });
+      return;
+    }
+  }
+
+  // Path 3: Tessera passkey/session JWT (HS256 signed with SESSION_SECRET).
   if (token) {
     const sessionClaims = verifySessionJwt(token);
     if (sessionClaims) {

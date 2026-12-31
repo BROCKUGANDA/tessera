@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import express, { type NextFunction, type Request, type Response } from 'express';
+import { toNodeHandler } from 'better-auth/node';
 import { eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { firstFieldMessage } from './src/server/zodFriendly.ts';
@@ -48,6 +49,7 @@ import { getPaystackMode, isPaystackConfigured } from './src/server/services/pay
 import { ensureWebhookEncryptionKey, webhookEncryptionConfigured } from './src/server/services/webhookSecrets.ts';
 import { founderOpsRoutingAmbiguous, parseTrustProxy, validateNumericEnv, validateProductionConfig } from './src/server/config.ts';
 import { createLocalAuthRouter } from './src/server/routes/localAuth.ts';
+import { auth as betterAuth } from './src/server/betterAuth.ts';
 import { fireAndForget, isEmailConfigured, sendComplianceRequestConfirmationEmail, sendContactConfirmationEmail, sendContactInquiryEmail, sendOpsNotificationEmail, supportOpsEmail } from './src/server/services/email.ts';
 import { getSitemapXml, injectAppHtml, injectSeoIntoHtml, isPublicSsrRoute } from './src/seo/site.ts';
 import { missingStaticAssetMiddleware } from './src/server/staticAssets.ts';
@@ -134,6 +136,24 @@ async function start() {
   app.set('trust proxy', trustProxy);
   // Escape <, >, & in JSON responses (mitigates HTML-embedding/XSSI).
   app.set('json escape', true);
+  // Better Auth owns /api/auth. Normalize repeated slashes in that path before
+  // CORS/tenantScope/metrics so the hash-router in better-call can match it
+  // (and so the dashboard's //api/auth base URL probe reaches the same route).
+  app.use((req, _res, next) => {
+    const raw = req.originalUrl || req.url || '';
+    const queryIndex = raw.indexOf('?');
+    const pathPart = queryIndex >= 0 ? raw.slice(0, queryIndex) : raw;
+    const query = queryIndex >= 0 ? raw.slice(queryIndex) : '';
+    if (/^\/+api\/auth(?:\/|$)/.test(pathPart)) {
+      const suffix = pathPart.replace(/^\/+api\/auth/, '').replace(/\/{2,}/g, '/');
+      const clean = `/api/auth${suffix}`;
+      if (clean !== pathPart) {
+        req.originalUrl = clean + query;
+        req.url = clean + query;
+      }
+    }
+    next();
+  });
   // Production security headers apply to every response (HTML, static, API,
   // redirects and errors) before CORS/OPTIONS handling.
   app.use(securityHeaders);
@@ -165,7 +185,10 @@ async function start() {
       res.setHeader('Access-Control-Allow-Origin', origin);
       res.setHeader('Vary', 'Origin');
       res.setHeader('Access-Control-Allow-Credentials', 'true');
-      res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, X-Correlation-ID, X-CSRF-Token, X-MFA-Step-Up');
+      res.setHeader(
+        'Access-Control-Allow-Headers',
+        'Authorization, Content-Type, X-Correlation-ID, X-CSRF-Token, X-MFA-Step-Up, X-MFA-Code, X-Visitor-Id, X-Sentinel-Request-Id, X-Sentinel-Visitor-Id, X-PoW-Challenge, X-PoW-Reason, X-PoW-Solution, X-Sentinel-PoW-Challenge, X-Sentinel-PoW-Reason, X-Sentinel-PoW-Solution',
+      );
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
       res.setHeader('Access-Control-Max-Age', '600');
     }
@@ -219,6 +242,24 @@ async function start() {
   // mounted before global express.json or the signature sees re-serialized JSON
   // (R3-A-06).
   app.use('/api/a2a/remote-test-agent', express.raw({ type: 'application/json', limit: '1mb' }), createRemoteTestAgentRouter());
+
+  // Better Auth must see the raw request body, so mount it before express.json.
+  // Existing SAML SSO routes keep their own parser-backed handlers below.
+  const betterAuthNodeHandler = toNodeHandler(betterAuth);
+  app.all(/^\/api\/auth(?:\/.*)?$/, (req, res, next) => {
+    if (req.path === '/api/auth/saml' || req.path.startsWith('/api/auth/saml/')) {
+      next();
+      return;
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    if (req.path === '/api/auth' || req.path === '/api/auth/') {
+      if (req.method === 'GET' || req.method === 'HEAD') {
+        res.status(200).json({ ok: true });
+        return;
+      }
+    }
+    Promise.resolve(betterAuthNodeHandler(req, res)).catch(next);
+  });
 
   app.use(express.json({ limit: '1mb' }));
   // First-party email/password auth endpoints (public, rate-limited inside).

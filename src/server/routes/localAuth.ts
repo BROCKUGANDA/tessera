@@ -13,6 +13,7 @@ import { shouldBootstrapPlatformAdmin } from '../services/adminBootstrap.ts';
 import { appendAuditEvent, recordSecurityEvent } from '../services/audit.ts';
 import { fireAndForget, sendAccountExistsEmail, sendFounderAccountEventEmail, sendOpsNotificationEmail, sendPasswordChangedEmail, sendPasswordResetEmail, sendVerificationEmail, sendWelcomeEmail, supportOpsEmail } from '../services/email.ts';
 import { hashPassword, mintEmailVerificationToken, mintPasswordResetToken, timingEqualizer, verifyEmailVerificationToken, verifyPassword, verifyPasswordResetToken } from '../services/localAuth.ts';
+import { encodeBetterAuthPassword } from '../services/betterAuthPassword.ts';
 import { isLocked, recordFailure, resetFailures } from '../services/lockout.ts';
 import { verifyMfaStepUpCode } from '../services/mfaStepUp.ts';
 import { rateLimit } from '../middleware/rateLimit.ts';
@@ -142,6 +143,18 @@ export function createLocalAuthRouter(): Router {
         res.status(500).json({ error: 'Unable to create your account.' });
         return;
       }
+      // Keep Better Auth's credential account in lockstep with the legacy
+      // users.password_hash/password_salt columns so the Better Auth sign-in
+      // cutover works for accounts created after the migration.
+      await db.insert(s.betterAuthAccounts).values({
+        id: `bacct_${crypto.randomBytes(10).toString('hex')}`,
+        accountId: userId,
+        providerId: 'credential',
+        userId,
+        password: encodeBetterAuthPassword(salt, hash),
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      });
 
       await scopeRequestTenant(`org_${userId}`);
       const workspaceRole = parsed.data.role;
@@ -459,6 +472,23 @@ export function createLocalAuthRouter(): Router {
       }
       await withSystemDb(async (sys) => {
         await sys.update(s.sessions).set({ revoked: true }).where(eq(s.sessions.userId, claims.sub));
+        const encoded = encodeBetterAuthPassword(salt, hash);
+        await sys
+          .insert(s.betterAuthAccounts)
+          .values({
+            id: `bacct_${crypto.randomBytes(10).toString('hex')}`,
+            accountId: claims.sub,
+            providerId: 'credential',
+            userId: claims.sub,
+            password: encoded,
+            createdAt: new Date(),
+            updatedAt: new Date(),
+          })
+          .onConflictDoUpdate({
+            target: [s.betterAuthAccounts.providerId, s.betterAuthAccounts.accountId],
+            set: { password: encoded, updatedAt: new Date() },
+          });
+        await sys.delete(s.betterAuthSessions).where(eq(s.betterAuthSessions.userId, claims.sub));
         // B-02: a password reset is account recovery; any passkey enrolled before
         // it (possibly by a session thief) must not survive the reset.
         await sys.delete(s.webauthnCredentials).where(eq(s.webauthnCredentials.userId, claims.sub));

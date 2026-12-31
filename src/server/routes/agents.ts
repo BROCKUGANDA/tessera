@@ -981,6 +981,13 @@ export function createAgentsRouter(): Router {
         .update(s.sessions)
         .set({ revoked: true })
         .where(actor.sessionId ? and(eq(s.sessions.userId, actor.userId), ne(s.sessions.id, actor.sessionId)) : eq(s.sessions.userId, actor.userId));
+      await db
+        .delete(s.betterAuthSessions)
+        .where(
+          req.betterAuthSession
+            ? and(eq(s.betterAuthSessions.userId, actor.userId), ne(s.betterAuthSessions.id, req.betterAuthSession.id))
+            : eq(s.betterAuthSessions.userId, actor.userId),
+        );
       await db.update(s.consentRecords).set({ revocationState: 'revoked' }).where(and(eq(s.consentRecords.userId, actor.userId), eq(s.consentRecords.revocationState, 'active')));
       await db.update(s.suppressionRules).set({ active: false }).where(and(eq(s.suppressionRules.organizationId, actor.organizationId), eq(s.suppressionRules.subjectKey, actor.userId)));
       await appendAuditEvent({ organizationId: actor.organizationId, actorUserId: actor.userId, actorLabel: actor.displayName, action: 'privacy.account_deletion_requested', resourceType: 'user', resourceId: actor.userId, outcome: 'allowed', summary: `Account deletion requested; writes disabled immediately, purge scheduled for ${scheduledFor.toISOString()}.${reason ? ` Reason: ${reason}` : ''}`, correlationId: req.correlationId, isDemo: false });

@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { Router } from 'express';
+import { fromNodeHeaders } from 'better-auth/node';
 import { createSafeRouter } from '../middleware/safeRouter.ts';
 import { and, desc, eq, inArray, ne, sql } from 'drizzle-orm';
 import { z } from 'zod';
@@ -8,6 +9,8 @@ import { localDevOrigin } from '../devOrigin.ts';
 import { db, bypassScope } from '../../db/index.ts';
 import * as s from '../../db/schema.ts';
 import type { AuthedRequest } from '../middleware/auth.ts';
+import { auth as betterAuth } from '../betterAuth.ts';
+import { verifySessionJwt } from '../services/sessionJwt.ts';
 import { validateIntentDraft } from '../../domain/intentValidator.ts';
 import { clampAutonomyLevel } from '../../domain/policyEngine.ts';
 import { subscriptionKeepsAccess, trialExpired, trialWindowEndsAt } from '../../domain/subscriptionAccess.ts';
@@ -15,7 +18,7 @@ import { tenantSubscriptionRow } from '../services/subscriptionGate.ts';
 import { appendAuditEvent } from '../services/audit.ts';
 import { fireAndForget, sendVerificationEmail } from '../services/email.ts';
 import { mintEmailVerificationToken } from '../services/localAuth.ts';
-import { buildClearCsrfCookie, buildClearSessionCookie } from '../cookies.ts';
+import { buildClearCsrfCookie, buildClearSessionCookie, parseCookies, SESSION_COOKIE_NAME } from '../cookies.ts';
 import { pageMeta, parsePageQuery } from '../pagination.ts';
 import { consumeUsage, requireIntentRoom, usageGate } from '../services/entitlements.ts';
 import {
@@ -85,6 +88,35 @@ export function createCoreRouter(): Router {
   router.post('/auth/logout', async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
+      if (actor.authSource === 'better_auth') {
+        try {
+          const result = await betterAuth.api.signOut({
+            headers: fromNodeHeaders(req.headers),
+            returnHeaders: true,
+          });
+          const headers = (result as unknown as { headers?: Headers }).headers;
+          const setCookies = (headers as (Headers & { getSetCookie?: () => string[] }) | undefined)?.getSetCookie?.() || [];
+          for (const cookie of setCookies) res.append('Set-Cookie', cookie);
+        } catch (err) {
+          console.error('Better Auth sign-out failed:', err instanceof Error ? err.message : 'unknown error');
+        }
+      }
+      // During the dual-cookie transition, clear/revoke a legacy session cookie
+      // as well, even when the request authenticated through Better Auth.
+      try {
+        const legacyToken = parseCookies(req.headers.cookie)[SESSION_COOKIE_NAME];
+        if (legacyToken) {
+          const claims = verifySessionJwt(legacyToken);
+          if (claims && claims.sub === actor.userId && typeof claims.sid === 'string') {
+            await db
+              .update(s.sessions)
+              .set({ revoked: true })
+              .where(and(eq(s.sessions.id, claims.sid), eq(s.sessions.userId, actor.userId)));
+          }
+        }
+      } catch (err) {
+        console.error('Legacy session cleanup during sign-out failed:', err instanceof Error ? err.message : 'unknown error');
+      }
       if (actor.sessionId) {
         await db
           .update(s.sessions)
@@ -149,6 +181,9 @@ export function createCoreRouter(): Router {
               .limit(1),
           )
         : [];
+      const betterAuthSession = actor.authSource === 'better_auth' && req.betterAuthSession
+        ? req.betterAuthSession
+        : null;
       const unreadNotifs = await db
         .select({ id: s.notifications.id })
         .from(s.notifications)
@@ -189,7 +224,15 @@ export function createCoreRouter(): Router {
         notificationPreferences: notifPrefs ?? null,
         unreadNotifications: unreadNotifs.length,
         aiConfigured: isAiConfigured(),
-        session: sessionRow
+        session: betterAuthSession
+          ? {
+              id: betterAuthSession.id,
+              authMethod: 'password',
+              deviceLabel: (betterAuthSession.userAgent || 'Web browser').slice(0, 120),
+              expiresAt: betterAuthSession.expiresAt,
+              lastSeenAt: betterAuthSession.updatedAt || betterAuthSession.createdAt || new Date().toISOString(),
+            }
+          : sessionRow
           ? {
               id: sessionRow.id,
               authMethod: sessionRow.authMethod,

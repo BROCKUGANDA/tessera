@@ -68,6 +68,8 @@ services:
         generateValue: true
       - key: HMAC_SECRET
         generateValue: true
+      - key: BETTER_AUTH_API_KEY
+        sync: false
       - key: PAYSTACK_SECRET_KEY
         sync: false
       - key: PAYSTACK_PUBLIC_KEY
