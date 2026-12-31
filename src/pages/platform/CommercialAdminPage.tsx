@@ -48,7 +48,7 @@ interface Overview {
   }>;
   enterpriseContracts: Array<{ id: string; organizationId: string; contractNumber: string; status: string; startAt: string; endAt: string; billingCycle: string; currency: string; customPriceMinor: number }>;
   partners: Array<{ id: string; name: string; type: string; status: string; commissionPercent: number; payoutTerms: string; referralCode?: string }>;
-  marketplaceListings: Array<{ id: string; providerKey: string; name: string; pricingModel: string; priceMinor: number; currency: string; status: string; fulfilmentMode?: string; fulfilmentFeatureKey?: string | null }>;
+  marketplaceListings: Array<{ id: string; providerKey: string; name: string; pricingModel: string; priceMinor: number; currency: string; status: string; fulfilmentMode?: string; fulfilmentFeatureKey?: string | null; fulfilmentAdapterKey?: string | null }>;
   partnerCommissions: Array<{ id: string; partnerId: string; organizationId: string | null; amountMinor: number; currency: string; status: string }>;
   partnerPayouts: Array<{ id: string; partnerId: string; amountMinor: number; currency: string; status: string; reference: string }>;
   marketplacePurchases: Array<{ id: string; organizationId: string; listingId: string; status: string; createdAt: string; fulfilmentStatus?: string; fulfilledAt?: string | null; entitlementId?: string | null; fulfilmentReference?: string | null }>;
@@ -296,7 +296,7 @@ export function CommercialAdminPage() {
   const [coupon, setCoupon] = useState({ code: '', description: '', discountPercent: '10', maxRedemptions: '100' });
   const [contract, setContract] = useState({ organizationId: '', startAt: '', endAt: '', billingCycle: 'annual', currency: 'USD', customPriceMinor: '0', paymentTermsDays: '30', purchaseOrderRef: '', activate: false, featuresJson: '[]' });
   const [partner, setPartner] = useState({ name: '', type: 'referral', commissionPercent: '10', payoutTerms: '' });
-  const [listing, setListing] = useState({ providerKey: '', name: '', description: '', pricingModel: 'one_time', priceMinor: '0', currency: 'USD', fulfilmentMode: 'manual', fulfilmentFeatureKey: '' });
+  const [listing, setListing] = useState({ providerKey: '', name: '', description: '', pricingModel: 'one_time', priceMinor: '0', currency: 'USD', fulfilmentMode: 'manual', fulfilmentFeatureKey: '', fulfilmentAdapterKey: '' });
   const [versionForm, setVersionForm] = useState({
     planKey: 'network' as PlanKey,
     monthlyPriceUsd: '1400',
@@ -925,6 +925,9 @@ export function CommercialAdminPage() {
     if (listing.fulfilmentMode === 'entitlement' && !(listing.fulfilmentFeatureKey in PLAN_FEATURE_MIN_PLAN)) {
       return fail('Choose a known plan feature for automatic fulfilment.');
     }
+    if (listing.fulfilmentMode === 'connector' && !/^[a-z0-9][a-z0-9_-]{1,63}$/.test(listing.fulfilmentAdapterKey.trim())) {
+      return fail('Enter a valid connector adapter key (2–64 chars: lowercase letters, digits, _ or -). It must match an adapter registered by the deployment.');
+    }
     await runAction('listing', async () => {
       try {
         // Listings created here are always pending; approval is a separate step.
@@ -939,10 +942,11 @@ export function CommercialAdminPage() {
             currency: listing.currency,
             fulfilmentMode: listing.fulfilmentMode,
             ...(listing.fulfilmentMode === 'entitlement' ? { fulfilmentFeatureKey: listing.fulfilmentFeatureKey } : {}),
+            ...(listing.fulfilmentMode === 'connector' ? { fulfilmentAdapterKey: listing.fulfilmentAdapterKey.trim() } : {}),
           }),
         });
         pushToast('Marketplace listing created as pending. Approve it to make it purchasable.', 'ok');
-        setListing({ ...listing, providerKey: '', name: '', description: '', priceMinor: '0' });
+        setListing({ ...listing, providerKey: '', name: '', description: '', priceMinor: '0', fulfilmentAdapterKey: '' });
         await load();
       } catch (err) {
         reportError(err, 'Listing creation failed.');
@@ -2148,7 +2152,7 @@ export function CommercialAdminPage() {
               <div key={l.id} className="flex flex-wrap items-center justify-between gap-2 border-b border-line py-2 text-xs last:border-0">
                 <span className="min-w-0 break-words">
                   {l.name} · {l.providerKey} · {formatCurrencyMinor(l.priceMinor, l.currency)} · one-time
-                  <span className="text-ink-muted"> · {l.fulfilmentMode === 'entitlement' ? `auto-grants ${l.fulfilmentFeatureKey}` : 'manual fulfilment'}</span>
+                  <span className="text-ink-muted"> · {l.fulfilmentMode === 'entitlement' ? `auto-grants ${l.fulfilmentFeatureKey}` : l.fulfilmentMode === 'connector' ? `connector delivery (${l.fulfilmentAdapterKey ?? 'no key'})` : 'manual fulfilment'}</span>
                 </span>
                 <span className="flex flex-wrap items-center gap-2">
                   <StatusLine tone={statusTone(l.status)} label={l.status} />
@@ -2193,14 +2197,15 @@ export function CommercialAdminPage() {
           </Surface>
           <Surface className="space-y-3">
             <h2 className="text-sm font-semibold text-ink">Create marketplace listing</h2>
-            <p className="text-xs text-ink-muted">New listings always start as pending and are one-time purchases. They become purchasable only after the separate approval action above. Manual listings stay awaiting fulfilment until an administrator delivers them; automatic listings grant one known plan feature immediately after verified payment. Recurring marketplace billing is not yet supported.</p>
+            <p className="text-xs text-ink-muted">New listings always start as pending and are one-time purchases. They become purchasable only after the separate approval action above. Manual listings stay awaiting fulfilment until an administrator delivers them; automatic listings grant one known plan feature immediately after verified payment; connector listings deliver through a deployment-registered adapter after verified payment (unregistered keys stay manually deliverable). Recurring marketplace billing is not yet supported.</p>
             <div className="grid gap-3 sm:grid-cols-2">
               <Field label="Provider key" required><Input value={listing.providerKey} onChange={(e) => setListing({ ...listing, providerKey: e.target.value })} placeholder="data_enrichment" /></Field>
               <Field label="Name" required><Input value={listing.name} onChange={(e) => setListing({ ...listing, name: e.target.value })} /></Field>
               <Field label="Fulfilment">
-                <Select value={listing.fulfilmentMode} onChange={(e) => setListing({ ...listing, fulfilmentMode: e.target.value, fulfilmentFeatureKey: e.target.value === 'entitlement' ? listing.fulfilmentFeatureKey : '' })}>
+                <Select value={listing.fulfilmentMode} onChange={(e) => setListing({ ...listing, fulfilmentMode: e.target.value, fulfilmentFeatureKey: e.target.value === 'entitlement' ? listing.fulfilmentFeatureKey : '', fulfilmentAdapterKey: e.target.value === 'connector' ? listing.fulfilmentAdapterKey : '' })}>
                   <option value="manual">Manual after verified payment</option>
                   <option value="entitlement">Automatic feature grant</option>
+                  <option value="connector">Connector delivery (registered adapter)</option>
                 </Select>
               </Field>
               {listing.fulfilmentMode === 'entitlement' && (
@@ -2211,6 +2216,11 @@ export function CommercialAdminPage() {
                       <option key={feature} value={feature}>{feature}</option>
                     ))}
                   </Select>
+                </Field>
+              )}
+              {listing.fulfilmentMode === 'connector' && (
+                <Field label="Adapter key" hint="Must match an adapter registered by this deployment (lowercase letters, digits, _ or -). Purchases stay manually deliverable until it is registered.">
+                  <Input value={listing.fulfilmentAdapterKey} onChange={(e) => setListing({ ...listing, fulfilmentAdapterKey: e.target.value })} placeholder="e.g. crm-sync" maxLength={64} />
                 </Field>
               )}
               <Field label="Price (minor units)" required><Input type="number" min={1} step={1} value={listing.priceMinor} onChange={(e) => setListing({ ...listing, priceMinor: e.target.value })} /></Field>
