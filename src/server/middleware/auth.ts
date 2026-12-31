@@ -12,7 +12,7 @@ import {
   seedDemoWorkspace,
   provisionRealUserWorkspace,
 } from '../../db/seed.ts';
-import type { RoleKey } from '../../domain/policyEngine.ts';
+import { canManageBilling, type RoleKey } from '../../domain/policyEngine.ts';
 import { externalParticipantAllowed, hashSecretToken } from '../../domain/securityGuards.ts';
 import { shouldBootstrapPlatformAdmin } from '../services/adminBootstrap.ts';
 import { resolveActiveApiKeyOwner } from '../services/apiKeyOwner.ts';
@@ -423,4 +423,29 @@ export function requireRole(...allowed: RoleKey[]) {
       error: "You don't have permission for this area.",
     });
   };
+}
+
+/** Organization administrators (or platform operators) only. */
+export const requireOrgAdmin = requireRole('org_admin', 'platform_admin');
+
+/** Platform operators only. */
+export const requirePlatformAdmin = requireRole('platform_admin');
+
+/**
+ * Billing managers are organization admins, platform operators, or the owner
+ * of a self-serve personal workspace (`org_<userId>`).
+ */
+export function requireBillingAccess(req: AuthedRequest, res: Response, next: NextFunction): void {
+  const actor = req.actor;
+  if (!actor) {
+    res.status(401).json({ error: 'Authentication required.' });
+    return;
+  }
+  if (canManageBilling(actor)) {
+    next();
+    return;
+  }
+  res.status(403).json({
+    error: 'Only workspace administrators or personal workspace owners can manage billing.',
+  });
 }

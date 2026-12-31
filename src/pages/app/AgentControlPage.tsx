@@ -38,6 +38,7 @@ import {
   useToast,
 } from '../../components/ui';
 import { AgentActivityChronicle } from '../../components/signature';
+import { PlanGate } from '../../components/billing/PlanGate';
 
 type AgentTab = 'registry' | 'permissions' | 'activity' | 'memories' | 'a2a' | 'mcp';
 
@@ -364,6 +365,7 @@ export function AgentControlPage() {
           </Surface>
         )
       ) : tab === 'a2a' ? (
+        <PlanGate feature="a2aGatewayAllowlist">
         <div className="space-y-6">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <p className="max-w-2xl text-xs leading-relaxed text-ink-muted">
@@ -459,6 +461,7 @@ export function AgentControlPage() {
             )}
           </Surface>
         </div>
+        </PlanGate>
       ) : (
         <div className="space-y-6">
           <p className="max-w-2xl text-xs leading-relaxed text-ink-muted">

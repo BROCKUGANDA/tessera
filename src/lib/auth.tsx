@@ -10,6 +10,7 @@ import {
 import { apiJson, logOut, setSandboxToken, setSsoSessionToken } from './firebase';
 import type { MeResponse } from './types';
 import type { RoleKey } from '../domain/policyEngine';
+import type { SignupRole } from '../domain/signupRoles';
 
 interface AuthContextValue {
   loading: boolean;
@@ -26,7 +27,7 @@ interface AuthContextValue {
     email: string,
     password: string,
     refCode?: string,
-    accountType?: 'organization' | 'individual',
+    role?: SignupRole,
   ) => Promise<MeResponse | 'verification_sent' | null>;
   sendResetEmail: (email: string) => Promise<boolean>;
   resetPassword: (token: string, password: string) => Promise<boolean>;
@@ -156,7 +157,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       email: string,
       password: string,
       refCode?: string,
-      accountType: 'organization' | 'individual' = 'organization',
+      role: SignupRole = 'member',
     ): Promise<MeResponse | 'verification_sent' | null> => {
       setAuthenticating(true);
       setError(null);
@@ -165,7 +166,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setSsoSessionToken(null);
         const data = await apiJson<{ token?: string; accepted?: boolean }>('/api/public/auth/sign-up', {
           method: 'POST',
-          body: JSON.stringify({ fullName: displayName, email, password, accountType, ref: refCode || '' }),
+          body: JSON.stringify({ fullName: displayName, email, password, role, ref: refCode || '' }),
         });
         if (!data.token) return 'verification_sent';
         setSsoSessionToken(data.token);

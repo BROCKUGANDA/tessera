@@ -15,7 +15,7 @@ import {
   type PlanKey,
 } from '../../domain/billingAndTools.ts';
 import { verifyPaystackWebhookRequest } from '../../domain/securityGuards.ts';
-import { requireRole, type AuthedRequest } from '../middleware/auth.ts';
+import { requireBillingAccess, requireRole, type AuthedRequest } from '../middleware/auth.ts';
 import { appendAuditEvent, recordSecurityEvent } from '../services/audit.ts';
 import { fireAndForget, sendFounderBillingEventEmail, sendOpsNotificationEmail, sendPaymentFailedEmail, sendSubscriptionChangedEmail, supportOpsEmail } from '../services/email.ts';
 import { listUsage, loadEntitlement, syncSeatsUsed } from '../services/entitlements.ts';
@@ -605,7 +605,7 @@ const idParamSchema = z.object({
 export function createBillingRouter(): Router {
   const router = Router();
 
-  router.get('/billing/overview', requireRole('org_admin', 'platform_admin'), async (req: AuthedRequest, res) => {
+  router.get('/billing/overview', requireBillingAccess, async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
       const [subRows, profileRows, txRows, invoiceRows, promoRows, planRows, currencyRows] = await Promise.all([
@@ -651,7 +651,7 @@ export function createBillingRouter(): Router {
     }
   });
 
-  router.post('/billing/quote', requireRole('org_admin', 'platform_admin'), async (req: AuthedRequest, res) => {
+  router.post('/billing/quote', requireBillingAccess, async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
       const parsed = quoteSchema.safeParse(req.body);
@@ -722,7 +722,7 @@ export function createBillingRouter(): Router {
     }
   });
 
-  router.put('/billing/profile', requireRole('org_admin', 'platform_admin'), async (req: AuthedRequest, res) => {
+  router.put('/billing/profile', requireBillingAccess, async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
       const schema = z.object({
@@ -781,7 +781,7 @@ export function createBillingRouter(): Router {
     }
   });
 
-  router.post('/billing/checkout/initialize', requireRole('org_admin', 'platform_admin'), async (req: AuthedRequest, res) => {
+  router.post('/billing/checkout/initialize', requireBillingAccess, async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
       const schema = quoteSchema.extend({
@@ -1084,7 +1084,7 @@ export function createBillingRouter(): Router {
   });
 
   // Strictly isolated to synthetic sandbox sessions so real tenants can never fabricate payment
-  router.post('/billing/checkout/sandbox-complete', requireRole('org_admin', 'platform_admin'), async (req: AuthedRequest, res) => {
+  router.post('/billing/checkout/sandbox-complete', requireBillingAccess, async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
       if (!actor.isSandbox) {
@@ -1143,7 +1143,7 @@ export function createBillingRouter(): Router {
     }
   });
 
-  router.post('/billing/checkout/verify', requireRole('org_admin', 'platform_admin'), async (req: AuthedRequest, res) => {
+  router.post('/billing/checkout/verify', requireBillingAccess, async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
       const verifyParsed = z.object({ reference: z.string().nullable().optional() }).optional().safeParse(req.body);
@@ -1334,7 +1334,7 @@ export function createBillingRouter(): Router {
     }
   });
 
-  router.post('/billing/subscription/cancel', requireRole('org_admin', 'platform_admin'), async (req: AuthedRequest, res) => {
+  router.post('/billing/subscription/cancel', requireBillingAccess, async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
       const cancelParsed = z.object({ reason: z.string().nullable().optional() }).optional().safeParse(req.body);
@@ -1408,7 +1408,7 @@ export function createBillingRouter(): Router {
     }
   });
 
-  router.post('/billing/subscription/resume', requireRole('org_admin', 'platform_admin'), async (req: AuthedRequest, res) => {
+  router.post('/billing/subscription/resume', requireBillingAccess, async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
       const [existing] = await db
@@ -1489,7 +1489,7 @@ export function createBillingRouter(): Router {
     }
   });
 
-  router.get('/billing/credits', requireRole('org_admin', 'platform_admin'), async (req: AuthedRequest, res) => {
+  router.get('/billing/credits', requireBillingAccess, async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
       const [wallet, transactions, packages] = await Promise.all([
@@ -1504,7 +1504,7 @@ export function createBillingRouter(): Router {
     }
   });
 
-  router.post('/billing/credits/packages/:id/checkout', requireRole('org_admin', 'platform_admin'), async (req: AuthedRequest, res) => {
+  router.post('/billing/credits/packages/:id/checkout', requireBillingAccess, async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
       const packageId = String(req.params.id || '').trim();
@@ -1584,7 +1584,7 @@ export function createBillingRouter(): Router {
     }
   });
 
-  router.get('/billing/invoices', requireRole('org_admin', 'platform_admin'), async (req: AuthedRequest, res) => {
+  router.get('/billing/invoices', requireBillingAccess, async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
       const rows = await db
@@ -1600,7 +1600,7 @@ export function createBillingRouter(): Router {
     }
   });
 
-  router.get('/billing/invoices/:id/pdf', requireRole('org_admin', 'platform_admin'), async (req: AuthedRequest, res) => {
+  router.get('/billing/invoices/:id/pdf', requireBillingAccess, async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
       const invoiceId = String(req.params.id || '').trim();
@@ -1658,7 +1658,7 @@ export function createBillingRouter(): Router {
     }
   });
 
-  router.get('/billing/invoices/:id', requireRole('org_admin', 'platform_admin'), async (req: AuthedRequest, res) => {
+  router.get('/billing/invoices/:id', requireBillingAccess, async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
       const idParsed = idParamSchema.safeParse(req.params);

@@ -5,6 +5,7 @@ import { ArrowUpRight, Mail, Menu, X } from 'lucide-react';
 import { TesseraMark } from '../brand/TesseraMark';
 import { Button } from '../ui';
 import { useAuth } from '../../lib/auth';
+import { dashboardPathForRole, workspaceEntryLabel } from '../../lib/dashboard';
 import { founderContactEmail } from '../../seo/site';
 
 const PRIMARY_NAV = [
@@ -75,6 +76,8 @@ export function PublicShell({
   const { pathname } = useLocation();
   const { me } = useAuth();
   const [menuOpen, setMenuOpen] = useState(false);
+  const entryPath = me ? dashboardPathForRole(me.actor.role, me.actor.platformRole) : '/auth/sign-in';
+  const entryLabel = me ? workspaceEntryLabel(me.actor.role, me.actor.platformRole) : 'Enter Workspace';
 
   useEffect(() => {
     setMenuOpen(false);
@@ -143,9 +146,9 @@ export function PublicShell({
           </nav>
 
           <div className="flex items-center gap-2 sm:gap-3 shrink-0">
-            <Link to={me ? '/app/home' : '/auth/sign-in'} className="hidden sm:inline-flex">
+            <Link to={entryPath} className="hidden sm:inline-flex">
               <Button variant={isDarkHeader ? 'champagne' : 'primary'} size="sm" className="ui-tap">
-                {me ? 'Open Workspace' : 'Enter Workspace'}
+                {entryLabel}
               </Button>
             </Link>
             <button
@@ -217,9 +220,9 @@ export function PublicShell({
                   <Mail className="h-4 w-4 text-salon-gold" aria-hidden="true" />
                   <span>{founderContactEmail()}</span>
                 </a>
-                <Link to={me ? '/app/home' : '/auth/sign-in'} className="block">
+                <Link to={entryPath} className="block">
                   <Button variant="champagne" className="w-full" size="lg">
-                    {me ? 'Open Workspace' : 'Enter Workspace'}
+                    {entryLabel}
                   </Button>
                 </Link>
               </div>
@@ -260,8 +263,11 @@ export function PublicShell({
                   <ul className="space-y-2 text-sm">
                     {col.links.map((link) => (
                       <li key={link.to}>
-                        <Link to={link.to} className="text-salon-blush/80 transition-colors hover:text-salon-ivory">
-                          {link.label}
+                        <Link
+                          to={link.to === '/auth/sign-in' && me ? entryPath : link.to}
+                          className="text-salon-blush/80 transition-colors hover:text-salon-ivory"
+                        >
+                          {link.to === '/auth/sign-in' && me ? entryLabel : link.label}
                         </Link>
                       </li>
                     ))}

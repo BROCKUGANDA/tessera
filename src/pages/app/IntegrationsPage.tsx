@@ -1,8 +1,12 @@
 import { useCallback, useEffect, useRef, useState, type ChangeEvent } from 'react';
-import { Download, ExternalLink, FileSpreadsheet, KeyRound, RefreshCw, Settings2, Unplug, Upload } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
+import { Download, ExternalLink, FileSpreadsheet, KeyRound, Lock, RefreshCw, Settings2, Unplug, Upload } from 'lucide-react';
 import { apiDownload, apiJson } from '../../lib/firebase';
 import type { IntegrationRecord } from '../../lib/types';
 import { formatDateTime } from '../../lib/format';
+import { useAuth } from '../../lib/auth';
+import { canManageBilling } from '../../domain/policyEngine';
+import { planFeatureAvailable } from '../../domain/entitlements';
 import {
   CONTACT_IMPORT_AUTHORITY_ATTESTATION_TEXT,
   CONTACT_IMPORT_AUTHORITY_ATTESTATION_VERSION,
@@ -61,6 +65,10 @@ function formatStatus(status: string): { label: string; tone: 'ok' | 'warn' | 'n
 
 export function IntegrationsPage() {
   const { pushToast } = useToast();
+  const { me } = useAuth();
+  const navigate = useNavigate();
+  const canImport = planFeatureAvailable(me?.organization?.planTier, 'csvVcardImport');
+  const canBill = canManageBilling(me?.actor);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [items, setItems] = useState<IntegrationRecord[]>([]);
   const [readiness, setReadiness] = useState<Record<string, ProviderReadiness>>({});
@@ -249,10 +257,25 @@ export function IntegrationsPage() {
         description="Every adapter defaults to metadata-first scope. Import contacts via CSV or vCard directly, or inspect environment-backed OAuth 2.0 readiness."
         actions={
           <div className="flex flex-wrap items-center gap-2">
-            <Button size="sm" variant="primary" onClick={() => setImportOpen(true)}>
-              <Upload className="h-3.5 w-3.5" />
-              <span>Import CSV / vCard</span>
-            </Button>
+            {canImport ? (
+              <Button size="sm" variant="primary" onClick={() => setImportOpen(true)}>
+                <Upload className="h-3.5 w-3.5" />
+                <span>Import CSV / vCard</span>
+              </Button>
+            ) : (
+              <Button
+                size="sm"
+                variant="secondary"
+                title="Available on the Business plan"
+                onClick={() => {
+                  if (canBill) navigate('/org/billing');
+                  else pushToast('Ask your workspace administrator to upgrade to Business for CSV / vCard import.', 'info');
+                }}
+              >
+                <Lock className="h-3.5 w-3.5" />
+                <span>Import (Business+)</span>
+              </Button>
+            )}
             <Button
               size="sm"
               variant="secondary"

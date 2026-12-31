@@ -7,7 +7,7 @@ import crypto from 'node:crypto';
 import { verifyOrgAuditChain } from '../services/audit.ts';
 import { listUsage } from '../services/entitlements.ts';
 import { fireAndForget, sendOpsNotificationEmail, supportOpsEmail } from '../services/email.ts';
-import { requireRole, type AuthedRequest } from '../middleware/auth.ts';
+import { requireOrgAdmin, requirePlatformAdmin, type AuthedRequest } from '../middleware/auth.ts';
 import { createSafeRouter } from '../middleware/safeRouter.ts';
 import { rateLimit } from '../middleware/rateLimit.ts';
 import { firstFieldMessage } from '../zodFriendly.ts';
@@ -96,7 +96,7 @@ export function createExtensionsRouter(): Router {
   });
 
   // 7. Usage summary
-  r.get('/extensions/usage-summary', async (req: AuthedRequest, res) => {
+  r.get('/extensions/usage-summary', requireOrgAdmin, async (req: AuthedRequest, res) => {
     const orgId = req.actor!.organizationId;
     const usage = await listUsage(orgId);
     res.json({ usage });
@@ -147,7 +147,7 @@ export function createExtensionsRouter(): Router {
   });
 
   // 11. Tenant insights (admin/platform)
-  r.get('/extensions/tenant-insights', async (req: AuthedRequest, res) => {
+  r.get('/extensions/tenant-insights', requireOrgAdmin, async (req: AuthedRequest, res) => {
     const orgId = req.actor!.organizationId;
     const [p] = await db.select({ c: sql<number>`count(*)` }).from(s.people).where(eq(s.people.organizationId, orgId));
     const [c] = await db.select({ c: sql<number>`count(*)` }).from(s.companies).where(eq(s.companies.organizationId, orgId));
@@ -157,7 +157,7 @@ export function createExtensionsRouter(): Router {
   });
 
   // 12. Audit summary
-  r.get('/extensions/audit-summary', async (req: AuthedRequest, res) => {
+  r.get('/extensions/audit-summary', requireOrgAdmin, async (req: AuthedRequest, res) => {
     const orgId = req.actor!.organizationId;
     const rows = await db.select({ action: s.auditEvents.action, c: sql<number>`count(*)` })
       .from(s.auditEvents).where(eq(s.auditEvents.organizationId, orgId)).groupBy(s.auditEvents.action);
@@ -165,14 +165,14 @@ export function createExtensionsRouter(): Router {
   });
 
   // 13. Recommendations (simple heuristic)
-  r.get('/extensions/recommendations', async (req: AuthedRequest, res) => {
+  r.get('/extensions/recommendations', requireOrgAdmin, async (req: AuthedRequest, res) => {
     const orgId = req.actor!.organizationId;
     const intents = await db.select().from(s.intents).where(and(eq(s.intents.organizationId, orgId), eq(s.intents.status, 'active'))).limit(5);
     res.json({ recommendations: intents.map((i: any) => ({ type: 'intent', title: i.title, reason: 'Active objective with pending matches' })) });
   });
 
   // 14. Export bundle metadata
-  r.get('/extensions/export-meta', async (req: AuthedRequest, res) => {
+  r.get('/extensions/export-meta', requireOrgAdmin, async (req: AuthedRequest, res) => {
     const orgId = req.actor!.organizationId;
     const [p] = await db.select({ c: sql<number>`count(*)` }).from(s.people).where(eq(s.people.organizationId, orgId));
     const [r2] = await db.select({ c: sql<number>`count(*)` }).from(s.relationships).where(eq(s.relationships.organizationId, orgId));
@@ -180,7 +180,7 @@ export function createExtensionsRouter(): Router {
   });
 
   // 31. Email test (platform admin only)
-  r.post('/extensions/email-test', requireRole('org_admin', 'platform_admin'), async (req: AuthedRequest, res) => {
+  r.post('/extensions/email-test', requirePlatformAdmin, async (req: AuthedRequest, res) => {
     if (req.actor!.platformRole !== 'platform_admin') {
       res.status(403).json({ error: 'Platform administrator access required.' });
       return;
@@ -199,7 +199,7 @@ export function createExtensionsRouter(): Router {
   });
 
   // 16. Bulk export (metadata + row counts)
-  r.get('/extensions/bulk-export', async (req: AuthedRequest, res) => {
+  r.get('/extensions/bulk-export', requireOrgAdmin, async (req: AuthedRequest, res) => {
     const orgId = req.actor!.organizationId;
     const [p] = await db.select({ c: sql<number>`count(*)` }).from(s.people).where(eq(s.people.organizationId, orgId));
     const [c] = await db.select({ c: sql<number>`count(*)` }).from(s.companies).where(eq(s.companies.organizationId, orgId));
@@ -209,7 +209,7 @@ export function createExtensionsRouter(): Router {
   });
 
   // 17. Relationship health summary
-  r.get('/extensions/relationship-health', async (req: AuthedRequest, res) => {
+  r.get('/extensions/relationship-health', requireOrgAdmin, async (req: AuthedRequest, res) => {
     const orgId = req.actor!.organizationId;
     const rows = await db.select().from(s.relationships).where(eq(s.relationships.organizationId, orgId));
     const strong = rows.filter((x: any) => (x.strengthScore ?? 0) >= 70).length;
@@ -227,7 +227,7 @@ export function createExtensionsRouter(): Router {
   });
 
   // 19. Search suggestions
-  r.get('/extensions/search-suggestions', async (req: AuthedRequest, res) => {
+  r.get('/extensions/search-suggestions', requireOrgAdmin, async (req: AuthedRequest, res) => {
     const orgId = req.actor!.organizationId;
     const people = await db.select({ label: s.people.fullName }).from(s.people).where(eq(s.people.organizationId, orgId)).limit(5);
     const companies = await db.select({ label: s.companies.name }).from(s.companies).where(eq(s.companies.organizationId, orgId)).limit(5);
@@ -235,7 +235,7 @@ export function createExtensionsRouter(): Router {
   });
 
   // 20. Tenant settings summary
-  r.get('/extensions/tenant-settings', async (req: AuthedRequest, res) => {
+  r.get('/extensions/tenant-settings', requireOrgAdmin, async (req: AuthedRequest, res) => {
     const orgId = req.actor!.organizationId;
     const [org] = await db.select().from(s.organizations).where(eq(s.organizations.id, orgId));
     const flags = await db.select().from(s.featureFlags);
@@ -295,7 +295,7 @@ export function createExtensionsRouter(): Router {
   });
 
   // 24. Feature flag toggle (platform admin only; flags are global)
-  r.post('/extensions/feature-flag', requireRole('org_admin', 'platform_admin'), async (req: AuthedRequest, res) => {
+  r.post('/extensions/feature-flag', requirePlatformAdmin, async (req: AuthedRequest, res) => {
     if (req.actor!.platformRole !== 'platform_admin') {
       res.status(403).json({ error: 'Platform administrator access required.' });
       return;
@@ -316,28 +316,28 @@ export function createExtensionsRouter(): Router {
   });
 
   // 25. Subscription summary
-  r.get('/extensions/subscription-summary', async (req: AuthedRequest, res) => {
+  r.get('/extensions/subscription-summary', requireOrgAdmin, async (req: AuthedRequest, res) => {
     const orgId = req.actor!.organizationId;
     const rows = await db.select().from(s.subscriptions).where(eq(s.subscriptions.organizationId, orgId));
     res.json({ subscriptions: rows });
   });
 
   // 26. Invoice list
-  r.get('/extensions/invoices', async (req: AuthedRequest, res) => {
+  r.get('/extensions/invoices', requireOrgAdmin, async (req: AuthedRequest, res) => {
     const orgId = req.actor!.organizationId;
     const rows = await db.select().from(s.invoices).where(eq(s.invoices.organizationId, orgId)).orderBy(desc(s.invoices.issuedAt)).limit(20);
     res.json({ invoices: rows });
   });
 
   // 27. Audit chain verify endpoint
-  r.get('/extensions/audit-verify', async (req: AuthedRequest, res) => {
+  r.get('/extensions/audit-verify', requireOrgAdmin, async (req: AuthedRequest, res) => {
     const orgId = req.actor!.organizationId;
     const verification = await verifyOrgAuditChain(orgId);
     res.json({ count: verification.checked, ...verification });
   });
 
   // 28. Match feedback summary (scoped to this tenant's match candidates)
-  r.get('/extensions/match-feedback-summary', async (req: AuthedRequest, res) => {
+  r.get('/extensions/match-feedback-summary', requireOrgAdmin, async (req: AuthedRequest, res) => {
     const orgId = req.actor!.organizationId;
     const rows = await db
       .select({ verdict: s.matchFeedback.verdict })
@@ -349,14 +349,14 @@ export function createExtensionsRouter(): Router {
   });
 
   // 29. Discovery run history
-  r.get('/extensions/discovery-history', async (req: AuthedRequest, res) => {
+  r.get('/extensions/discovery-history', requireOrgAdmin, async (req: AuthedRequest, res) => {
     const orgId = req.actor!.organizationId;
     const rows = await db.select().from(s.discoveryRuns).where(eq(s.discoveryRuns.organizationId, orgId)).orderBy(desc(s.discoveryRuns.createdAt)).limit(10);
     res.json({ runs: rows });
   });
 
   // 30. Consent record count
-  r.get('/extensions/consent-count', async (req: AuthedRequest, res) => {
+  r.get('/extensions/consent-count', requireOrgAdmin, async (req: AuthedRequest, res) => {
     const orgId = req.actor!.organizationId;
     const rows = await db.select().from(s.consentRecords).where(eq(s.consentRecords.organizationId, orgId));
     res.json({ count: rows.length });

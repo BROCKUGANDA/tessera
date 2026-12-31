@@ -42,10 +42,14 @@ import { TesseraMark } from '../brand/TesseraMark';
 import { CommandPalette } from './CommandPalette';
 import { useAuth } from '../../lib/auth';
 import { useTheme } from '../../lib/theme';
-import type { RoleKey } from '../../domain/policyEngine';
+import { canManageBilling, type RoleKey } from '../../domain/policyEngine';
+import { planFeatureAvailable, type PlanFeature } from '../../domain/entitlements';
+import { dashboardPathForRole } from '../../lib/dashboard';
 import { AvatarMonogram, useToast } from '../ui';
 
-const INDIVIDUAL_NAV = [
+type NavItem = { to: string; label: string; icon: typeof Home; feature?: PlanFeature };
+
+const INDIVIDUAL_NAV: NavItem[] = [
   { to: '/app/home', label: 'Command Center', icon: Home },
   { to: '/app/intentions', label: 'Intentions', icon: Target },
   { to: '/app/discover', label: 'Discover', icon: Compass },
@@ -61,26 +65,31 @@ const INDIVIDUAL_NAV = [
   { to: '/app/privacy', label: 'Privacy Center', icon: Lock },
 ];
 
-const WORKFLOW_NAV = [
+const WORKFLOW_NAV: NavItem[] = [
   { to: '/app/templates', label: 'Templates', icon: FileText },
   { to: '/app/meetings', label: 'Meetings', icon: Calendar },
   { to: '/app/tasks', label: 'Tasks', icon: CheckSquare },
-  { to: '/app/events', label: 'Salons', icon: Wine },
-  { to: '/app/referrals', label: 'Referrals', icon: Gift },
+  { to: '/app/events', label: 'Salons', icon: Wine, feature: 'curatedSalonsReferrals' },
+  { to: '/app/referrals', label: 'Referrals', icon: Gift, feature: 'curatedSalonsReferrals' },
 ];
 
-const ORG_NAV = [
+const ORG_NAV: NavItem[] = [
   { to: '/org/overview', label: 'Org Overview', icon: Building2 },
   { to: '/org/members', label: 'Members & Teams', icon: Users },
   { to: '/org/policies', label: 'Policies', icon: Shield },
   { to: '/org/audit', label: 'Audit Ledger', icon: Activity },
   { to: '/org/billing', label: 'Billing', icon: Briefcase },
   { to: '/org/security', label: 'Security & SSO', icon: Lock },
-  { to: '/org/compliance', label: 'Compliance', icon: ClipboardCheck },
-  { to: '/org/developers', label: 'Developers', icon: Code2 },
+  { to: '/org/compliance', label: 'Compliance', icon: ClipboardCheck, feature: 'complianceWorkbench' },
+  { to: '/org/developers', label: 'Developers', icon: Code2, feature: 'apiKeysWebhooks' },
 ];
 
-const PLATFORM_NAV = [
+const EXTERNAL_NAV: NavItem[] = [
+  { to: '/app/introductions', label: 'Introductions', icon: Handshake },
+  { to: '/app/privacy', label: 'Privacy Center', icon: Lock },
+];
+
+const PLATFORM_NAV: NavItem[] = [
   { to: '/platform/tenants', label: 'Tenants', icon: Server },
   { to: '/platform/costs', label: 'Costs & Margin', icon: BarChart3 },
   { to: '/platform/requests', label: 'Request Queue', icon: Inbox },
@@ -128,21 +137,25 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
 
   const actor = me?.actor;
   const billingAccess = me?.billingAccess;
+  const role = actor?.role;
   const bannerUpgrade = Boolean(billingAccess?.bannerUpgrade && !actor?.isSandbox);
   const bannerTrialExpired = bannerUpgrade && billingAccess?.subscriptionStatus !== 'past_due';
-  const isOrgAdmin = actor?.role === 'org_admin' || actor?.role === 'platform_admin';
-  const isPlatformAdmin = actor?.role === 'platform_admin' || actor?.platformRole === 'platform_admin';
-  const showMobileNav = pathname.startsWith('/app');
+  const isOrgAdmin = role === 'org_admin' || role === 'platform_admin';
+  const isPlatformAdmin = role === 'platform_admin' || actor?.platformRole === 'platform_admin';
+  const isExternal = role === 'external_participant';
+  const showPersonalNav = !isExternal && !isPlatformAdmin;
+  const showOrgNav = role === 'org_admin';
+  const showPlatformNav = isPlatformAdmin;
+  const planTier = me?.organization?.planTier;
+  const canBill = canManageBilling(actor);
+  const roleHome = dashboardPathForRole(role, actor?.platformRole);
+  const showMobileNav = !isPlatformAdmin && pathname.startsWith('/app');
 
   const handlePersonaChange = async (next: RoleKey) => {
     try {
       await switchSandboxPersona(next);
       pushToast(`Switched sandbox persona to ${next.replace(/_/g, ' ')}.`, 'info');
-      if (next !== 'platform_admin' && pathname.startsWith('/platform')) {
-        navigate('/app/home');
-      } else if (next === 'member' && pathname.startsWith('/org')) {
-        navigate('/app/home');
-      }
+      navigate(dashboardPathForRole(next, next === 'platform_admin' ? 'platform_admin' : null));
     } catch {
       pushToast('Unable to switch sandbox persona.', 'danger');
     }
@@ -153,7 +166,7 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
       await resetSandbox();
       setResetVersion((v) => v + 1);
       pushToast('Demonstration workspace restored to its clean initial state.', 'ok');
-      navigate('/app/home');
+      navigate('/dashboard');
     } catch {
       pushToast('Unable to reset demonstration workspace.', 'danger');
     }
@@ -164,10 +177,35 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
     navigate('/');
   };
 
+  const renderNavItems = (items: NavItem[]) =>
+    items.map((item) => {
+      const Icon = item.icon;
+      const active = pathname === item.to || pathname.startsWith(`${item.to}/`);
+      const locked = Boolean(item.feature && !planFeatureAvailable(planTier, item.feature));
+      return (
+        <Link
+          key={item.to}
+          to={item.to}
+          aria-label={locked ? `${item.label} (upgrade required)` : undefined}
+          title={locked ? 'Upgrade required' : undefined}
+          className={clsx(
+            'flex items-center gap-2.5 rounded-[4px] px-2.5 py-1.5 text-[13px] transition-colors',
+            active
+              ? 'bg-salon-gold/16 font-medium text-salon-gold'
+              : 'text-salon-blush/85 hover:bg-sidebar-hover hover:text-salon-ivory',
+          )}
+        >
+          <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+          <span className="truncate">{item.label}</span>
+          {locked && <Lock className="ml-auto h-3 w-3 shrink-0 text-salon-blush/50" aria-hidden="true" />}
+        </Link>
+      );
+    });
+
   const renderNav = () => (
     <div className="flex h-full flex-col bg-sidebar text-salon-ivory">
       <div className="flex h-15 items-center justify-between border-b border-sidebar-line px-5">
-        <Link to="/app/home" className="shrink-0">
+        <Link to={roleHome} className="shrink-0">
           <TesseraMark tone="light" size="sm" />
         </Link>
         <button
@@ -181,115 +219,58 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
       </div>
 
       <div className="sidebar-scroll flex-1 overflow-y-auto px-3 py-3 space-y-4">
-        <nav aria-label="Personal workspace" className="space-y-0.5">
-          <p className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-[0.14em] text-salon-blush/60">
-            Workspace
-          </p>
-          {INDIVIDUAL_NAV.map((item) => {
-            const Icon = item.icon;
-            const active = pathname === item.to || pathname.startsWith(`${item.to}/`);
-            return (
-              <Link
-                key={item.to}
-                to={item.to}
-                className={clsx(
-                  'flex items-center gap-2.5 rounded-[4px] px-2.5 py-1.5 text-[13px] transition-colors',
-                  active
-                    ? 'bg-salon-gold/16 font-medium text-salon-gold'
-                    : 'text-salon-blush/85 hover:bg-sidebar-hover hover:text-salon-ivory',
-                )}
-              >
-                <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
-                <span className="truncate">{item.label}</span>
-              </Link>
-            );
-          })}
-        </nav>
-
-        <nav aria-label="Workflows" className="space-y-0.5">
-          <p className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-[0.14em] text-salon-blush/60">
-            Workflows
-          </p>
-          {WORKFLOW_NAV.map((item) => {
-            const Icon = item.icon;
-            const active = pathname === item.to || pathname.startsWith(`${item.to}/`);
-            return (
-              <Link
-                key={item.to}
-                to={item.to}
-                className={clsx(
-                  'flex items-center gap-2.5 rounded-[4px] px-2.5 py-1.5 text-[13px] transition-colors',
-                  active
-                    ? 'bg-salon-gold/16 font-medium text-salon-gold'
-                    : 'text-salon-blush/85 hover:bg-sidebar-hover hover:text-salon-ivory',
-                )}
-              >
-                <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
-                <span className="truncate">{item.label}</span>
-              </Link>
-            );
-          })}
-        </nav>
-
-        {isOrgAdmin && (
-          <nav aria-label="Enterprise administration" className="space-y-0.5">
+        {isExternal ? (
+          <nav aria-label="Guest room" className="space-y-0.5">
             <p className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-[0.14em] text-salon-blush/60">
-              Organization
+              Guest Room
             </p>
-            {ORG_NAV.map((item) => {
-              const Icon = item.icon;
-              const active = pathname === item.to || pathname.startsWith(`${item.to}/`);
-              return (
-                <Link
-                  key={item.to}
-                  to={item.to}
-                  className={clsx(
-                    'flex items-center gap-2.5 rounded-[4px] px-2.5 py-1.5 text-[13px] transition-colors',
-                    active
-                      ? 'bg-salon-gold/16 font-medium text-salon-gold'
-                      : 'text-salon-blush/85 hover:bg-sidebar-hover hover:text-salon-ivory',
-                  )}
-                >
-                  <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
-                  <span className="truncate">{item.label}</span>
-                </Link>
-              );
-            })}
+            {renderNavItems(EXTERNAL_NAV)}
           </nav>
-        )}
+        ) : (
+          <>
+            {showPersonalNav && (
+              <nav aria-label="Personal workspace" className="space-y-0.5">
+                <p className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-[0.14em] text-salon-blush/60">
+                  Workspace
+                </p>
+                {renderNavItems(INDIVIDUAL_NAV)}
+              </nav>
+            )}
 
-        {isPlatformAdmin && (
-          <nav aria-label="Platform operations" className="space-y-0.5">
-            <p className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-[0.14em] text-salon-blush/60">
-              Platform Ops
-            </p>
-            {PLATFORM_NAV.map((item) => {
-              const Icon = item.icon;
-              const active = pathname === item.to || pathname.startsWith(`${item.to}/`);
-              return (
-                <Link
-                  key={item.to}
-                  to={item.to}
-                  className={clsx(
-                    'flex items-center gap-2.5 rounded-[4px] px-2.5 py-1.5 text-[13px] transition-colors',
-                    active
-                      ? 'bg-salon-gold/16 font-medium text-salon-gold'
-                      : 'text-salon-blush/85 hover:bg-sidebar-hover hover:text-salon-ivory',
-                  )}
-                >
-                  <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
-                  <span className="truncate">{item.label}</span>
-                </Link>
-              );
-            })}
-          </nav>
+            {showPersonalNav && (
+              <nav aria-label="Workflows" className="space-y-0.5">
+                <p className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-[0.14em] text-salon-blush/60">
+                  Workflows
+                </p>
+                {renderNavItems(WORKFLOW_NAV)}
+              </nav>
+            )}
+
+            {showOrgNav && (
+              <nav aria-label="Enterprise administration" className="space-y-0.5">
+                <p className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-[0.14em] text-salon-blush/60">
+                  Organization
+                </p>
+                {renderNavItems(ORG_NAV)}
+              </nav>
+            )}
+
+            {showPlatformNav && (
+              <nav aria-label="Platform operations" className="space-y-0.5">
+                <p className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-[0.14em] text-salon-blush/60">
+                  Platform Ops
+                </p>
+                {renderNavItems(PLATFORM_NAV)}
+              </nav>
+            )}
+          </>
         )}
       </div>
 
       {/* Account footer */}
       <div className="border-t border-sidebar-line p-3 space-y-2">
         <Link
-          to="/app/profile"
+          to={isExternal ? '/app/privacy' : '/app/profile'}
           className="flex items-center gap-2.5 rounded-[4px] px-2 py-1.5 hover:bg-sidebar-hover"
         >
           <AvatarMonogram label={actor?.displayName || 'User'} size="sm" />
@@ -301,20 +282,24 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
           </div>
         </Link>
         <div className="flex items-center justify-between gap-1 px-1">
-          <Link
-            to="/app/profile"
-            className="inline-flex items-center gap-1.5 rounded-[4px] px-2 py-1.5 text-[11px] text-salon-blush/80 hover:bg-sidebar-hover hover:text-salon-ivory"
-          >
-            <User className="h-3.5 w-3.5" />
-            <span>Profile</span>
-          </Link>
-          <Link
-            to="/app/settings"
-            className="inline-flex items-center gap-1.5 rounded-[4px] px-2 py-1.5 text-[11px] text-salon-blush/80 hover:bg-sidebar-hover hover:text-salon-ivory"
-          >
-            <Settings className="h-3.5 w-3.5" />
-            <span>Settings</span>
-          </Link>
+          {!isExternal && (
+            <>
+              <Link
+                to="/app/profile"
+                className="inline-flex items-center gap-1.5 rounded-[4px] px-2 py-1.5 text-[11px] text-salon-blush/80 hover:bg-sidebar-hover hover:text-salon-ivory"
+              >
+                <User className="h-3.5 w-3.5" />
+                <span>Profile</span>
+              </Link>
+              <Link
+                to="/app/settings"
+                className="inline-flex items-center gap-1.5 rounded-[4px] px-2 py-1.5 text-[11px] text-salon-blush/80 hover:bg-sidebar-hover hover:text-salon-ivory"
+              >
+                <Settings className="h-3.5 w-3.5" />
+                <span>Settings</span>
+              </Link>
+            </>
+          )}
           <button
             type="button"
             onClick={handleSignOut}
@@ -404,26 +389,30 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
               </div>
             )}
 
-            <button
-              type="button"
-              onClick={() => setPaletteOpen(true)}
-              aria-label="Open command palette"
-              className="inline-flex h-8 items-center gap-2 rounded-[4px] border border-line bg-surface-muted/60 px-2.5 text-xs text-ink-muted hover:border-line-strong hover:text-ink cursor-pointer"
-            >
-              <Search className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Search</span>
-              <kbd className="hidden font-mono text-[10px] sm:inline">⌘K</kbd>
-            </button>
+            {!isExternal && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setPaletteOpen(true)}
+                  aria-label="Open command palette"
+                  className="inline-flex h-8 items-center gap-2 rounded-[4px] border border-line bg-surface-muted/60 px-2.5 text-xs text-ink-muted hover:border-line-strong hover:text-ink cursor-pointer"
+                >
+                  <Search className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">Search</span>
+                  <kbd className="hidden font-mono text-[10px] sm:inline">⌘K</kbd>
+                </button>
 
-            <button
-              type="button"
-              onClick={() => setShortcutsOpen(true)}
-              aria-label="Keyboard shortcuts"
-              title="Keyboard shortcuts (?)"
-              className="hidden h-9 w-9 items-center justify-center rounded-[4px] text-ink-secondary hover:bg-surface-muted hover:text-ink sm:inline-flex cursor-pointer"
-            >
-              <HelpCircle className="h-4 w-4" />
-            </button>
+                <button
+                  type="button"
+                  onClick={() => setShortcutsOpen(true)}
+                  aria-label="Keyboard shortcuts"
+                  title="Keyboard shortcuts (?)"
+                  className="hidden h-9 w-9 items-center justify-center rounded-[4px] text-ink-secondary hover:bg-surface-muted hover:text-ink sm:inline-flex cursor-pointer"
+                >
+                  <HelpCircle className="h-4 w-4" />
+                </button>
+              </>
+            )}
 
             <button
               type="button"
@@ -435,7 +424,7 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
             </button>
 
             <Link
-              to="/app/notifications"
+              to={isExternal ? '/app/introductions' : '/app/notifications'}
               aria-label={`Notifications${me?.unreadNotifications ? `, ${me.unreadNotifications} unread` : ''}`}
               className="relative inline-flex h-9 w-9 items-center justify-center rounded-[4px] text-ink-secondary hover:bg-surface-muted hover:text-ink"
             >
@@ -456,9 +445,13 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
                 ? 'Your 2-day trial has ended - upgrade to keep access.'
                 : 'Your subscription payment is past due - upgrade to keep access.'}
             </span>
-            <Link to="/org/billing" className="shrink-0 font-medium underline">
-              Upgrade now
-            </Link>
+            {canBill ? (
+              <Link to="/org/billing" className="shrink-0 font-medium underline">
+                Upgrade now
+              </Link>
+            ) : (
+              <span className="shrink-0 text-ink-muted">Ask your workspace admin</span>
+            )}
           </div>
         ) : null}
 
@@ -497,13 +490,18 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
           aria-label="Mobile workspace navigation"
           className="mobile-bottom-nav fixed inset-x-0 bottom-0 z-30 border-t border-line bg-surface/95 px-2 pt-1.5 shadow-[0_-8px_24px_-16px_rgba(37,22,31,0.35)] backdrop-blur-xl lg:hidden"
         >
-          <div className="mx-auto grid max-w-md grid-cols-5">
-            {[
-              { to: '/app/home', label: 'Home', icon: Home },
-              { to: '/app/discover', label: 'Discover', icon: Compass },
-              { to: '/app/introductions', label: 'Intros', icon: Handshake },
-              { to: '/app/matches', label: 'Matches', icon: Sparkles },
-            ].map((item) => {
+          <div className={clsx('mx-auto grid max-w-md', isExternal ? 'grid-cols-3' : 'grid-cols-5')}>
+            {(isExternal
+              ? [
+                  { to: '/app/introductions', label: 'Intros', icon: Handshake },
+                  { to: '/app/privacy', label: 'Privacy', icon: Lock },
+                ]
+              : [
+                  { to: '/app/home', label: 'Home', icon: Home },
+                  { to: '/app/discover', label: 'Discover', icon: Compass },
+                  { to: '/app/introductions', label: 'Intros', icon: Handshake },
+                  { to: '/app/matches', label: 'Matches', icon: Sparkles },
+                ]).map((item) => {
               const Icon = item.icon;
               const active = pathname === item.to || pathname.startsWith(`${item.to}/`);
               return (
@@ -533,15 +531,19 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
         </nav>
       )}
 
-      <CommandPalette
-        open={paletteOpen}
-        onOpen={() => setPaletteOpen(true)}
-        onClose={() => setPaletteOpen(false)}
-        shortcutsOpen={shortcutsOpen}
-        onOpenShortcuts={() => setShortcutsOpen(true)}
-        onCloseShortcuts={() => setShortcutsOpen(false)}
-        isOrgAdmin={Boolean(isOrgAdmin)}
-      />
+      {!isExternal && (
+        <CommandPalette
+          open={paletteOpen}
+          onOpen={() => setPaletteOpen(true)}
+          onClose={() => setPaletteOpen(false)}
+          shortcutsOpen={shortcutsOpen}
+          onOpenShortcuts={() => setShortcutsOpen(true)}
+          onCloseShortcuts={() => setShortcutsOpen(false)}
+          isOrgAdmin={Boolean(isOrgAdmin)}
+          planTier={planTier}
+          canManageBilling={canBill}
+        />
+      )}
     </div>
   );
 }

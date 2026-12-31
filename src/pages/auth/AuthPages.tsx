@@ -9,6 +9,7 @@ import { useAuth } from '../../lib/auth';
 import { apiJson } from '../../lib/firebase';
 import { dashboardPathForRole } from '../../lib/dashboard';
 import { evaluatePasswordStrength } from '../../domain/billingAndTools';
+import { SIGNUP_ROLES, type SignupRole } from '../../domain/signupRoles';
 
 type AuthVariant = 'sign-in' | 'sign-up' | 'verify' | 'recover' | 'reset' | 'invitation';
 
@@ -78,7 +79,6 @@ export function AuthPage({ variant }: { variant: AuthVariant }) {
   const navigate = useNavigate();
   const [params] = useSearchParams();
   const explicitNext = sanitizeNext(params.get('next'));
-  const nextPath = explicitNext || '/app/home';
   const inviteToken = params.get('token') || '';
   const resetToken = params.get('token') || '';
   const refCode = params.get('ref') || '';
@@ -93,9 +93,7 @@ export function AuthPage({ variant }: { variant: AuthVariant }) {
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [accountType, setAccountType] = useState<'organization' | 'individual'>(
-    explicitNext?.startsWith('/auth/invitation') ? 'individual' : 'organization',
-  );
+  const [signupRole, setSignupRole] = useState<SignupRole>('member');
   const [showPw, setShowPw] = useState(false);
   const [acceptedTerms, setAcceptedTerms] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
@@ -195,7 +193,7 @@ export function AuthPage({ variant }: { variant: AuthVariant }) {
       }
       setPendingAction('email');
       try {
-        const loaded = await signUpEmail(fullName, email, password, refCode || undefined, accountType);
+        const loaded = await signUpEmail(fullName, email, password, refCode || undefined, signupRole);
         if (loaded === 'verification_sent') {
           setNotice('Check your inbox to verify your email, then sign in to continue.');
           return;
@@ -307,7 +305,7 @@ export function AuthPage({ variant }: { variant: AuthVariant }) {
     setPendingAction('sandbox');
     try {
       const loaded = await startSandbox('org_admin');
-      if (loaded) navigate(explicitNext || '/app/home');
+      if (loaded) navigate(explicitNext || dashboardPathForRole(loaded.actor.role, loaded.actor.platformRole));
     } finally {
       setPendingAction(null);
     }
@@ -425,55 +423,49 @@ export function AuthPage({ variant }: { variant: AuthVariant }) {
               <form onSubmit={handleEmailSubmit} className="space-y-3.5 rounded-[10px] border border-[#DFD2C5] bg-white p-5 shadow-[0_22px_55px_-42px_rgba(37,22,31,0.55)] sm:p-6">
                 {variant === 'sign-up' && (
                   <div className="space-y-2">
-                    <p className="text-xs font-medium text-[#433438]">How will you use Tessera?</p>
-                    <div className="grid gap-2 sm:grid-cols-2" role="radiogroup" aria-label="Account type">
-                      <button
-                        type="button"
-                        role="radio"
-                        aria-checked={accountType === 'organization'}
-                        onClick={() => setAccountType('organization')}
-                        className={`rounded-[8px] border p-3 text-left transition-colors cursor-pointer ${
-                          accountType === 'organization'
-                            ? 'border-[#4B303B] bg-[#F7F1EA] ring-1 ring-[#4B303B]/20'
-                            : 'border-[#DFD2C5] bg-white hover:border-[#C5B3A2]'
-                        }`}
-                      >
-                        <span className="flex items-center gap-2 text-xs font-semibold text-[#211B1D]">
-                          <span className={`flex h-4 w-4 items-center justify-center rounded-full border ${accountType === 'organization' ? 'border-[#4B303B] bg-[#4B303B]' : 'border-[#C5B3A2]'}`}>
-                            {accountType === 'organization' && <span className="h-1.5 w-1.5 rounded-full bg-white" />}
-                          </span>
-                          Organization workspace
-                        </span>
-                        <span className="mt-1.5 block text-[11px] leading-relaxed text-[#614E53]">
-                          Create a workspace for your team as <strong>Organization Admin</strong>. Lands in Org Overview.
-                        </span>
-                      </button>
-                      <button
-                        type="button"
-                        role="radio"
-                        aria-checked={accountType === 'individual'}
-                        onClick={() => setAccountType('individual')}
-                        className={`rounded-[8px] border p-3 text-left transition-colors cursor-pointer ${
-                          accountType === 'individual'
-                            ? 'border-[#4B303B] bg-[#F7F1EA] ring-1 ring-[#4B303B]/20'
-                            : 'border-[#DFD2C5] bg-white hover:border-[#C5B3A2]'
-                        }`}
-                      >
-                        <span className="flex items-center gap-2 text-xs font-semibold text-[#211B1D]">
-                          <span className={`flex h-4 w-4 items-center justify-center rounded-full border ${accountType === 'individual' ? 'border-[#4B303B] bg-[#4B303B]' : 'border-[#C5B3A2]'}`}>
-                            {accountType === 'individual' && <span className="h-1.5 w-1.5 rounded-full bg-white" />}
-                          </span>
-                          Individual member
-                        </span>
-                        <span className="mt-1.5 block text-[11px] leading-relaxed text-[#614E53]">
-                          Get a private personal workspace as <strong>Member</strong>. Lands in Command Center.
-                        </span>
-                      </button>
+                    <p className="text-xs font-medium text-[#433438]">How will you enter the room?</p>
+                    <div className="grid gap-2 sm:grid-cols-3" role="radiogroup" aria-label="Workspace role">
+                      {SIGNUP_ROLES.map((role) => {
+                        const selected = signupRole === role.key;
+                        return (
+                          <button
+                            key={role.key}
+                            type="button"
+                            role="radio"
+                            aria-checked={selected}
+                            onClick={() => setSignupRole(role.key)}
+                            className={`rounded-[8px] border p-3 text-left transition-colors cursor-pointer ${
+                              selected
+                                ? 'border-[#4B303B] bg-[#F7F1EA] ring-1 ring-[#4B303B]/20'
+                                : 'border-[#DFD2C5] bg-white hover:border-[#C5B3A2]'
+                            }`}
+                          >
+                            <span className="flex items-center gap-2 text-xs font-semibold text-[#211B1D]">
+                              <span className={`flex h-4 w-4 items-center justify-center rounded-full border ${selected ? 'border-[#4B303B] bg-[#4B303B]' : 'border-[#C5B3A2]'}`}>
+                                {selected && <span className="h-1.5 w-1.5 rounded-full bg-white" />}
+                              </span>
+                              {role.label}
+                            </span>
+                            <span className="mt-1.5 block text-[11px] font-medium leading-relaxed text-[#4B303B]">
+                              {role.tagline}
+                            </span>
+                            <span className="mt-1 block text-[11px] leading-relaxed text-[#614E53]">
+                              {role.description}
+                            </span>
+                            <span className="mt-1.5 block text-[10px] leading-relaxed text-[#8E623B]">
+                              {role.planNote}
+                            </span>
+                          </button>
+                        );
+                      })}
                     </div>
                     <p className="text-[11px] leading-relaxed text-[#614E53]">
                       {explicitNext?.startsWith('/auth/invitation')
                         ? 'You are accepting a workspace invitation: your role in that workspace is set by the invitation.'
                         : 'Joining an existing team? Use your invitation link — your role is set by the workspace invitation.'}
+                    </p>
+                    <p className="text-[11px] leading-relaxed text-[#614E53]">
+                      Invited guests open their invitation link instead of signing up. AI agents do not create human accounts; they connect through organization API keys or the A2A gateway.
                     </p>
                   </div>
                 )}

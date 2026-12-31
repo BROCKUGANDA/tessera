@@ -87,7 +87,7 @@ export function createLocalAuthRouter(): Router {
         fullName: z.string().min(2).max(120),
         email: z.string().max(160).regex(EMAIL_RE, 'Enter a valid email address.'),
         password: z.string().min(8, 'Password must be at least 8 characters.').max(200),
-        accountType: z.enum(['organization', 'individual']).default('organization'),
+        role: z.enum(['member', 'relationship_manager', 'org_admin']).default('member'),
         ref: z.string().max(40).optional().default(''),
       });
       const parsed = schema.safeParse(req.body);
@@ -142,7 +142,7 @@ export function createLocalAuthRouter(): Router {
       }
 
       await scopeRequestTenant(`org_${userId}`);
-      const workspaceRole = parsed.data.accountType === 'individual' ? 'member' : 'org_admin';
+      const workspaceRole = parsed.data.role;
       const orgId = await provisionRealUserWorkspace(userId, email, fullName, workspaceRole);
       await db.update(s.users).set({ activeOrganizationId: orgId, updatedAt: new Date() }).where(eq(s.users.id, userId));
       void creditReferralSignup(parsed.data.ref || undefined, orgId);
@@ -156,7 +156,7 @@ export function createLocalAuthRouter(): Router {
         action: 'auth.local_signup',
         resourceType: 'user',
         resourceId: userId,
-        summary: 'Created a first-party Tessera account and provisioned its private workspace.',
+        summary: `Created a first-party Tessera account and provisioned its workspace as ${workspaceRole}.`,
         correlationId: (req as { correlationId?: string }).correlationId,
         isDemo: false,
       }).catch(() => undefined);

@@ -20,6 +20,7 @@ import {
   useToast,
 } from '../../components/ui';
 import { BillingEnterpriseTab, ComplianceTab, DevelopersTab, SecuritySsoTab } from './OrgEnterpriseTabs';
+import { PlanGate } from '../../components/billing/PlanGate';
 
 interface OrgOverview {
   organization: Organization | null;
@@ -739,9 +740,13 @@ export function OrgWorkspacePage() {
           planKey={data.subscription?.planKey || data.organization?.planTier || 'professional'}
         />
       ) : section === 'compliance' ? (
-        <ComplianceTab />
+        <PlanGate feature="complianceWorkbench">
+          <ComplianceTab />
+        </PlanGate>
       ) : (
-        <DevelopersTab />
+        <PlanGate feature="apiKeysWebhooks">
+          <DevelopersTab />
+        </PlanGate>
       )}
     </div>
   );

@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { and, desc, eq, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import { db } from '../../db/index.ts';
 import * as s from '../../db/schema.ts';
 import { BILLING_ADDONS, BILLING_PLANS, CURRENCIES, calculateBillingQuote, type CurrencyCode, type PlanKey } from '../../domain/billingAndTools.ts';
@@ -377,6 +377,23 @@ export async function activateSubscriptionFromTransaction(txId: string, meta: { 
     else await txDb.insert(s.subscriptions).values({ id: `sub_${crypto.randomBytes(6).toString('hex')}`, organizationId: tx.organizationId, planKey: plan.key, planName: plan.name, planVersionId: activePlanVersion?.id ?? null, billingCycle: tx.billingCycle, seatLimit: totalSeats, seatsUsed: 1, extraSeats: tx.extraSeats || 0, addons: Array.isArray(tx.addons) ? tx.addons : [], currency: tx.currency, monthlyPriceUsd, status: 'active', paystackCustomerCode: meta.customerCode ?? null, currentPeriodStart: paidAt, renewsAt, isDemo: tx.isDemo });
     const [orgBefore] = await txDb.select({ planTier: s.organizations.planTier, retentionDays: s.organizations.retentionDays }).from(s.organizations).where(eq(s.organizations.id, tx.organizationId)).limit(1);
     await txDb.update(s.organizations).set({ planTier: plan.key, updatedAt: paidAt }).where(eq(s.organizations.id, tx.organizationId));
+    // A self-serve personal workspace (`org_<userId>`) that buys Business or above
+    // becomes an organization: its owner gains the Host console to invite members.
+    if (plan.key === 'team' || plan.key === 'network' || plan.key === 'enterprise') {
+      const personalOwnerId = tx.organizationId.startsWith('org_') ? tx.organizationId.slice(4) : null;
+      if (personalOwnerId) {
+        await txDb
+          .update(s.organizationMembers)
+          .set({ roleKey: 'org_admin' })
+          .where(
+            and(
+              eq(s.organizationMembers.organizationId, tx.organizationId),
+              eq(s.organizationMembers.userId, personalOwnerId),
+              inArray(s.organizationMembers.roleKey, ['member', 'relationship_manager']),
+            ),
+          );
+      }
+    }
     // Audit-log retention is part of what the plan sells: activating a plan
     // change moves the org to the bought tier (pricing row 90/365/730 days,
     // Enterprise custom up to 10 years) instead of leaving the previous plan's

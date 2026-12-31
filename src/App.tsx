@@ -13,6 +13,8 @@ import { AuthProvider, useAuth } from './lib/auth';
 import { demoSandboxEnabled } from './lib/sandboxFlag';
 import { Button, ErrorBoundary, Surface, ToastProvider } from './components/ui';
 import { WorkspaceShell } from './components/layout/WorkspaceShell';
+import { PlanGate } from './components/billing/PlanGate';
+import { canManageBilling } from './domain/policyEngine';
 import { PublicShell } from './components/layout/PublicShell';
 import { SeoManager } from './components/layout/SeoManager';
 import { HomePage } from './pages/public/HomePage';
@@ -92,9 +94,10 @@ function AutostartHandler() {
     cleaned.delete('autostart');
     cleaned.delete('persona');
     const qs = cleaned.toString();
-    const dest = (pathname.startsWith('/app') || pathname.startsWith('/org') || pathname.startsWith('/platform') ? pathname : '/app/home') + (qs ? `?${qs}` : '');
+    const explicitPath = pathname.startsWith('/app') || pathname.startsWith('/org') || pathname.startsWith('/platform') ? pathname : null;
+    const withQs = (path: string) => path + (qs ? `?${qs}` : '');
     if (me) {
-      navigate(dest, { replace: true });
+      navigate(withQs(explicitPath ?? dashboardPathForRole(me.actor.role, me.actor.platformRole)), { replace: true });
       return;
     }
     const persona = (params.get('persona') as RoleKey) || 'org_admin';
@@ -104,7 +107,7 @@ function AutostartHandler() {
         return;
       }
       void startSandbox(persona).then((loaded) => {
-        if (loaded) navigate(dest, { replace: true });
+        if (loaded) navigate(withQs(explicitPath ?? dashboardPathForRole(loaded.actor.role, loaded.actor.platformRole)), { replace: true });
       });
     });
   }, [search, pathname, loading, me, startSandbox, navigate]);
@@ -157,6 +160,13 @@ function RequireAuth({ children, skipShell = false }: { children: ReactNode; ski
     }
     return <Navigate to={`/auth/sign-in?next=${encodeURIComponent(pathname + search)}`} replace />;
   }
+  if (me.actor.role === 'external_participant') {
+    const guestPath =
+      pathname.startsWith('/app/introductions') ||
+      pathname.startsWith('/app/privacy') ||
+      pathname.startsWith('/auth/');
+    if (!guestPath) return <Navigate to="/app/introductions" replace />;
+  }
   const billing = me.billingAccess;
   const upgradeExempt =
     pathname.startsWith('/org/billing') ||
@@ -177,15 +187,26 @@ function UpgradeRequiredPage() {
   const message = expired
     ? 'Your 2-day trial has ended - upgrade to keep access. Your workspace is locked until an active subscription is in place.'
     : 'Your subscription is no longer active - upgrade to keep access. Your workspace is locked until an active subscription is in place.';
+  const canBill = canManageBilling(me?.actor);
+  const isGuest = me?.actor.role === 'external_participant';
   return (
     <div className="flex min-h-screen items-center justify-center bg-canvas p-6">
       <Surface className="max-w-md space-y-4">
         <h1 className="font-display text-2xl text-ink">{title}</h1>
         <p className="text-sm leading-relaxed text-ink-muted">{message}</p>
+        {!canBill && (
+          <p className="text-sm leading-relaxed text-ink-muted">
+            {isGuest
+              ? 'Ask the host who invited you to restore the workspace subscription.'
+              : 'Ask your workspace administrator to restore the subscription.'}
+          </p>
+        )}
         <div className="flex flex-wrap gap-2">
-          <Link to="/org/billing">
-            <Button variant="primary">Upgrade to keep access</Button>
-          </Link>
+          {canBill && (
+            <Link to="/org/billing">
+              <Button variant="primary">Upgrade to keep access</Button>
+            </Link>
+          )}
           <Link to="/">
             <Button variant="secondary">Return to Tessera</Button>
           </Link>
@@ -215,8 +236,26 @@ function RequireRole({
         <p className="text-sm text-ink-muted">
           Your current workspace role does not include access to this administration console.
         </p>
-        <Link to="/app/home">
-          <Button size="sm" variant="primary">Return to Command Center</Button>
+        <Link to={dashboardPathForRole(role, plat)}>
+          <Button size="sm" variant="primary">Return to your dashboard</Button>
+        </Link>
+      </Surface>
+    );
+  }
+  return <>{children}</>;
+}
+
+function RequireBillingAccess({ children }: { children: ReactNode }) {
+  const { me } = useAuth();
+  if (!canManageBilling(me?.actor)) {
+    return (
+      <Surface className="mx-auto my-12 max-w-md space-y-3">
+        <h1 className="font-display text-2xl text-ink">Billing access restricted</h1>
+        <p className="text-sm text-ink-muted">
+          Only workspace administrators or personal workspace owners can manage billing.
+        </p>
+        <Link to={dashboardPathForRole(me?.actor.role, me?.actor.platformRole)}>
+          <Button size="sm" variant="primary">Return to your dashboard</Button>
         </Link>
       </Surface>
     );
@@ -329,8 +368,8 @@ export default function App() {
                 <Route path="/app/templates" element={<RequireAuth><TemplatesPage /></RequireAuth>} />
                 <Route path="/app/meetings" element={<RequireAuth><MeetingsPage /></RequireAuth>} />
                 <Route path="/app/tasks" element={<RequireAuth><TasksPage /></RequireAuth>} />
-                <Route path="/app/events" element={<RequireAuth><EventsPage /></RequireAuth>} />
-                <Route path="/app/referrals" element={<RequireAuth><ReferralsPage /></RequireAuth>} />
+                <Route path="/app/events" element={<RequireAuth><PlanGate feature="curatedSalonsReferrals"><EventsPage /></PlanGate></RequireAuth>} />
+                <Route path="/app/referrals" element={<RequireAuth><PlanGate feature="curatedSalonsReferrals"><ReferralsPage /></PlanGate></RequireAuth>} />
 
                 {/* Enterprise Administration (/org/*) */}
                 <Route path="/org" element={<Navigate to="/org/overview" replace />} />
@@ -338,9 +377,9 @@ export default function App() {
                   path="/org/checkout"
                   element={
                     <RequireAuth>
-                      <RequireRole roles={['org_admin', 'platform_admin']}>
+                      <RequireBillingAccess>
                         <CheckoutPage />
-                      </RequireRole>
+                      </RequireBillingAccess>
                     </RequireAuth>
                   }
                 />
@@ -348,9 +387,9 @@ export default function App() {
                   path="/org/billing/:section?"
                   element={
                     <RequireAuth>
-                      <RequireRole roles={['org_admin', 'platform_admin']}>
+                      <RequireBillingAccess>
                         <BillingSettingsPage />
-                      </RequireRole>
+                      </RequireBillingAccess>
                     </RequireAuth>
                   }
                 />

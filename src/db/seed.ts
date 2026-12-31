@@ -1071,12 +1071,14 @@ export async function provisionRealUserWorkspace(
   userId: string,
   email: string,
   displayName: string,
-  workspaceRole: 'org_admin' | 'member' = 'org_admin',
+  workspaceRole: 'org_admin' | 'member' | 'relationship_manager' = 'member',
 ): Promise<string> {
   await ensureRolesAndFlags();
   const orgId = `org_${userId}`;
   const slug = `ws-${userId.slice(0, 12).toLowerCase()}`;
-  const workspaceName = `${displayName}'s ${workspaceRole === 'member' ? 'Private ' : ''}Workspace`;
+  const isHost = workspaceRole === 'org_admin';
+  const workspaceName = `${displayName}'s ${isHost ? '' : 'Private '}Workspace`;
+  const personaTitle = isHost ? 'Host' : workspaceRole === 'relationship_manager' ? 'Connector' : 'Guest';
 
   await db.insert(s.organizations).values({
     id: orgId,
@@ -1103,7 +1105,7 @@ export async function provisionRealUserWorkspace(
     id: `prof_${userId}`,
     userId,
     fullName: displayName,
-    title: 'Member',
+    title: personaTitle,
     currentOrganization: workspaceName,
     verificationStatus: 'pending',
     fieldVisibility: {
@@ -1133,19 +1135,26 @@ export async function provisionRealUserWorkspace(
 
   const trialStart = new Date();
   const [proVersion] = await db
-    .select({ id: s.planVersions.id })
+    .select({ id: s.planVersions.id, includedSeats: s.planVersions.includedSeats })
     .from(s.planVersions)
     .where(and(eq(s.planVersions.planKey, 'professional'), eq(s.planVersions.active, true)))
     .orderBy(desc(s.planVersions.version))
     .limit(1);
+  const [proPlan] = await db
+    .select({ name: s.plans.name })
+    .from(s.plans)
+    .where(eq(s.plans.key, 'professional'))
+    .limit(1);
+  const planName = proPlan?.name ?? 'Pro';
+  const seatLimit = proVersion?.includedSeats ?? 1;
   await db.insert(s.subscriptions).values({
     id: `sub_${orgId}`,
     organizationId: orgId,
     planKey: 'professional',
-    planName: 'Pro',
+    planName,
     planVersionId: proVersion?.id ?? null,
     billingCycle: 'monthly',
-    seatLimit: 1,
+    seatLimit,
     seatsUsed: 1,
     monthlyPriceUsd: 0,
     status: 'trialing',

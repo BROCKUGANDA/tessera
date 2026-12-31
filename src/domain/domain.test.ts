@@ -10,7 +10,8 @@ import {
   type ProposalSnapshot,
   type ParticipantRecord,
 } from './introductionStateMachine.ts';
-import { evaluatePolicy, clampAutonomyLevel } from './policyEngine.ts';
+import { canManageBilling, evaluatePolicy, clampAutonomyLevel } from './policyEngine.ts';
+import { dashboardPathForRole, workspaceEntryLabel } from '../lib/dashboard.ts';
 import { evaluateMatch, sanitizeUntrustedText, deduplicateCandidates } from './matchEngine.ts';
 import { validateIntentDraft } from './intentValidator.ts';
 import {
@@ -568,6 +569,24 @@ test('ICS calendar generator produces valid VEVENT block and escapes special cha
   assert.ok(ics.includes('DTEND:20261222T104500Z'));
   assert.ok(ics.includes('SUMMARY:Intro\\, Grid Storage\\; Series A'));
   assert.ok(ics.includes('DESCRIPTION:Line 1\\nLine 2'));
+});
+
+test('role landing paths and billing access follow the self-serve role model', () => {
+  assert.equal(dashboardPathForRole('platform_admin'), '/platform/tenants');
+  assert.equal(dashboardPathForRole('org_admin'), '/org/overview');
+  assert.equal(dashboardPathForRole('relationship_manager'), '/app/introductions');
+  assert.equal(dashboardPathForRole('external_participant'), '/app/introductions');
+  assert.equal(dashboardPathForRole('member'), '/app/home');
+  assert.equal(workspaceEntryLabel('relationship_manager'), 'Open Connector Desk');
+  assert.equal(workspaceEntryLabel('external_participant'), 'Open Proposal Room');
+
+  assert.equal(canManageBilling({ userId: 'u1', organizationId: 'org_u1', role: 'member', platformRole: 'user' }), true);
+  assert.equal(canManageBilling({ userId: 'u1', organizationId: 'org_u1', role: 'relationship_manager', platformRole: 'user' }), true);
+  assert.equal(canManageBilling({ userId: 'u1', organizationId: 'org_u1', role: 'external_participant', platformRole: 'user' }), false);
+  assert.equal(canManageBilling({ userId: 'u1', organizationId: 'org_other', role: 'member', platformRole: 'user' }), false);
+  assert.equal(canManageBilling({ userId: 'u1', organizationId: 'org_other', role: 'org_admin', platformRole: 'user' }), true);
+  assert.equal(canManageBilling({ userId: 'u1', organizationId: 'org_other', role: 'member', platformRole: 'platform_admin' }), true);
+  assert.equal(canManageBilling(null), false);
 });
 
 test('password strength evaluator and relationship health score return calibrated bands', () => {

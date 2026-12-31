@@ -15,7 +15,8 @@ import {
   allowSandbox,
   correlationMiddleware,
   requireAuth,
-  requireRole,
+  requireOrgAdmin,
+  requirePlatformAdmin,
   mintSandboxToken,
   type AuthedRequest,
 } from './src/server/middleware/auth.ts';
@@ -533,15 +534,14 @@ async function start() {
   // Defense-in-depth: block non-admin users from admin/platform route prefixes.
   // `/org/support` is intentionally available to every workspace member so
   // they can open a support case without an administrator account.
-  const orgAdminRole = requireRole('org_admin', 'platform_admin');
   app.use('/api/v1/org', requireAuthScoped, subscriptionAccessGate, (req, res, next) => {
     if ((req.method === 'POST' || req.method === 'GET') && req.path === '/support') {
       next();
       return;
     }
-    orgAdminRole(req, res, next);
+    requireOrgAdmin(req, res, next);
   });
-  app.use('/api/v1/platform', requireAuthScoped, requireRole('platform_admin'));
+  app.use('/api/v1/platform', requireAuthScoped, requirePlatformAdmin);
 
   // Tenant lock gate: suspended / pending-deletion tenants keep read/export
   // access but every write is refused with 423 TENANT_LOCKED.

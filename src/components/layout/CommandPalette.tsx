@@ -30,6 +30,7 @@ import {
   Wine,
 } from 'lucide-react';
 import { apiJson } from '../../lib/firebase';
+import { planFeatureAvailable, type PlanFeature } from '../../domain/entitlements';
 import { Dialog } from '../ui';
 
 interface RouteItem {
@@ -39,6 +40,7 @@ interface RouteItem {
   keywords: string;
   shortcut?: string;
   adminOnly?: boolean;
+  feature?: PlanFeature;
   icon: typeof Home;
 }
 
@@ -58,8 +60,8 @@ const ROUTES: RouteItem[] = [
   { label: 'Templates & Playbooks', section: 'Workflows', to: '/app/templates', keywords: 'drafts scripts ai writer copy', shortcut: 'G T', icon: FileText },
   { label: 'Meetings & Scheduling', section: 'Workflows', to: '/app/meetings', keywords: 'calendar ics prep dossier', shortcut: 'G C', icon: Calendar },
   { label: 'Follow-Up Tasks', section: 'Workflows', to: '/app/tasks', keywords: 'todo reminders overdue saved views', shortcut: 'G K', icon: CheckSquare },
-  { label: 'Curated Salons & Events', section: 'Workflows', to: '/app/events', keywords: 'dinners roundtables rsvp summit', shortcut: 'G E', icon: Wine },
-  { label: 'Endorsements & Referrals', section: 'Workflows', to: '/app/referrals', keywords: 'invite link reputation connector', shortcut: 'G R', icon: Gift },
+  { label: 'Curated Salons & Events', section: 'Workflows', to: '/app/events', keywords: 'dinners roundtables rsvp summit', shortcut: 'G E', feature: 'curatedSalonsReferrals', icon: Wine },
+  { label: 'Endorsements & Referrals', section: 'Workflows', to: '/app/referrals', keywords: 'invite link reputation connector', shortcut: 'G R', feature: 'curatedSalonsReferrals', icon: Gift },
   { label: 'Profile', section: 'Account', to: '/app/profile', keywords: 'bio identity', icon: User },
   { label: 'Settings', section: 'Account', to: '/app/settings', keywords: 'theme dark sessions notifications', icon: Settings },
   { label: 'Organization Overview', section: 'Organization', to: '/org/overview', keywords: 'admin tenant checklist', adminOnly: true, icon: Building2 },
@@ -69,8 +71,8 @@ const ROUTES: RouteItem[] = [
   { label: 'Billing & Paystack', section: 'Organization', to: '/org/billing', keywords: 'subscription invoices card', adminOnly: true, icon: Briefcase },
   { label: 'Paystack Checkout Studio', section: 'Organization', to: '/org/checkout', keywords: 'upgrade plan pay promo currency', shortcut: 'G P', adminOnly: true, icon: CreditCard },
   { label: 'Security, SSO & SCIM', section: 'Organization', to: '/org/security', keywords: 'saml oidc domain dns directory', adminOnly: true, icon: Lock },
-  { label: 'Compliance Workbench', section: 'Organization', to: '/org/compliance', keywords: 'soc2 iso gdpr ndpr dpa dsar', adminOnly: true, icon: ShieldCheck },
-  { label: 'Developer Console', section: 'Organization', to: '/org/developers', keywords: 'api keys webhooks hmac signing', adminOnly: true, icon: Code2 },
+  { label: 'Compliance Workbench', section: 'Organization', to: '/org/compliance', keywords: 'soc2 iso gdpr ndpr dpa dsar', adminOnly: true, feature: 'complianceWorkbench', icon: ShieldCheck },
+  { label: 'Developer Console', section: 'Organization', to: '/org/developers', keywords: 'api keys webhooks hmac signing', adminOnly: true, feature: 'apiKeysWebhooks', icon: Code2 },
 ];
 
 const CHORD_MAP: Record<string, string> = {
@@ -118,6 +120,8 @@ export function CommandPalette({
   onOpenShortcuts,
   onCloseShortcuts,
   isOrgAdmin,
+  planTier,
+  canManageBilling = false,
 }: {
   open: boolean;
   onOpen: () => void;
@@ -126,6 +130,8 @@ export function CommandPalette({
   onOpenShortcuts: () => void;
   onCloseShortcuts: () => void;
   isOrgAdmin: boolean;
+  planTier?: string;
+  canManageBilling?: boolean;
 }) {
   const navigate = useNavigate();
   const [query, setQuery] = useState('');
@@ -164,7 +170,8 @@ export function CommandPalette({
         if (chordTimerRef.current) window.clearTimeout(chordTimerRef.current);
         const dest = CHORD_MAP[key];
         if (dest) {
-          if (dest.startsWith('/org') && !isOrgAdmin) return;
+          if (dest === '/org/checkout' && !(isOrgAdmin || canManageBilling)) return;
+          if (dest.startsWith('/org') && dest !== '/org/checkout' && !isOrgAdmin) return;
           e.preventDefault();
           navigate(dest);
         }
@@ -185,7 +192,7 @@ export function CommandPalette({
       window.removeEventListener('keydown', onKeyDown);
       if (chordTimerRef.current) window.clearTimeout(chordTimerRef.current);
     };
-  }, [open, shortcutsOpen, onOpen, onClose, onOpenShortcuts, onCloseShortcuts, navigate, isOrgAdmin]);
+  }, [open, shortcutsOpen, onOpen, onClose, onOpenShortcuts, onCloseShortcuts, navigate, isOrgAdmin, canManageBilling]);
 
   useEffect(() => {
     if (open) {
@@ -224,9 +231,10 @@ export function CommandPalette({
   const filteredRoutes = useMemo(() => {
     const q = query.trim().toLowerCase();
     return ROUTES.filter((r) => !r.adminOnly || isOrgAdmin)
+      .filter((r) => !r.feature || planFeatureAvailable(planTier, r.feature))
       .filter((r) => !q || `${r.label} ${r.section} ${r.keywords}`.toLowerCase().includes(q))
       .slice(0, q ? 8 : 12);
-  }, [query, isOrgAdmin]);
+  }, [query, isOrgAdmin, planTier]);
 
   const totalLive =
     results.intents.length +

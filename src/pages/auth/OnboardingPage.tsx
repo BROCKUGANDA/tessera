@@ -7,6 +7,7 @@ import { useAuth } from '../../lib/auth';
 import { apiJson } from '../../lib/firebase';
 import { parseCsvList } from '../../lib/format';
 import { AUTONOMY_LEVEL_INFO, type AutonomyLevel } from '../../domain/policyEngine';
+import { dashboardPathForRole } from '../../lib/dashboard';
 
 const STEPS = ['Profile', 'First intention', 'Agent autonomy', 'Integrations', 'Confirm'];
 
@@ -44,8 +45,8 @@ export function OnboardingPage() {
           firstIntentOutcome: intentOutcome.trim() || undefined,
         }),
       });
-      await refreshMe();
-      navigate('/app/home', { replace: true });
+      const updated = await refreshMe();
+      navigate(dashboardPathForRole(updated?.actor.role ?? me?.actor.role, updated?.actor.platformRole ?? me?.actor.platformRole), { replace: true });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to save onboarding settings.');
     } finally {

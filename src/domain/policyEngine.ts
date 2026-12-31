@@ -5,6 +5,27 @@ export type RoleKey =
   | 'org_admin'
   | 'platform_admin';
 
+export interface BillingActor {
+  userId?: string | null;
+  organizationId?: string | null;
+  role?: string | null;
+  platformRole?: string | null;
+}
+
+/**
+ * Workspace billing is manageable by organization admins, platform operators,
+ * and the owner of a self-serve personal workspace (`org_<userId>`).
+ */
+export function canManageBilling(actor: BillingActor | null | undefined): boolean {
+  if (!actor) return false;
+  if (actor.platformRole === 'platform_admin' || actor.role === 'platform_admin' || actor.role === 'org_admin') {
+    return true;
+  }
+  if (!actor.userId || !actor.organizationId) return false;
+  if (actor.organizationId !== `org_${actor.userId}`) return false;
+  return actor.role === 'member' || actor.role === 'relationship_manager';
+}
+
 export type VisibilityTier =
   | 'public'
   | 'approved_network'
