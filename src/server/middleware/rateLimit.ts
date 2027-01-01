@@ -201,7 +201,10 @@ export function securityHeaders(req: Request, res: Response, next: NextFunction)
         ].join('; '),
   );
   if (isProd) {
-    res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    // HSTS-preload-eligible: two-year max-age, all subdomains, preload token.
+    // Actual inclusion in browser preload lists requires submitting the domain
+    // at hstspreload.org after confirming every subdomain is HTTPS-only.
+    res.setHeader('Strict-Transport-Security', 'max-age=63072000; includeSubDomains; preload');
   }
   if ((req.path || req.originalUrl || '').startsWith('/api')) {
     res.setHeader('Cache-Control', 'no-store');
