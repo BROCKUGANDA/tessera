@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import { Pause, Play, Plus, Sparkles, Trash2 } from 'lucide-react';
 import { apiJson } from '../../lib/firebase';
@@ -84,7 +84,9 @@ export function IntentionsPage() {
     if (pathname.endsWith('/new')) setBuilderOpen(true);
   }, [pathname]);
 
+  const loadReqRef = useRef(0);
   const load = useCallback(async () => {
+    const reqId = ++loadReqRef.current;
     setLoading(true);
     setError(null);
     try {
@@ -92,6 +94,7 @@ export function IntentionsPage() {
         apiJson<{ intents: IntentRecord[] }>('/api/v1/intents'),
         apiJson<{ offers: OfferRecord[] }>('/api/v1/offers'),
       ]);
+      if (loadReqRef.current !== reqId) return;
       setIntents(iRes.intents);
       setOffers(oRes.offers);
       if (paramId && paramId !== 'new') {
@@ -99,9 +102,10 @@ export function IntentionsPage() {
         if (found) setSelected(found);
       }
     } catch (err) {
+      if (loadReqRef.current !== reqId) return;
       setError(err instanceof Error ? err.message : 'Unable to load intentions.');
     } finally {
-      setLoading(false);
+      if (loadReqRef.current === reqId) setLoading(false);
     }
   }, [paramId]);
 
