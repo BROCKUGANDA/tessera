@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { ArrowRight, EyeOff, Search } from 'lucide-react';
 import { apiJson } from '../../lib/firebase';
@@ -56,7 +56,9 @@ export function NetworkPage() {
   const [loadingPath, setLoadingPath] = useState(false);
   const [proposing, setProposing] = useState(false);
 
+  const loadReqRef = useRef(0);
   const loadGraph = useCallback(async () => {
+    const reqId = ++loadReqRef.current;
     setLoading(true);
     setError(null);
     try {
@@ -67,6 +69,7 @@ export function NetworkPage() {
         edges: NetworkEdge[];
         hiddenPrivateCount: number;
       }>(`/api/v1/network?${qs.toString()}`);
+      if (loadReqRef.current !== reqId) return;
       setNodes(data.nodes);
       setEdges(data.edges);
       setHiddenCount(data.hiddenPrivateCount);
@@ -75,9 +78,10 @@ export function NetworkPage() {
         if (match) setSelected(match);
       }
     } catch (err) {
+      if (loadReqRef.current !== reqId) return;
       setError(err instanceof Error ? err.message : 'Unable to load relationship graph.');
     } finally {
-      setLoading(false);
+      if (loadReqRef.current === reqId) setLoading(false);
     }
   }, [mode, query, paramId]);
 
