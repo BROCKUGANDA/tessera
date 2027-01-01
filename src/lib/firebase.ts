@@ -113,6 +113,10 @@ export async function apiJson<T>(input: string, init: RequestInit = {}): Promise
   const res = await apiFetch(input, init);
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
+    const message =
+      typeof (data as { error?: unknown }).error === 'string'
+        ? (data as { error: string }).error
+        : `Request failed (${res.status})`;
     // A 401 on a non-auth endpoint means the stored session expired mid-use:
     // notify AuthProvider so the user is returned to sign-in instead of seeing
     // repeated "session expired" toasts on every page.
@@ -124,10 +128,23 @@ export async function apiJson<T>(input: string, init: RequestInit = {}): Promise
     ) {
       window.dispatchEvent(new Event('tessera:session-expired'));
     }
-    const message =
-      typeof (data as { error?: unknown }).error === 'string'
-        ? (data as { error: string }).error
-        : `Request failed (${res.status})`;
+    // Surface billing/entitlement problems globally so the shell can show a
+    // persistent banner instead of a one-off toast that disappears. Pages still
+    // receive the thrown error for inline handling.
+    if (
+      typeof window !== 'undefined' &&
+      (res.status === 402 || res.status === 403) &&
+      typeof (data as { code?: unknown }).code === 'string' &&
+      /^(SUBSCRIPTION_|UPGRADE_REQUIRED|USAGE_LIMIT|PLAN_USAGE|INSUFFICIENT_CREDITS)/.test(
+        (data as { code: string }).code,
+      )
+    ) {
+      window.dispatchEvent(
+        new CustomEvent('tessera:billing-error', {
+          detail: { code: (data as { code: string }).code, message, status: res.status },
+        }),
+      );
+    }
     const err = new Error(message) as Error & { status?: number; details?: unknown };
     err.status = res.status;
     err.details = data;
