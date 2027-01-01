@@ -58,7 +58,7 @@ function tamper(envelope: string): string {
 }
 
 test('PII registry has unique per-field purposes and stable table/column bindings', () => {
-  assert.equal(PII_FIELD_KEYS.length, 11);
+  assert.equal(PII_FIELD_KEYS.length, 13);
   const purposes = new Set<string>();
   for (const key of PII_FIELD_KEYS) {
     const def = PII_FIELDS[key];

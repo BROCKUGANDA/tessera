@@ -34,6 +34,7 @@ import { createAgentsRouter } from './src/server/routes/agents.ts';
 import { createAdminRouter } from './src/server/routes/admin.ts';
 import { createBillingRouter, createPaystackWebhookHandler } from './src/server/routes/billing.ts';
 import { createCommercialAdminRouter } from './src/server/routes/commercialAdmin.ts';
+import { createSupportAccessRouter } from './src/server/routes/supportAccess.ts';
 import { createResendWebhookHandler } from './src/server/routes/resendWebhook.ts';
 import { createEnterpriseRouter, createScimRouter } from './src/server/routes/enterprise.ts';
 import { createSamlRouter } from './src/server/routes/saml.ts';
@@ -756,6 +757,7 @@ async function start() {
   app.use('/api/v1', createAdminRouter());
   app.use('/api/v1', createBillingRouter());
   app.use('/api/v1', createCommercialAdminRouter());
+  app.use('/api/v1', createSupportAccessRouter());
   app.use('/api/v1', createEnterpriseRouter());
   app.use('/api/v1', createWorkspaceRouter());
   app.use('/api/v1', createExtensionsRouter());
