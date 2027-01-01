@@ -161,6 +161,12 @@ async function markEmailVerified(
     await emailVerificationCodeService.invalidate(userRow.id).catch(() => undefined);
     return { promoted: false, alreadyVerified: true };
   }
+  const auditOrgId = userRow.activeOrganizationId ?? `org_${userRow.id}`;
+  // Public verification requests have no actor yet, so no tenant GUC is set on
+  // the request client. The audit append and code invalidation hit RLS-covered
+  // tables and must be scoped to the account's organization first, otherwise
+  // the insert is rejected and silently dropped by the best-effort catch.
+  await scopeRequestTenant(auditOrgId);
   await db.update(s.users).set({ emailVerified: true, updatedAt: new Date() }).where(eq(s.users.id, userRow.id));
   // Verified email granted platform-admin only when creating the first admin
   // account; once any platform admin exists, a matching email is never
@@ -179,7 +185,7 @@ async function markEmailVerified(
   // The address is now verified; no outstanding code may remain redeemable.
   await emailVerificationCodeService.invalidate(userRow.id).catch(() => undefined);
   await appendAuditEvent({
-    organizationId: userRow.activeOrganizationId ?? `org_${userRow.id}`,
+    organizationId: auditOrgId,
     actorUserId: userRow.id,
     actorLabel: userRow.displayName,
     action: promoted ? 'auth.email_verified_platform_bootstrap' : 'auth.email_verified',
@@ -741,6 +747,9 @@ export function createLocalAuthRouter(): Router {
       // Post-change notifications: user confirmation, founder security notice,
       // audit chain entry and security event so a takeover cannot pass silently.
       const orgId = userRow.orgId ?? `org_${claims.sub}`;
+      // Public reset flow has no actor: scope the request client so the audit
+      // chain and security event below are written instead of failing on RLS.
+      await scopeRequestTenant(orgId);
       fireAndForget('password-changed-user', () => sendPasswordChangedEmail(userRow.email, userRow.displayName || 'there'));
       fireAndForget('password-changed-founder', () =>
         sendOpsNotificationEmail(
