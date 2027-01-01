@@ -175,6 +175,9 @@ export interface MatchCandidate {
   region: string;
   isDemo: boolean;
   createdAt: string;
+  rankScore?: number;
+  rankedAt?: string | null;
+  explanations?: Array<{ reason: string; evidenceSource: string; isInferred?: boolean }>;
 }
 
 export interface DiscoverItem {
@@ -344,6 +347,24 @@ export interface AgentAuthorization {
   description: string;
 }
 
+export interface AgentCapability {
+  id: string;
+  agentId: string;
+  capabilityKey: string;
+  description: string;
+  enabled: boolean;
+}
+
+export interface AgentVersion {
+  id: string;
+  agentId: string;
+  version: string;
+  promptHash: string;
+  modelId: string;
+  notes: string;
+  createdAt: string;
+}
+
 export interface AgentRecord {
   id: string;
   name: string;
@@ -356,6 +377,51 @@ export interface AgentRecord {
   tasksUsedThisMonth: number;
   lastActiveAt: string | null;
   authorizations: AgentAuthorization[];
+  capabilities?: AgentCapability[];
+  versions?: AgentVersion[];
+}
+
+export interface Portfolio {
+  id: string;
+  organizationId: string;
+  ownerUserId: string | null;
+  name: string;
+  description: string;
+  status: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PortfolioCoverage {
+  portfolioId: string;
+  totalItems: number;
+  byType: Record<string, number>;
+  industries: Array<{ value: string; count: number }>;
+  regions: Array<{ value: string; count: number }>;
+  warmPaths: { connected: number; viaConnector: number; none: number };
+  gapAnalysis: Array<{ intentId: string; title: string; missingIndustries: string[]; missingRegions: string[] }>;
+}
+
+export interface AbuseReport {
+  id: string;
+  organizationId: string;
+  reporterUserId: string | null;
+  targetType: string;
+  targetRef: string;
+  category: string;
+  severity: string;
+  summary: string;
+  status: string;
+  resolution: string;
+  assignedToUserId: string | null;
+  createdAt: string;
+  resolvedAt: string | null;
+}
+
+export interface NetworkInsight {
+  topConnectors: Array<{ personId: string; label: string; pathsThrough: number; totalScore: number }>;
+  centrality: Array<{ personId: string; label: string; degree: number; weightedDegree: number; closeness: number; betweenness: number; pagerank: number }>;
+  health: { warm: number; steady: number; cooling: number; dormant: number };
 }
 
 export interface AgentTask {

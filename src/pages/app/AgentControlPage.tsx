@@ -56,6 +56,7 @@ export function AgentControlPage() {
   const [error, setError] = useState<string | null>(null);
 
   const [agents, setAgents] = useState<AgentRecord[]>([]);
+  const [versionDrafts, setVersionDrafts] = useState<Record<string, string>>({});
   const [tasks, setTasks] = useState<AgentTask[]>([]);
   const [memories, setMemories] = useState<AgentMemory[]>([]);
   const [remoteAgents, setRemoteAgents] = useState<RemoteAgent[]>([]);
@@ -126,6 +127,38 @@ export function AgentControlPage() {
       await load();
     } catch (err) {
       pushToast(err instanceof Error ? err.message : 'Unable to update agent.', 'danger');
+    }
+  };
+
+  const toggleCapability = async (capabilityId: string, enabled: boolean) => {
+    try {
+      await apiJson(`/api/v1/agents/capabilities/${encodeURIComponent(capabilityId)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ enabled }),
+      });
+      pushToast(enabled ? 'Capability enabled.' : 'Capability disabled.');
+      await load();
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Unable to update capability.', 'danger');
+    }
+  };
+
+  const publishVersion = async (agentId: string) => {
+    const version = (versionDrafts[agentId] ?? '').trim();
+    if (!/^\d+\.\d+\.\d+$/.test(version)) {
+      pushToast('Enter a semantic version (x.y.z).', 'danger');
+      return;
+    }
+    try {
+      await apiJson(`/api/v1/agents/${encodeURIComponent(agentId)}/versions`, {
+        method: 'POST',
+        body: JSON.stringify({ version }),
+      });
+      setVersionDrafts((prev) => ({ ...prev, [agentId]: '' }));
+      pushToast(`Agent version ${version} published.`);
+      await load();
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Unable to publish version.', 'danger');
     }
   };
 
@@ -276,6 +309,50 @@ export function AgentControlPage() {
                 />
               </div>
               <p className="text-xs leading-relaxed text-ink-secondary">{ag.description}</p>
+              {(ag.capabilities?.length ?? 0) > 0 && (
+                <div className="space-y-2 border-t border-line pt-3">
+                  <p className="text-xs font-semibold text-ink">Capabilities</p>
+                  <div className="space-y-2">
+                    {ag.capabilities!.map((cap) => (
+                      <div key={cap.id} className="flex items-start justify-between gap-3">
+                        <div className="min-w-0">
+                          <p className="font-mono text-[11px] text-ink">{cap.capabilityKey}</p>
+                          <p className="text-[11px] leading-relaxed text-ink-muted">{cap.description}</p>
+                        </div>
+                        <Switch checked={cap.enabled} onChange={(next) => void toggleCapability(cap.id, next)} label={`${ag.name} ${cap.capabilityKey}`} />
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+              <div className="space-y-2 border-t border-line pt-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-xs font-semibold text-ink">Versions</p>
+                  <div className="flex items-center gap-2">
+                    <Input
+                      value={versionDrafts[ag.id] ?? ''}
+                      onChange={(e) => setVersionDrafts((prev) => ({ ...prev, [ag.id]: e.target.value }))}
+                      placeholder="1.1.0"
+                      className="h-8 w-24 text-xs"
+                      aria-label={`New version for ${ag.name}`}
+                    />
+                    <Button size="sm" variant="secondary" onClick={() => void publishVersion(ag.id)}>
+                      Publish
+                    </Button>
+                  </div>
+                </div>
+                {(ag.versions?.length ?? 0) === 0 ? (
+                  <p className="text-[11px] text-ink-muted">No versions recorded yet.</p>
+                ) : (
+                  <ul className="space-y-1 text-[11px] text-ink-muted">
+                    {ag.versions!.slice(0, 4).map((v) => (
+                      <li key={v.id} className="font-mono">
+                        {v.version} · {v.modelId} · {formatDateTime(v.createdAt)}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
               <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-3">
                 <div className="flex items-center gap-2">
                   <label htmlFor={`aut-${ag.id}`} className="text-xs text-ink-muted">

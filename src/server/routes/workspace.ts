@@ -6,7 +6,9 @@ import { z } from 'zod';
 import { firstFieldMessage } from '../zodFriendly.ts';
 import { db } from '../../db/index.ts';
 import * as s from '../../db/schema.ts';
-import { computeRelationshipHealth, generateIcsCalendar } from '../../domain/billingAndTools.ts';
+import { generateIcsCalendar } from '../../domain/billingAndTools.ts';
+import { refreshRelationshipHealth } from '../services/relationshipGraph.ts';
+import { searchWorkspace } from '../services/search.ts';
 import type { AuthedRequest } from '../middleware/auth.ts';
 import { appendAuditEvent } from '../services/audit.ts';
 import { consumeUsage, featureGate, usageGate } from '../services/entitlements.ts';
@@ -31,30 +33,7 @@ export function createWorkspaceRouter(): Router {
         res.status(400).json({ error: firstFieldMessage(parsedQuery.error, 'Invalid search.') });
         return;
       }
-      const q = parsedQuery.data.q.trim().toLowerCase();
-      if (q.length < 2) {
-        res.json({ intents: [], people: [], introductions: [], opportunities: [], templates: [] });
-        return;
-      }
-      const [intentRows, peopleRows, introRows, oppRows, tplRows] = await Promise.all([
-        db.select({ id: s.intents.id, title: s.intents.title, category: s.intents.category, status: s.intents.status }).from(s.intents).where(eq(s.intents.organizationId, actor.organizationId)),
-        db.select({ id: s.people.id, fullName: s.people.fullName, title: s.people.title, industry: s.people.industry, visibilityScope: s.people.visibilityScope, ownerUserId: s.people.ownerUserId }).from(s.people).where(eq(s.people.organizationId, actor.organizationId)),
-        db.select({ id: s.introductionProposals.id, title: s.introductionProposals.title, anonymizedHeadline: s.introductionProposals.anonymizedHeadline, state: s.introductionProposals.state }).from(s.introductionProposals).where(eq(s.introductionProposals.organizationId, actor.organizationId)),
-        db.select({ id: s.opportunities.id, title: s.opportunities.title, stage: s.opportunities.stage, counterpartyLabel: s.opportunities.counterpartyLabel }).from(s.opportunities).where(eq(s.opportunities.organizationId, actor.organizationId)),
-        db.select({ id: s.introTemplates.id, title: s.introTemplates.title, category: s.introTemplates.category }).from(s.introTemplates).where(eq(s.introTemplates.organizationId, actor.organizationId)),
-      ]);
-
-      res.json({
-        intents: intentRows.filter((i) => i.title.toLowerCase().includes(q) || i.category.toLowerCase().includes(q)).slice(0, 5),
-        people: peopleRows
-          .filter((p) => (p.visibilityScope !== 'private_agent' && p.visibilityScope !== 'never_match') || p.ownerUserId === actor.userId)
-          .filter((p) => p.fullName.toLowerCase().includes(q) || p.title.toLowerCase().includes(q) || p.industry.toLowerCase().includes(q))
-          .map(({ id, fullName, title, industry }) => ({ id, fullName, title, industry }))
-          .slice(0, 5),
-        introductions: introRows.filter((i) => i.title.toLowerCase().includes(q) || i.anonymizedHeadline.toLowerCase().includes(q)).slice(0, 5),
-        opportunities: oppRows.filter((o) => o.title.toLowerCase().includes(q) || o.counterpartyLabel.toLowerCase().includes(q)).slice(0, 5),
-        templates: tplRows.filter((t) => t.title.toLowerCase().includes(q) || t.category.toLowerCase().includes(q)).slice(0, 5),
-      });
+      res.json(await searchWorkspace(actor, parsedQuery.data.q));
     } catch {
       res.status(500).json({ error: 'Search unavailable.' });
     }
@@ -448,28 +427,7 @@ export function createWorkspaceRouter(): Router {
   router.get('/relationships/health', async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
-      const [rels, notes] = await Promise.all([
-        db.select().from(s.relationships).where(eq(s.relationships.organizationId, actor.organizationId)),
-        db.select().from(s.relationshipNotes).where(eq(s.relationshipNotes.ownerUserId, actor.userId)),
-      ]);
-      const noteCounts = new Map<string, number>();
-      const cutoff = Date.now() - 30 * 86_400_000;
-      for (const n of notes) {
-        if (n.occurredAt.getTime() >= cutoff) {
-          noteCounts.set(n.relationshipId, (noteCounts.get(n.relationshipId) ?? 0) + 1);
-        }
-      }
-      const health: Record<string, { score: number; band: string; notesCount: number }> = {};
-      for (const r of rels) {
-        const days = Math.max(0, (Date.now() - r.lastConfirmedAt.getTime()) / 86_400_000);
-        const h = computeRelationshipHealth({
-          strength: r.strength > 1 ? r.strength / 100 : r.strength,
-          daysSinceLastConfirmed: days,
-          recentNotesCount: noteCounts.get(r.id) ?? 0,
-          status: r.status,
-        });
-        health[r.id] = { ...h, notesCount: noteCounts.get(r.id) ?? 0 };
-      }
+      const health = await refreshRelationshipHealth(actor.organizationId);
       res.json({ health });
     } catch {
       res.status(500).json({ error: 'Unable to compute relationship health.' });
@@ -520,6 +478,15 @@ export function createWorkspaceRouter(): Router {
         res.status(400).json({ error: firstFieldMessage(parsed.error, 'Provide note text.') });
         return;
       }
+      const [relationship] = await db
+        .select({ id: s.relationships.id })
+        .from(s.relationships)
+        .where(and(eq(s.relationships.id, parsedParams.data.id), eq(s.relationships.organizationId, actor.organizationId)))
+        .limit(1);
+      if (!relationship) {
+        res.status(404).json({ error: 'Relationship not found.' });
+        return;
+      }
       const [created] = await db
         .insert(s.relationshipNotes)
         .values({
@@ -531,6 +498,7 @@ export function createWorkspaceRouter(): Router {
           isDemo: actor.isSandbox,
         })
         .returning();
+      await refreshRelationshipHealth(actor.organizationId, [parsedParams.data.id]);
       res.status(201).json({ note: created });
     } catch {
       res.status(500).json({ error: 'Unable to save note.' });
@@ -545,9 +513,17 @@ export function createWorkspaceRouter(): Router {
         res.status(400).json({ error: firstFieldMessage(parsedParams.error, 'Invalid note.') });
         return;
       }
+      const [noteRow] = await db
+        .select({ relationshipId: s.relationshipNotes.relationshipId })
+        .from(s.relationshipNotes)
+        .where(and(eq(s.relationshipNotes.id, parsedParams.data.noteId), eq(s.relationshipNotes.ownerUserId, req.actor!.userId)))
+        .limit(1);
       await db
         .delete(s.relationshipNotes)
         .where(and(eq(s.relationshipNotes.id, parsedParams.data.noteId), eq(s.relationshipNotes.ownerUserId, req.actor!.userId)));
+      if (noteRow?.relationshipId) {
+        await refreshRelationshipHealth(req.actor!.organizationId, [noteRow.relationshipId]).catch(() => undefined);
+      }
       res.json({ ok: true });
     } catch {
       res.status(500).json({ error: 'Unable to delete note.' });

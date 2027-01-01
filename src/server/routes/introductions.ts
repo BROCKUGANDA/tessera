@@ -24,7 +24,8 @@ import {
   type ParticipantRecord,
 } from '../../domain/introductionStateMachine.ts';
 import { evaluatePolicy } from '../../domain/policyEngine.ts';
-import { blockedEntityDecision, applyProposalAmendment, resolveIntroductionStatus, type BlockRule } from '../../domain/edgeFallbacks.ts';
+import { blockedEntityDecision, matchesSuppression, applyProposalAmendment, resolveIntroductionStatus, type BlockRule } from '../../domain/edgeFallbacks.ts';
+import { recordIntroductionOutcome } from '../services/relationshipGraph.ts';
 import { appendAuditEvent, recordSecurityEvent } from '../services/audit.ts';
 import { draftIntroBriefWithAi, AiUnavailableError } from '../services/ai.ts';
 import { consumeUsage, usageGate } from '../services/entitlements.ts';
@@ -338,14 +339,13 @@ export function createIntroductionsRouter(): Router {
         return;
       }
 
-      // Check suppression & policy
+      // Check suppression & policy (org-level and user-level active rules, expiry-aware)
       const supRows = await db
         .select()
         .from(s.suppressionRules)
         .where(
           and(
             eq(s.suppressionRules.organizationId, actor.organizationId),
-            eq(s.suppressionRules.counterpartyKey, person.id),
             eq(s.suppressionRules.active, true),
           ),
         );
@@ -372,6 +372,11 @@ export function createIntroductionsRouter(): Router {
         },
         blockRows,
       );
+      const suppressionDecision = matchesSuppression(
+        { id: person.id, email: person.email, companyName: companyRow?.name ?? null, industry: person.industry },
+        supRows,
+        actor.userId,
+      );
       const decision = evaluatePolicy({
         actorUserId: actor.userId,
         actorOrganizationId: actor.organizationId,
@@ -379,7 +384,7 @@ export function createIntroductionsRouter(): Router {
         targetOrganizationId: person.organizationId,
         visibilityScope: person.visibilityScope as 'public' | 'approved_network' | 'private_agent' | 'confidential_enterprise' | 'never_match',
         action: 'create_proposal',
-        isSuppressed: supRows.length > 0,
+        isSuppressed: suppressionDecision.suppressed,
         isBlocked: blockDecision.blocked,
       });
       if (blockDecision.blocked || !decision.allowed) {
@@ -1624,6 +1629,33 @@ export function createIntroductionsRouter(): Router {
           .update(s.introductionProposals)
           .set({ state: 'completed', updatedAt: new Date() })
           .where(eq(s.introductionProposals.id, proposalId));
+      }
+      try {
+        const [counterparty] = await db
+          .select({ personId: s.introductionParticipants.personId })
+          .from(s.introductionParticipants)
+          .where(and(eq(s.introductionParticipants.proposalId, proposalId), eq(s.introductionParticipants.role, 'counterparty')))
+          .limit(1);
+        let counterpartyPersonId = counterparty?.personId ?? null;
+        if (!counterpartyPersonId && proposal.matchId) {
+          const [matchRow] = await db
+            .select({ personId: s.matchCandidates.personId })
+            .from(s.matchCandidates)
+            .where(eq(s.matchCandidates.id, proposal.matchId))
+            .limit(1);
+          counterpartyPersonId = matchRow?.personId ?? null;
+        }
+        if (counterpartyPersonId) {
+          await recordIntroductionOutcome({
+            actor,
+            proposalId,
+            counterpartyPersonId,
+            rating: parsed.data.rating,
+            isDemo: actor.isSandbox,
+          });
+        }
+      } catch (err) {
+        console.error('Introduction relationship compounding failed:', err instanceof Error ? err.message : err);
       }
       const projected = await loadProjectedProposal(proposalId, actor.organizationId, actor);
       res.json({ introduction: projected });

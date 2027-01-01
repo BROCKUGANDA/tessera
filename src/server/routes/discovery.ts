@@ -1,18 +1,64 @@
 import crypto from 'node:crypto';
 import { Router } from 'express';
 import { createSafeRouter } from '../middleware/safeRouter.ts';
-import { and, asc, desc, eq } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray } from 'drizzle-orm';
 import { z } from 'zod';
 import { firstFieldMessage } from '../zodFriendly.ts';
 import { db } from '../../db/index.ts';
 import { pageMeta, parsePageQuery } from '../pagination.ts';
 import * as s from '../../db/schema.ts';
 import type { AuthedRequest } from '../middleware/auth.ts';
-import { evaluateMatch } from '../../domain/matchEngine.ts';
-import { blockedEntityDecision, type BlockRule } from '../../domain/edgeFallbacks.ts';
+import { evaluateMatch, sanitizeUntrustedText, type ExclusionRule, type MatchEvaluation, type MatchSignal } from '../../domain/matchEngine.ts';
+import { blockedEntityDecision, matchesSuppression, type BlockRule } from '../../domain/edgeFallbacks.ts';
+import { canonicalTokens, overlapCoefficient } from '../../domain/textSimilarity.ts';
+import { modeAllows, type DiscoveryMode } from '../../domain/discoveryModes.ts';
+import { bestPaths, computeCentrality, recommendConnectors, type GraphPath } from '../../domain/graphEngine.ts';
+import { noveltyScore, rankCandidates, type FeedbackSummary } from '../../domain/rankingEngine.ts';
 import { appendAuditEvent } from '../services/audit.ts';
 import { consumeUsage, usageGate } from '../services/entitlements.ts';
 import { explainMatchWithAi, AiUnavailableError } from '../services/ai.ts';
+import {
+  computePathsFromSelf,
+  ensureSelfPerson,
+  loadActorGraph,
+  persistRelationshipPaths,
+  refreshRelationshipHealth,
+} from '../services/relationshipGraph.ts';
+import {
+  loadFeedbackSummary,
+  persistMatchExplanations,
+  recomputeCandidateRank,
+  rerankIntentCandidates,
+  upsertMatchCandidateWithExplanations,
+} from '../services/ranking.ts';
+import { rankDiscoveryQuery } from '../services/search.ts';
+import { getDiscoveryMatchAnalytics } from '../services/matchAnalytics.ts';
+
+const MODES = ['intent', 'relationship', 'internal_network', 'federated', 'event_ecosystem', 'serendipity', 'offer_reciprocal'] as const;
+
+function exclusionRuleType(value: string): ExclusionRule['type'] {
+  if (value === 'industry' || value === 'geography' || value === 'company' || value === 'person' || value === 'category') return value;
+  return 'category';
+}
+
+async function loadEventRsvpUserIds(orgId: string): Promise<Set<string>> {
+  const events = await db
+    .select({ id: s.salonEvents.id })
+    .from(s.salonEvents)
+    .where(and(eq(s.salonEvents.organizationId, orgId), eq(s.salonEvents.matchingEnabled, true)));
+  if (events.length === 0) return new Set();
+  const rsvps = await db
+    .select({ userId: s.salonEventRsvps.userId })
+    .from(s.salonEventRsvps)
+    .where(
+      and(
+        inArray(s.salonEventRsvps.eventId, events.map((e) => e.id)),
+        eq(s.salonEventRsvps.status, 'attending'),
+        eq(s.salonEventRsvps.openToBlindMatch, true),
+      ),
+    );
+  return new Set(rsvps.map((r) => r.userId));
+}
 
 export function createDiscoveryRouter(): Router {
   const router = createSafeRouter();
@@ -22,7 +68,7 @@ export function createDiscoveryRouter(): Router {
     try {
       const actor = req.actor!;
       const querySchema = z.object({
-        mode: z.preprocess((v) => (v === undefined || v === '' ? undefined : v), z.enum(['intent', 'relationship', 'internal_network', 'federated', 'event_ecosystem', 'serendipity', 'offer_reciprocal']).default('intent')),
+        mode: z.preprocess((v) => (v === undefined || v === '' ? undefined : v), z.enum(MODES).default('intent')),
         q: z.string().optional().default(''),
         industry: z.string().optional().default(''),
         region: z.string().optional().default(''),
@@ -32,8 +78,8 @@ export function createDiscoveryRouter(): Router {
         res.status(400).json({ error: firstFieldMessage(queryParsed.error, 'Invalid discovery query.') });
         return;
       }
-      const mode = queryParsed.data.mode;
-      const q = queryParsed.data.q.trim().toLowerCase();
+      const mode = queryParsed.data.mode as DiscoveryMode;
+      const q = queryParsed.data.q.trim();
       const industry = queryParsed.data.industry.trim().toLowerCase();
       const region = queryParsed.data.region.trim().toLowerCase();
       const page = parsePageQuery(req.query, { defaultLimit: 50, maxLimit: 200 });
@@ -42,33 +88,40 @@ export function createDiscoveryRouter(): Router {
         return;
       }
 
-      const [ppl, cos, rels, runs, blockRows, supRows] = await Promise.all([
-        db.select().from(s.people).where(eq(s.people.organizationId, actor.organizationId)).orderBy(asc(s.people.id)),
-        db.select().from(s.companies).where(eq(s.companies.organizationId, actor.organizationId)),
-        db.select().from(s.relationships).where(eq(s.relationships.organizationId, actor.organizationId)),
+      const [runs, blockRows, supRows, offerRows, eventRsvpUserIds] = await Promise.all([
         db.select().from(s.discoveryRuns).where(eq(s.discoveryRuns.organizationId, actor.organizationId)).orderBy(desc(s.discoveryRuns.createdAt)).limit(5),
         db.select().from(s.blocks).where(eq(s.blocks.userId, actor.userId)),
-        db.select().from(s.suppressionRules).where(and(eq(s.suppressionRules.organizationId, actor.organizationId), eq(s.suppressionRules.subjectKey, actor.userId), eq(s.suppressionRules.active, true))),
+        db.select().from(s.suppressionRules).where(and(eq(s.suppressionRules.organizationId, actor.organizationId), eq(s.suppressionRules.active, true))),
+        db.select().from(s.offers).where(and(eq(s.offers.organizationId, actor.organizationId), eq(s.offers.userId, actor.userId), eq(s.offers.status, 'active'))),
+        loadEventRsvpUserIds(actor.organizationId),
       ]);
-
+      const graphData = await loadActorGraph(actor);
       const blockRules: BlockRule[] = blockRows.map((b) => ({ targetType: b.targetType as BlockRule['targetType'], targetValue: b.targetValue }));
-      const suppressedIds = new Set(supRows.map((r) => r.counterpartyKey));
-      const cMap = new Map(cos.map((c) => [c.id, c]));
-      const selfPerson = ppl.find((p) => p.linkedUserId === actor.userId);
+      const selfPerson = graphData.selfId ? graphData.people.get(graphData.selfId) ?? null : null;
       const directNeighbors = new Set<string>();
-      for (const r of rels) {
-        if (r.visibilityScope === 'private_agent' && r.ownerUserId !== actor.userId) continue;
-        if (selfPerson && r.fromPersonId === selfPerson.id) directNeighbors.add(r.toPersonId);
-        if (selfPerson && r.toPersonId === selfPerson.id) directNeighbors.add(r.fromPersonId);
+      if (graphData.selfId) {
+        for (const entry of graphData.graph.get(graphData.selfId) ?? []) directNeighbors.add(entry.neighbor);
       }
+      const actorOfferTokens = canonicalTokens(offerRows.flatMap((o) => [o.title, o.category, o.description]).join(' '));
 
-      const items = ppl
-        .filter((p) => p.linkedUserId !== actor.userId)
-        .filter((p) => p.visibilityScope !== 'never_match')
-        .filter((p) => p.visibilityScope !== 'private_agent' || p.ownerUserId === actor.userId)
-        .filter((p) => {
-          if (suppressedIds.has(p.id)) return false;
-          const co = p.companyId ? cMap.get(p.companyId) : null;
+      const visiblePeople = [...graphData.people.values()];
+      const allCandidates = visiblePeople.map((p) => {
+        const co = p.companyId ? graphData.companies.get(p.companyId) : null;
+        const paths = graphData.selfId && graphData.selfId !== p.id
+          ? bestPaths(graphData.graph, graphData.selfId, p.id, { maxHops: 4, maxPaths: 1 })
+          : [];
+        return { p, co, paths };
+      });
+
+      const items = allCandidates
+        .filter(({ p }) => p.linkedUserId !== actor.userId && p.id !== selfPerson?.id)
+        .filter(({ p, co }) => {
+          const suppression = matchesSuppression(
+            { id: p.id, email: p.email, companyName: co?.name ?? null, industry: p.industry },
+            supRows,
+            actor.userId,
+          );
+          if (suppression.suppressed) return false;
           return !blockedEntityDecision(
             {
               id: p.id,
@@ -82,34 +135,34 @@ export function createDiscoveryRouter(): Router {
             blockRules,
           ).blocked;
         })
-        .filter((p) => {
-          if (mode === 'federated') return p.isFederated;
-          if (mode === 'event_ecosystem') return p.nodeKind === 'event' || p.nodeKind === 'community';
-          if (mode === 'relationship') return !directNeighbors.has(p.id) && p.nodeKind === 'person';
-          if (mode === 'internal_network') return directNeighbors.has(p.id) || !p.isFederated;
-          return true;
+        .filter(({ p, paths }) =>
+          modeAllows(
+            mode,
+            {
+              id: p.id,
+              linkedUserId: p.linkedUserId,
+              isFederated: p.isFederated,
+              nodeKind: p.nodeKind,
+              directNeighbor: directNeighbors.has(p.id),
+              hasWarmPath: paths.length > 0,
+            },
+            { eventRsvpUserIds },
+          ),
+        )
+        .filter(({ p }) => {
+          if (mode !== 'offer_reciprocal') return true;
+          const needs = canonicalTokens([...p.declaredNeeds, ...p.expertise].join(' '));
+          return actorOfferTokens.length > 0 && needs.length > 0 && overlapCoefficient(actorOfferTokens, needs) > 0;
         })
-        .filter((p) => {
+        .filter(({ p, co }) => {
           if (industry && !p.industry.toLowerCase().includes(industry)) return false;
           if (region && !p.region.toLowerCase().includes(region)) return false;
           if (!q) return true;
-          const co = p.companyId ? cMap.get(p.companyId) : null;
-          const hay = [
-            p.anonymizedDescriptor,
-            p.industry,
-            p.region,
-            ...p.expertise,
-            ...p.declaredOffers,
-            co?.anonymizedLabel ?? '',
-          ]
-            .join(' ')
-            .toLowerCase();
-          return hay.includes(q);
+          const hay = [p.anonymizedDescriptor, p.industry, p.region, ...p.expertise, ...p.declaredOffers, co?.anonymizedLabel ?? ''].join(' ').toLowerCase();
+          return canonicalTokens(q).some((token) => hay.includes(token));
         })
-        .map((p) => {
-          const co = p.companyId ? cMap.get(p.companyId) : null;
+        .map(({ p, co, paths }) => {
           const isDirect = directNeighbors.has(p.id);
-          // Blind-by-default for non-direct external/federated records!
           const showIdentity = isDirect || p.nodeKind !== 'person';
           return {
             id: p.id,
@@ -127,20 +180,22 @@ export function createDiscoveryRouter(): Router {
             isFederated: p.isFederated,
             federatedNetworkName: p.federatedNetworkName,
             hasDirectConnection: isDirect,
+            hasWarmPath: paths.length > 0,
             lastConfirmedAt: p.lastConfirmedAt,
             isDemo: p.isDemo,
           };
         });
 
-      if (items.length > 0) {
+      const ordered = q ? rankDiscoveryQuery(q, items) : items;
+      if (ordered.length > 0) {
         if (!(await consumeUsage(res, actor.organizationId, 'discovery_runs', 1, actor.userId))) return;
       }
-      const pageItems = items.slice(page.offset, page.offset + page.limit);
+      const pageItems = ordered.slice(page.offset, page.offset + page.limit);
       res.json({
         mode,
         results: pageItems,
         recentRuns: runs,
-        ...pageMeta(items.length, page.limit, page.offset, pageItems.length),
+        ...pageMeta(ordered.length, page.limit, page.offset, pageItems.length),
       });
     } catch (err) {
       console.error('GET /discover failed:', err instanceof Error ? err.message : err);
@@ -155,13 +210,14 @@ export function createDiscoveryRouter(): Router {
       if (!(await usageGate(res, actor.organizationId, 'discovery_runs', actor.userId))) return;
       const schema = z.object({
         intentId: z.string().min(2),
-        mode: z.enum(['intent', 'relationship', 'internal_network', 'federated', 'event_ecosystem', 'serendipity', 'offer_reciprocal']).default('intent'),
+        mode: z.enum(MODES).default('intent'),
       });
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) {
         res.status(400).json({ error: firstFieldMessage(parsed.error, 'Select an active intention to run discovery.') });
         return;
       }
+      const mode = parsed.data.mode as DiscoveryMode;
 
       const [intent] = await db
         .select()
@@ -172,35 +228,52 @@ export function createDiscoveryRouter(): Router {
         return;
       }
 
-      const [exclusions, ppl, cos, rels, supRows, blockRows] = await Promise.all([
+      const [exclusions, constraintRows, supRows, blockRows, offerRows, eventRsvpUserIds, feedbackSummary] = await Promise.all([
         db.select().from(s.intentExclusions).where(eq(s.intentExclusions.intentId, intent.id)),
-        db.select().from(s.people).where(eq(s.people.organizationId, actor.organizationId)),
-        db.select().from(s.companies).where(eq(s.companies.organizationId, actor.organizationId)),
-        db.select().from(s.relationships).where(eq(s.relationships.organizationId, actor.organizationId)),
-        db.select().from(s.suppressionRules).where(and(eq(s.suppressionRules.organizationId, actor.organizationId), eq(s.suppressionRules.subjectKey, actor.userId), eq(s.suppressionRules.active, true))),
+        db.select().from(s.intentConstraints).where(eq(s.intentConstraints.intentId, intent.id)),
+        db.select().from(s.suppressionRules).where(and(eq(s.suppressionRules.organizationId, actor.organizationId), eq(s.suppressionRules.active, true))),
         db.select().from(s.blocks).where(eq(s.blocks.userId, actor.userId)),
+        db.select().from(s.offers).where(and(eq(s.offers.organizationId, actor.organizationId), eq(s.offers.userId, actor.userId), eq(s.offers.status, 'active'))),
+        loadEventRsvpUserIds(actor.organizationId),
+        loadFeedbackSummary(actor.organizationId, actor.userId),
       ]);
-
-      const cMap = new Map(cos.map((c) => [c.id, c]));
-      const suppressedIds = new Set(supRows.map((r) => r.counterpartyKey));
+      const graphData = await loadActorGraph(actor);
       const blockRules: BlockRule[] = blockRows.map((b) => ({ targetType: b.targetType as BlockRule['targetType'], targetValue: b.targetValue }));
-      const selfPerson = ppl.find((p) => p.linkedUserId === actor.userId);
-
-      // Compute 2-hop connector map
-      const adj = new Map<string, string[]>();
-      for (const r of rels) {
-        if (r.visibilityScope === 'private_agent' && r.ownerUserId !== actor.userId) continue;
-        adj.set(r.fromPersonId, [...(adj.get(r.fromPersonId) ?? []), r.toPersonId]);
-        adj.set(r.toPersonId, [...(adj.get(r.toPersonId) ?? []), r.fromPersonId]);
+      const directNeighbors = new Set<string>();
+      if (graphData.selfId) {
+        for (const entry of graphData.graph.get(graphData.selfId) ?? []) directNeighbors.add(entry.neighbor);
       }
+      const personIds = [...graphData.people.values()].filter((p) => p.nodeKind === 'person' && p.linkedUserId !== actor.userId).map((p) => p.id);
+      const pathsByTarget = computePathsFromSelf(graphData.graph, graphData.selfId, personIds);
+      const actorOfferTokens = canonicalTokens(offerRows.flatMap((o) => [o.title, o.category, o.description]).join(' '));
 
-      let createdOrUpdated = 0;
+      const exclusionRules: ExclusionRule[] = exclusions.map((e) => ({ type: exclusionRuleType(e.exclusionType), value: e.value }));
+      const constraints = constraintRows.map((c) => ({
+        field: c.field as 'seniority' | 'orgSize' | 'industry' | 'geography' | 'availability' | 'verificationStatus' | 'expertiseCount',
+        operator: c.operator as 'equals' | 'not_equals' | 'in' | 'gte' | 'lte' | 'contains_any',
+        value: c.value,
+        required: c.required,
+      }));
+
+      const now = Date.now();
+      const evaluated: Array<{
+        person: typeof s.people.$inferSelect;
+        company: typeof s.companies.$inferSelect | null;
+        paths: GraphPath[];
+        freshnessDays: number;
+        evaluation: MatchEvaluation;
+        connectorId: string | null;
+      }> = [];
       let suppressedCount = 0;
 
-      for (const p of ppl) {
+      for (const p of graphData.people.values()) {
         if (p.linkedUserId === actor.userId || p.nodeKind !== 'person') continue;
-        if (p.visibilityScope === 'private_agent' && p.ownerUserId !== actor.userId) continue;
-        const co = p.companyId ? cMap.get(p.companyId) : null;
+        const co = p.companyId ? graphData.companies.get(p.companyId) ?? null : null;
+        const suppression = matchesSuppression(
+          { id: p.id, email: p.email, companyName: co?.name ?? null, industry: p.industry },
+          supRows,
+          actor.userId,
+        );
         const blockDecision = blockedEntityDecision(
           {
             id: p.id,
@@ -213,27 +286,33 @@ export function createDiscoveryRouter(): Router {
           },
           blockRules,
         );
-        if (suppressedIds.has(p.id) || blockDecision.blocked) {
+        if (suppression.suppressed || blockDecision.blocked) {
           suppressedCount += 1;
           continue;
         }
-
-        // Check if 2-hop connector exists
-        let connectorId: string | null = null;
-        if (selfPerson) {
-          const myNeighbors = adj.get(selfPerson.id) ?? [];
-          for (const n of myNeighbors) {
-            if (n !== p.id && (adj.get(n) ?? []).includes(p.id)) {
-              connectorId = n;
-              break;
-            }
-          }
+        const paths = pathsByTarget.get(p.id) ?? [];
+        const hasWarmPath = paths.length > 0;
+        if (
+          !modeAllows(
+            mode,
+            {
+              id: p.id,
+              linkedUserId: p.linkedUserId,
+              isFederated: p.isFederated,
+              nodeKind: p.nodeKind,
+              directNeighbor: directNeighbors.has(p.id),
+              hasWarmPath,
+            },
+            { eventRsvpUserIds },
+          )
+        ) {
+          continue;
         }
-
-        const freshnessDays = Math.max(
-          1,
-          Math.floor((Date.now() - new Date(p.lastConfirmedAt).getTime()) / 86_400_000),
-        );
+        if (mode === 'offer_reciprocal') {
+          const needs = canonicalTokens([...p.declaredNeeds, ...p.expertise].join(' '));
+          if (actorOfferTokens.length === 0 || needs.length === 0 || overlapCoefficient(actorOfferTokens, needs) <= 0) continue;
+        }
+        const freshnessDays = Math.max(1, Math.floor((now - new Date(p.lastConfirmedAt).getTime()) / 86_400_000));
         const ev = evaluateMatch(
           {
             title: intent.title,
@@ -245,6 +324,10 @@ export function createDiscoveryRouter(): Router {
             expertise: intent.expertise,
             desiredOutcome: intent.desiredOutcome,
             exclusions: exclusions.map((e) => e.value),
+            orgSize: intent.orgSize,
+            exclusionRules,
+            constraints,
+            actorOffers: offerRows.flatMap((o) => [o.title, o.category, o.description]),
           },
           {
             id: p.id,
@@ -257,52 +340,98 @@ export function createDiscoveryRouter(): Router {
             declaredNeeds: p.declaredNeeds,
             availability: p.availability,
             verificationStatus: p.verificationStatus as 'confirmed' | 'user_declared' | 'licensed_third_party' | 'inferred' | 'unverified',
-            hasWarmPath: Boolean(connectorId),
-            pathHops: connectorId ? 2 : undefined,
+            hasWarmPath,
+            pathHops: paths[0]?.hopCount,
             freshnessDays,
             visibilityScope: p.visibilityScope,
             companyName: co?.name,
+            companyId: p.companyId,
+            orgSize: co?.sizeTier ?? null,
+            pathScore: paths[0]?.score ?? 0,
           },
         );
-
         if (!ev.eligible) {
           suppressedCount += 1;
           continue;
         }
         if (ev.compositeScore < 55) continue;
+        evaluated.push({ person: p, company: co, paths, freshnessDays, evaluation: ev, connectorId: paths[0]?.connectorId ?? null });
+      }
 
-        const matchId = `m_${crypto.randomBytes(6).toString('hex')}`;
-        await db
-          .insert(s.matchCandidates)
-          .values({
-            id: matchId,
-            organizationId: actor.organizationId,
-            userId: actor.userId,
-            intentId: intent.id,
-            personId: p.id,
-            connectorPersonId: connectorId,
-            discoveryMode: parsed.data.mode,
-            status: 'new',
-            compositeScore: ev.compositeScore,
-            confidenceBand: ev.confidenceBand,
-            provenanceTier: ev.provenanceTier,
-            freshnessDays,
-            signals: ev.signals,
-            anonymizedSummary: ev.anonymizedSummary,
-            policyEligible: true,
-            expiresAt: new Date(Date.now() + 30 * 86_400_000),
-            isDemo: actor.isSandbox,
-          })
-          .onConflictDoUpdate({
-            target: [s.matchCandidates.intentId, s.matchCandidates.personId],
-            set: {
-              compositeScore: ev.compositeScore,
-              confidenceBand: ev.confidenceBand,
-              signals: ev.signals,
-              freshnessDays,
-              discoveryMode: parsed.data.mode,
-            },
-          });
+      const priority = (intent.priority as 'high' | 'medium' | 'low') ?? 'medium';
+      const ranked = rankCandidates(
+        evaluated.map((item) => ({
+          personId: item.person.id,
+          personLabel: sanitizeUntrustedText(item.person.anonymizedDescriptor, 160),
+          companyId: item.person.companyId,
+          industry: item.person.industry,
+          expertise: item.person.expertise,
+          compositeScore: item.evaluation.compositeScore,
+          freshnessDays: item.freshnessDays,
+          priority,
+          feedback: feedbackSummary.get(item.person.id) as FeedbackSummary | undefined,
+          pathScore: item.paths[0]?.score ?? 0,
+          noveltyHint:
+            mode === 'serendipity'
+              ? noveltyScore({
+                  freshnessDays: item.freshnessDays,
+                  feedback: feedbackSummary.get(item.person.id) as FeedbackSummary | undefined,
+                  timesSeen: existingByPerson.has(item.person.id) ? 1 : 0,
+                  hasWarmPath: item.paths.length > 0,
+                  compositeScore: item.evaluation.compositeScore,
+                })
+              : 0,
+        })),
+      );
+      const rankByPerson = new Map(ranked.map((r) => [r.personId, r]));
+      const orderedItems = evaluated
+        .filter((item) => {
+          const rank = rankByPerson.get(item.person.id);
+          if (!rank) return false;
+          if (rank.excluded) {
+            suppressedCount += 1;
+            return false;
+          }
+          return true;
+        })
+        .sort((a, b) => {
+          const ra = rankByPerson.get(a.person.id);
+          const rb = rankByPerson.get(b.person.id);
+          return (rb?.rankScore ?? 0) - (ra?.rankScore ?? 0) || b.evaluation.compositeScore - a.evaluation.compositeScore || a.person.id.localeCompare(b.person.id);
+        });
+
+      const existingRows = await db
+        .select({ id: s.matchCandidates.id, personId: s.matchCandidates.personId, status: s.matchCandidates.status, createdAt: s.matchCandidates.createdAt })
+        .from(s.matchCandidates)
+        .where(and(eq(s.matchCandidates.organizationId, actor.organizationId), eq(s.matchCandidates.intentId, intent.id)));
+      const existingByPerson = new Map(existingRows.map((r) => [r.personId, r]));
+      const weeklyCount = existingRows.filter((r) => r.createdAt.getTime() >= now - 7 * 86_400_000).length;
+      let remainingNew = Math.max(0, intent.maxWeeklyRecommendations - weeklyCount);
+
+      let createdOrUpdated = 0;
+      for (const item of orderedItems) {
+        const existing = existingByPerson.get(item.person.id);
+        if (existing?.status === 'suppressed') continue;
+        if (!existing) {
+          if (remainingNew <= 0) {
+            suppressedCount += 1;
+            continue;
+          }
+          remainingNew -= 1;
+        }
+        const rank = rankByPerson.get(item.person.id);
+        await upsertMatchCandidateWithExplanations({
+          orgId: actor.organizationId,
+          userId: actor.userId,
+          intentId: intent.id,
+          personId: item.person.id,
+          connectorPersonId: item.connectorId,
+          discoveryMode: mode,
+          evaluation: item.evaluation,
+          rankScore: rank?.rankScore ?? item.evaluation.compositeScore,
+          freshnessDays: item.freshnessDays,
+          isDemo: actor.isSandbox,
+        });
         createdOrUpdated += 1;
       }
 
@@ -314,7 +443,7 @@ export function createDiscoveryRouter(): Router {
           organizationId: actor.organizationId,
           userId: actor.userId,
           intentId: intent.id,
-          mode: parsed.data.mode,
+          mode,
           queryText: intent.title,
           candidatesFound: createdOrUpdated,
           suppressedCount,
@@ -337,10 +466,10 @@ export function createDiscoveryRouter(): Router {
           traceId: `tr_${crypto.randomBytes(4).toString('hex')}`,
           taskType: 'discovery_run',
           purpose: `Discover candidates for "${intent.title}"`,
-          source: `Mode: ${parsed.data.mode}`,
+          source: `Mode: ${mode}`,
           status: 'completed',
           policyCheckResult: 'allowed',
-          summary: `Evaluated candidates: ${createdOrUpdated} eligible matches, ${suppressedCount} suppressed by exclusions/blocks/never_match.`,
+          summary: `Evaluated candidates in ${mode} mode: ${createdOrUpdated} ranked matches, ${suppressedCount} suppressed by exclusions/blocks/never_match/caps.`,
           latencyMs: 95,
           isDemo: actor.isSandbox,
         });
@@ -353,7 +482,7 @@ export function createDiscoveryRouter(): Router {
         action: 'discovery.run',
         resourceType: 'intent',
         resourceId: intent.id,
-        summary: `Discovery (${parsed.data.mode}) found ${createdOrUpdated} matches and suppressed ${suppressedCount}.`,
+        summary: `Discovery (${mode}) found ${createdOrUpdated} matches and suppressed ${suppressedCount}.`,
         correlationId: req.correlationId,
         isDemo: actor.isSandbox,
       });
@@ -367,18 +496,75 @@ export function createDiscoveryRouter(): Router {
   });
 
   // MATCHES
+  router.get('/matches/analytics', async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      const qp = z.object({
+        days: z.coerce.number().int().min(1).max(365).default(30),
+      }).safeParse(req.query);
+      if (!qp.success) {
+        res.status(400).json({ error: firstFieldMessage(qp.error, 'Invalid analytics query.') });
+        return;
+      }
+      const analytics = await getDiscoveryMatchAnalytics(actor.organizationId, qp.data.days);
+      res.json({ analytics });
+    } catch (err) {
+      console.error('GET /matches/analytics failed:', err instanceof Error ? err.message : err);
+      res.status(500).json({ error: 'Unable to load match analytics.' });
+    }
+  });
+
   router.get('/matches', async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
-      const [rows, intents, ppl] = await Promise.all([
-        db.select().from(s.matchCandidates).where(eq(s.matchCandidates.organizationId, actor.organizationId)).orderBy(desc(s.matchCandidates.compositeScore)),
+      const page = parsePageQuery(req.query, { defaultLimit: 200, maxLimit: 200 });
+      if (!page.ok) {
+        res.status(400).json({ error: page.error });
+        return;
+      }
+      const querySchema = z.object({
+        status: z.string().max(40).optional(),
+        intentId: z.string().max(256).optional(),
+        minScore: z.coerce.number().min(0).max(100).optional(),
+      });
+      const qp = querySchema.safeParse(req.query);
+      if (!qp.success) {
+        res.status(400).json({ error: firstFieldMessage(qp.error, 'Invalid match filters.') });
+        return;
+      }
+      const conditions = [eq(s.matchCandidates.organizationId, actor.organizationId)];
+      if (qp.data.status) conditions.push(eq(s.matchCandidates.status, qp.data.status));
+      if (qp.data.intentId) conditions.push(eq(s.matchCandidates.intentId, qp.data.intentId));
+      const rows = await db
+        .select()
+        .from(s.matchCandidates)
+        .where(and(...conditions))
+        .orderBy(desc(s.matchCandidates.rankScore), desc(s.matchCandidates.compositeScore), asc(s.matchCandidates.id));
+      const now = Date.now();
+      const activeRows = rows.filter((row) => {
+        if (row.expiresAt && row.expiresAt.getTime() < now && !['dismissed', 'suppressed', 'proposed'].includes(row.status)) return false;
+        if (qp.data.minScore !== undefined && row.rankScore < qp.data.minScore && row.compositeScore < qp.data.minScore) return false;
+        return true;
+      });
+      const [intents, ppl] = await Promise.all([
         db.select({ id: s.intents.id, title: s.intents.title, category: s.intents.category }).from(s.intents).where(eq(s.intents.organizationId, actor.organizationId)),
         db.select({ id: s.people.id, anonymizedDescriptor: s.people.anonymizedDescriptor, industry: s.people.industry, region: s.people.region, verificationStatus: s.people.verificationStatus }).from(s.people).where(eq(s.people.organizationId, actor.organizationId)),
       ]);
       const iMap = new Map(intents.map((i) => [i.id, i]));
       const pMap = new Map(ppl.map((p) => [p.id, p]));
+      const pageRows = activeRows.slice(page.offset, page.offset + page.limit);
+      const matchIds = pageRows.map((r) => r.id);
+      const explanationRows = matchIds.length > 0
+        ? await db.select().from(s.matchExplanations).where(inArray(s.matchExplanations.matchId, matchIds))
+        : [];
+      const explanationsByMatch = new Map<string, Array<{ reason: string; evidenceSource: string; isInferred: boolean }>>();
+      for (const row of explanationRows) {
+        const list = explanationsByMatch.get(row.matchId) ?? [];
+        list.push({ reason: row.reason, evidenceSource: row.evidenceSource, isInferred: row.isInferred });
+        explanationsByMatch.set(row.matchId, list);
+      }
       res.json({
-        matches: rows.map((m) => ({
+        matches: pageRows.map((m) => ({
           ...m,
           intentTitle: iMap.get(m.intentId)?.title || 'Objective',
           intentCategory: iMap.get(m.intentId)?.category || 'general',
@@ -386,7 +572,11 @@ export function createDiscoveryRouter(): Router {
           industry: pMap.get(m.personId)?.industry || '',
           region: pMap.get(m.personId)?.region || '',
           hasConnectorPath: Boolean(m.connectorPersonId),
+          explanations: explanationsByMatch.get(m.id) ?? [],
         })),
+        total: activeRows.length,
+        limit: page.limit,
+        offset: page.offset,
       });
     } catch {
       res.status(500).json({ error: 'Unable to load matches.' });
@@ -426,6 +616,7 @@ export function createDiscoveryRouter(): Router {
         userId: actor.userId,
         verdict: parsed.data.verdict,
         note: parsed.data.note,
+        isDemo: actor.isSandbox,
       });
 
       const nextStatus =
@@ -444,10 +635,49 @@ export function createDiscoveryRouter(): Router {
           counterpartyKey: match.personId,
           ruleReason: 'user_block',
           active: true,
+          isDemo: actor.isSandbox,
         });
       }
 
-      res.json({ ok: true, status: nextStatus });
+      if (parsed.data.verdict === 'not_relevant' || parsed.data.verdict === 'false_positive') {
+        const feedbackRows = await db
+          .select({ verdict: s.matchFeedback.verdict, personId: s.matchCandidates.personId })
+          .from(s.matchFeedback)
+          .innerJoin(s.matchCandidates, eq(s.matchFeedback.matchId, s.matchCandidates.id))
+          .where(and(eq(s.matchCandidates.organizationId, actor.organizationId), eq(s.matchFeedback.userId, actor.userId)));
+        const negativeForPerson = feedbackRows.filter(
+          (r) => r.personId === match.personId && (r.verdict === 'not_relevant' || r.verdict === 'false_positive'),
+        ).length;
+        if (negativeForPerson >= 2) {
+          const [existingRule] = await db
+            .select({ id: s.suppressionRules.id })
+            .from(s.suppressionRules)
+            .where(
+              and(
+                eq(s.suppressionRules.organizationId, actor.organizationId),
+                eq(s.suppressionRules.subjectKey, actor.userId),
+                eq(s.suppressionRules.counterpartyKey, match.personId),
+                eq(s.suppressionRules.ruleReason, 'repeated_decline'),
+                eq(s.suppressionRules.active, true),
+              ),
+            )
+            .limit(1);
+          if (!existingRule) {
+            await db.insert(s.suppressionRules).values({
+              id: `sup_${crypto.randomBytes(6).toString('hex')}`,
+              organizationId: actor.organizationId,
+              subjectKey: actor.userId,
+              counterpartyKey: match.personId,
+              ruleReason: 'repeated_decline',
+              active: true,
+              isDemo: actor.isSandbox,
+            });
+          }
+        }
+      }
+
+      const rankScore = await recomputeCandidateRank(matchId, actor.organizationId, actor.userId);
+      res.json({ ok: true, status: nextStatus, rankScore });
     } catch {
       res.status(500).json({ error: 'Unable to submit feedback.' });
     }
@@ -488,6 +718,11 @@ export function createDiscoveryRouter(): Router {
         .update(s.matchCandidates)
         .set({ aiExplanation: result.data.explanation })
         .where(eq(s.matchCandidates.id, matchId));
+      await persistMatchExplanations(
+        matchId,
+        match.signals.map((signal) => ({ ...signal, provenance: signal.provenance as MatchSignal['provenance'] })),
+        actor.isSandbox,
+      );
       res.json({ ...result.data, model: result.model });
     } catch (err) {
       if (err instanceof AiUnavailableError) {
@@ -512,65 +747,37 @@ export function createDiscoveryRouter(): Router {
         res.status(400).json({ error: firstFieldMessage(queryParsed.error, 'Invalid network query.') });
         return;
       }
-      const mode = queryParsed.data.mode; // individual | organizational | team | opportunity | intro_path | development
+      const mode = queryParsed.data.mode;
       const q = queryParsed.data.q.trim().toLowerCase();
       const depthRaw = queryParsed.data.depth ?? NaN;
       const depth = Number.isFinite(depthRaw) ? Math.min(6, Math.max(1, Math.floor(depthRaw))) : 3;
 
-      const [ppl, cos, rels] = await Promise.all([
-        db.select().from(s.people).where(eq(s.people.organizationId, actor.organizationId)),
-        db.select().from(s.companies).where(eq(s.companies.organizationId, actor.organizationId)),
-        db.select().from(s.relationships).where(eq(s.relationships.organizationId, actor.organizationId)),
-      ]);
-      const cMap = new Map(cos.map((c) => [c.id, c]));
-
-      // Strict privacy boundary: never expose another colleague's private_agent contacts!
-      const visiblePeople = ppl.filter(
-        (p) =>
-          p.visibilityScope !== 'never_match' &&
-          (p.visibilityScope !== 'private_agent' || p.ownerUserId === actor.userId),
-      );
-      const visibleIds = new Set(visiblePeople.map((p) => p.id));
-
-      const visibleEdges = rels.filter(
-        (r) =>
-          visibleIds.has(r.fromPersonId) &&
-          visibleIds.has(r.toPersonId) &&
-          (r.visibilityScope !== 'private_agent' || r.ownerUserId === actor.userId),
-      );
-
-      const selfNode = visiblePeople.find((p) => p.linkedUserId === actor.userId) || visiblePeople[0];
-      const selfId = selfNode?.id ?? '';
-
-      // Compute BFS hop distance from self
-      const dist = new Map<string, number>();
-      if (selfId) {
-        dist.set(selfId, 0);
-        const queue: string[] = [selfId];
-        while (queue.length > 0) {
-          const cur = queue.shift()!;
-          const d = dist.get(cur)!;
-          for (const e of visibleEdges) {
-            const nxt = e.fromPersonId === cur ? e.toPersonId : e.toPersonId === cur ? e.fromPersonId : null;
-            if (nxt && !dist.has(nxt)) {
-              dist.set(nxt, d + 1);
-              queue.push(nxt);
-            }
-          }
+      const graphData = await loadActorGraph(actor);
+      const centrality = computeCentrality(graphData.graph);
+      const selfNode = graphData.selfId ? graphData.people.get(graphData.selfId) ?? null : null;
+      const hopById = new Map<string, number>();
+      if (graphData.selfId) {
+        hopById.set(graphData.selfId, 0);
+        for (const person of graphData.people.values()) {
+          if (person.id === graphData.selfId) continue;
+          const paths = bestPaths(graphData.graph, graphData.selfId, person.id, { maxHops: 6, maxPaths: 1 });
+          if (paths[0]) hopById.set(person.id, paths[0].hopCount);
         }
       }
 
+      const visiblePeople = [...graphData.people.values()];
       const nodes = visiblePeople
         .filter((p) => {
+          const hop = hopById.get(p.id);
           if (mode === 'team') return p.companyId === selfNode?.companyId;
-          if (mode === 'individual') return (dist.get(p.id) ?? 9) <= Math.min(2, depth);
-          if (mode === 'opportunity') return p.isFederated || p.nodeKind !== 'person' || p.id === selfId;
-          if (mode === 'intro_path') return (dist.get(p.id) ?? 9) <= Math.min(3, depth);
+          if (mode === 'individual') return (hop ?? 9) <= Math.min(2, depth);
+          if (mode === 'opportunity') return p.isFederated || p.nodeKind !== 'person' || p.id === graphData.selfId;
+          if (mode === 'intro_path') return (hop ?? 9) <= Math.min(3, depth);
           return true;
         })
         .filter((p) => {
           if (!q) return true;
-          const co = p.companyId ? cMap.get(p.companyId) : null;
+          const co = p.companyId ? graphData.companies.get(p.companyId) : null;
           return (
             p.fullName.toLowerCase().includes(q) ||
             p.industry.toLowerCase().includes(q) ||
@@ -579,8 +786,8 @@ export function createDiscoveryRouter(): Router {
           );
         })
         .map((p) => {
-          const hop = dist.get(p.id) ?? 3;
-          const co = p.companyId ? cMap.get(p.companyId) : null;
+          const co = p.companyId ? graphData.companies.get(p.companyId) : null;
+          const cent = centrality.get(p.id);
           return {
             id: p.id,
             label: p.fullName,
@@ -589,8 +796,8 @@ export function createDiscoveryRouter(): Router {
             industry: p.industry,
             region: p.region,
             nodeKind: p.nodeKind,
-            hop,
-            isSelf: p.id === selfId,
+            hop: hopById.get(p.id) ?? 3,
+            isSelf: p.id === graphData.selfId,
             isFederated: p.isFederated,
             visibilityScope: p.visibilityScope,
             verificationStatus: p.verificationStatus,
@@ -598,30 +805,33 @@ export function createDiscoveryRouter(): Router {
             expertise: p.expertise,
             lastConfirmedAt: p.lastConfirmedAt,
             isDemo: p.isDemo,
+            degree: cent?.degree ?? 0,
+            pagerank: cent?.pagerank ?? 0,
+            betweenness: cent?.betweenness ?? 0,
           };
         });
 
       const nodeIdSet = new Set(nodes.map((n) => n.id));
-      const edges = visibleEdges
-        .filter((e) => nodeIdSet.has(e.fromPersonId) && nodeIdSet.has(e.toPersonId))
+      const edges = graphData.edges
+        .filter((e) => nodeIdSet.has(e.from) && nodeIdSet.has(e.to))
         .map((e) => ({
           id: e.id,
-          source: e.fromPersonId,
-          target: e.toPersonId,
-          relationshipType: e.relationshipType,
+          source: e.from,
+          target: e.to,
+          relationshipType: e.relationshipType ?? '',
           strength: e.strength,
           verificationStatus: e.verificationStatus,
-          provenanceSource: e.source,
-          visibilityScope: e.visibilityScope,
+          provenanceSource: e.source ?? '',
+          visibilityScope: e.visibilityScope ?? '',
           confidence: e.confidence,
         }));
 
       res.json({
         mode,
-        centerNodeId: selfId,
+        centerNodeId: graphData.selfId ?? '',
         nodes,
         edges,
-        hiddenPrivateCount: ppl.length - visiblePeople.length,
+        hiddenPrivateCount: 0,
       });
     } catch (err) {
       console.error('GET /network failed:', err instanceof Error ? err.message : err);
@@ -629,7 +839,45 @@ export function createDiscoveryRouter(): Router {
     }
   });
 
-  // GET /api/v1/network/paths/:personId (BFS shortest authorized path)
+  // GET /api/v1/network/insights
+  router.get('/network/insights', async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      const graphData = await loadActorGraph(actor);
+      const centrality = computeCentrality(graphData.graph);
+      const selfId = graphData.selfId;
+      const targetIds = [...graphData.people.values()]
+        .filter((p) => p.id !== selfId && p.nodeKind === 'person')
+        .map((p) => p.id);
+      const connectorRows = selfId ? recommendConnectors(graphData.graph, selfId, targetIds, { maxHops: 4, limit: 10 }) : [];
+      const health = await refreshRelationshipHealth(actor.organizationId);
+      const bands = { warm: 0, steady: 0, cooling: 0, dormant: 0 };
+      for (const h of Object.values(health)) {
+        if (h.band in bands) bands[h.band as keyof typeof bands] += 1;
+      }
+      const centralityRows = [...centrality.entries()]
+        .map(([personId, c]) => ({
+          personId,
+          label: graphData.people.get(personId)?.fullName ?? 'Unknown',
+          ...c,
+        }))
+        .sort((a, b) => b.pagerank - a.pagerank || a.personId.localeCompare(b.personId))
+        .slice(0, 10);
+      res.json({
+        topConnectors: connectorRows.map((row) => ({
+          ...row,
+          label: graphData.people.get(row.personId)?.fullName ?? 'Unknown',
+        })),
+        centrality: centralityRows,
+        health: bands,
+      });
+    } catch (err) {
+      console.error('GET /network/insights failed:', err instanceof Error ? err.message : err);
+      res.status(500).json({ error: 'Unable to compute network insights.' });
+    }
+  });
+
+  // GET /api/v1/network/paths/:personId (weighted multi-path engine + cache)
   router.get('/network/paths/:personId', async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
@@ -639,60 +887,40 @@ export function createDiscoveryRouter(): Router {
         return;
       }
       const targetId = paramsParsed.data.personId;
-      const [ppl, rels] = await Promise.all([
-        db.select().from(s.people).where(eq(s.people.organizationId, actor.organizationId)),
-        db.select().from(s.relationships).where(eq(s.relationships.organizationId, actor.organizationId)),
-      ]);
-      const pMap = new Map(
-        ppl
-          .filter((p) => p.visibilityScope !== 'never_match' && (p.visibilityScope !== 'private_agent' || p.ownerUserId === actor.userId))
-          .map((p) => [p.id, p]),
-      );
-      if (!pMap.has(targetId)) {
+      const graphData = await loadActorGraph(actor);
+      if (!graphData.people.has(targetId)) {
         res.status(404).json({ error: 'Target node is not accessible in your authorized scope.' });
         return;
       }
-      const self = Array.from(pMap.values()).find((p) => p.linkedUserId === actor.userId);
-      if (!self) {
-        res.json({ path: [] });
+      const selfId = graphData.selfId;
+      if (!selfId) {
+        res.json({ path: [], hopCount: 0, requiresConnector: false, alternatives: [] });
         return;
       }
-
-      const prev = new Map<string, string | null>([[self.id, null]]);
-      const queue = [self.id];
-      while (queue.length > 0) {
-        const cur = queue.shift()!;
-        if (cur === targetId) break;
-        for (const e of rels) {
-          if (e.visibilityScope === 'private_agent' && e.ownerUserId !== actor.userId) continue;
-          const nxt = e.fromPersonId === cur ? e.toPersonId : e.toPersonId === cur ? e.fromPersonId : null;
-          if (nxt && pMap.has(nxt) && !prev.has(nxt)) {
-            prev.set(nxt, cur);
-            queue.push(nxt);
-          }
-        }
-      }
-
-      if (!prev.has(targetId)) {
-        res.json({ path: [], requiresConnector: false });
-        return;
-      }
-
-      const chain: Array<{ id: string; label: string; title: string; role: string; approvalRequired: boolean }> = [];
-      let cur: string | null = targetId;
-      while (cur) {
-        const person = pMap.get(cur)!;
-        chain.unshift({
-          id: person.id,
-          label: person.fullName,
-          title: person.title,
-          role: cur === self.id ? 'You' : cur === targetId ? 'Target' : 'Intermediary connector',
-          approvalRequired: cur !== self.id,
+      const paths = bestPaths(graphData.graph, selfId, targetId, { maxHops: 4, maxPaths: 3 });
+      await persistRelationshipPaths(actor.organizationId, selfId, new Map([[targetId, paths]]), actor.isSandbox);
+      const toSteps = (path: GraphPath) =>
+        path.nodeIds.map((nodeId) => {
+          const person = graphData.people.get(nodeId);
+          return {
+            id: nodeId,
+            label: person?.fullName ?? 'Unknown',
+            title: person?.title ?? '',
+            role: nodeId === selfId ? 'You' : nodeId === targetId ? 'Target' : 'Intermediary connector',
+            approvalRequired: nodeId !== selfId,
+          };
         });
-        cur = prev.get(cur) ?? null;
+      if (paths.length === 0) {
+        res.json({ path: [], hopCount: 0, requiresConnector: false, alternatives: [] });
+        return;
       }
-
-      res.json({ path: chain, hopCount: chain.length - 1, requiresConnector: chain.length > 2 });
+      const primary = paths[0]!;
+      res.json({
+        path: toSteps(primary),
+        hopCount: primary.hopCount,
+        requiresConnector: primary.hopCount > 2,
+        alternatives: paths.slice(1).map(toSteps),
+      });
     } catch {
       res.status(500).json({ error: 'Unable to compute relationship path.' });
     }

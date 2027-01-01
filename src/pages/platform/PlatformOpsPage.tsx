@@ -3,6 +3,7 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { apiJson } from '../../lib/firebase';
 import { formatDate, formatDateTime, formatUptime, formatUsd } from '../../lib/format';
 import { isOpenComplianceStatus, isOpenContactStatus } from '../../domain/billingAndTools';
+import type { AbuseReport } from '../../lib/types';
 import {
   Alert,
   Button,
@@ -198,6 +199,9 @@ export function PlatformOpsPage() {
   const [grantsLoading, setGrantsLoading] = useState(false);
   const [grantForm, setGrantForm] = useState({ organizationId: '', purpose: '', ticketRef: '', mode: 'read' as 'read' | 'write', durationHours: '4', emergency: false, incidentRef: '' });
   const [grantBusy, setGrantBusy] = useState<string | null>(null);
+  const [abuseReports, setAbuseReports] = useState<AbuseReport[]>([]);
+  const [abuseBusy, setAbuseBusy] = useState<string | null>(null);
+  const [abuseResolution, setAbuseResolution] = useState<Record<string, string>>({});
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -255,6 +259,35 @@ export function PlatformOpsPage() {
   useEffect(() => {
     if (section === 'health') void loadGrants();
   }, [section, loadGrants]);
+
+  const loadAbuseReports = useCallback(async () => {
+    try {
+      const res = await apiJson<{ reports: AbuseReport[] }>('/api/v1/platform/abuse-reports');
+      setAbuseReports(res.reports || []);
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Unable to load abuse reports.', 'danger');
+    }
+  }, [pushToast]);
+
+  useEffect(() => {
+    if (section === 'security') void loadAbuseReports();
+  }, [section, loadAbuseReports]);
+
+  const updateAbuseReport = async (id: string, status: string) => {
+    setAbuseBusy(id);
+    try {
+      await apiJson(`/api/v1/platform/abuse-reports/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status, resolution: abuseResolution[id] ?? undefined }),
+      });
+      pushToast('Abuse report updated.');
+      await loadAbuseReports();
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Unable to update abuse report.', 'danger');
+    } finally {
+      setAbuseBusy(null);
+    }
+  };
 
   const requestSupportGrant = async () => {
     setGrantBusy('request');
@@ -884,6 +917,52 @@ export function PlatformOpsPage() {
             )
           ) : (
             <div className="space-y-6">
+              <Surface className="space-y-3">
+                <h2 className="text-sm font-semibold text-ink">Abuse reports</h2>
+                {abuseReports.length === 0 ? (
+                  <p className="text-xs text-ink-muted">No abuse reports recorded.</p>
+                ) : (
+                  <div className="divide-y divide-line">
+                    {abuseReports.map((report) => (
+                      <div key={report.id} className="space-y-2 py-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <p className="text-sm font-medium text-ink">
+                              {report.category} · {report.severity} · {report.targetType}
+                            </p>
+                            <p className="text-xs text-ink-muted">
+                              {report.targetRef} · {formatDateTime(report.createdAt)} · {report.status}
+                            </p>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <Input
+                              value={abuseResolution[report.id] ?? report.resolution}
+                              onChange={(e) => setAbuseResolution((prev) => ({ ...prev, [report.id]: e.target.value }))}
+                              placeholder="Resolution note"
+                              className="h-8 w-48 text-xs"
+                              aria-label={`Resolution for abuse report ${report.id}`}
+                            />
+                            <Select
+                              aria-label={`Status for abuse report ${report.id}`}
+                              value={report.status}
+                              onChange={(e) => void updateAbuseReport(report.id, e.target.value)}
+                              className="h-8 w-36 text-xs"
+                              disabled={abuseBusy === report.id}
+                            >
+                              <option value="open">Open</option>
+                              <option value="investigating">Investigating</option>
+                              <option value="resolved">Resolved</option>
+                              <option value="dismissed">Dismissed</option>
+                            </Select>
+                          </div>
+                        </div>
+                        <p className="text-xs text-ink-secondary">{report.summary}</p>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </Surface>
+
               <Surface className="space-y-3">
                 <h2 className="text-sm font-semibold text-ink">Feature flags</h2>
                 <div className="divide-y divide-line">

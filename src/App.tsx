@@ -45,6 +45,7 @@ const MatchesPage = lazy(() => import('./pages/app/MatchesPage').then((m) => ({ 
 const NetworkPage = lazy(() => import('./pages/app/NetworkPage').then((m) => ({ default: m.NetworkPage })));
 const IntroductionsPage = lazy(() => import('./pages/app/IntroductionsPage').then((m) => ({ default: m.IntroductionsPage })));
 const RelationshipsPage = lazy(() => import('./pages/app/RelationshipsPage').then((m) => ({ default: m.RelationshipsPage })));
+const PortfoliosPage = lazy(() => import('./pages/app/PortfoliosPage').then((m) => ({ default: m.PortfoliosPage })));
 const AgentControlPage = lazy(() => import('./pages/app/AgentControlPage').then((m) => ({ default: m.AgentControlPage })));
 const IntegrationsPage = lazy(() => import('./pages/app/IntegrationsPage').then((m) => ({ default: m.IntegrationsPage })));
 const AnalyticsPage = lazy(() => import('./pages/app/AnalyticsPage').then((m) => ({ default: m.AnalyticsPage })));
@@ -362,6 +363,7 @@ export function AppRoutes() {
                 <Route path="/app/network/:id" element={<RequireAuth><NetworkPage /></RequireAuth>} />
                 <Route path="/app/introductions" element={<RequireAuth><IntroductionsPage /></RequireAuth>} />
                 <Route path="/app/introductions/:id" element={<RequireAuth><IntroductionsPage /></RequireAuth>} />
+                <Route path="/app/portfolios" element={<RequireAuth><PortfoliosPage /></RequireAuth>} />
                 <Route path="/app/relationships" element={<RequireAuth><RelationshipsPage mode="relationships" /></RequireAuth>} />
                 <Route path="/app/relationships/:id" element={<RequireAuth><RelationshipsPage mode="relationships" /></RequireAuth>} />
                 <Route path="/app/opportunities" element={<RequireAuth><RelationshipsPage mode="opportunities" /></RequireAuth>} />

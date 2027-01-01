@@ -58,6 +58,7 @@ const INDIVIDUAL_NAV: NavItem[] = [
   { to: '/app/introductions', label: 'Introductions', icon: Handshake },
   { to: '/app/relationships', label: 'Relationships', icon: Users },
   { to: '/app/opportunities', label: 'Opportunities', icon: Briefcase },
+  { to: '/app/portfolios', label: 'Portfolios', icon: Briefcase },
   { to: '/app/agent', label: 'Agent Control', icon: Bot },
   { to: '/app/integrations', label: 'Integrations', icon: Plug },
   { to: '/app/analytics', label: 'Analytics', icon: BarChart3 },

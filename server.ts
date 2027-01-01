@@ -41,6 +41,7 @@ import { createSamlRouter } from './src/server/routes/saml.ts';
 import { createOAuthCallbackRouter } from './src/server/routes/oauthCallback.ts';
 import { createWorkspaceRouter } from './src/server/routes/workspace.ts';
 import { createExtensionsRouter } from './src/server/routes/extensions.ts';
+import { createBusinessRouter } from './src/server/routes/business.ts';
 import { createMfaRouter } from './src/server/routes/mfa.ts';
 import { auditMutationMiddleware } from './src/server/middleware/auditMutation.ts';
 import { createPasskeysRouter } from './src/server/routes/passkeys.ts';
@@ -761,6 +762,7 @@ async function start() {
   app.use('/api/v1', createEnterpriseRouter());
   app.use('/api/v1', createWorkspaceRouter());
   app.use('/api/v1', createExtensionsRouter());
+  app.use('/api/v1', createBusinessRouter());
   app.use('/api/v1', createMfaRouter());
 
   // JSON 404 for unknown API paths

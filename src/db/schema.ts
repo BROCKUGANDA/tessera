@@ -702,11 +702,17 @@ export const relationships = pgTable(
     observedAt: timestamp('observed_at').notNull().defaultNow(),
     lastConfirmedAt: timestamp('last_confirmed_at').notNull().defaultNow(),
     isDemo: boolean('is_demo').notNull().default(false),
+    healthScore: integer('health_score'),
+    healthBand: text('health_band'),
+    healthComputedAt: timestamp('health_computed_at'),
+    freshnessDays: integer('freshness_days'),
+    evidenceCount: integer('evidence_count').notNull().default(0),
   },
   (t) => [
     index('idx_relationships_org').on(t.organizationId),
     index('idx_relationships_from').on(t.fromPersonId),
     index('idx_relationships_to').on(t.toPersonId),
+    index('idx_relationships_org_health').on(t.organizationId, t.healthScore),
   ],
 );
 
@@ -746,6 +752,10 @@ export const relationshipPaths = pgTable('relationship_paths', {
   requiresConnectorApproval: boolean('requires_connector_approval').notNull().default(true),
   computedAt: timestamp('computed_at').notNull().defaultNow(),
   isDemo: boolean('is_demo').notNull().default(false),
+  pathScore: doublePrecision('path_score').notNull().default(0),
+  edgeIds: jsonb('edge_ids').$type<string[]>().notNull().default([]),
+  evidenceConfidence: doublePrecision('evidence_confidence').notNull().default(0),
+  expiresAt: timestamp('expires_at'),
 });
 
 // ============================================================================
@@ -817,10 +827,15 @@ export const matchCandidates = pgTable(
     expiresAt: timestamp('expires_at'),
     isDemo: boolean('is_demo').notNull().default(false),
     createdAt: timestamp('created_at').notNull().defaultNow(),
+    rankScore: doublePrecision('rank_score').notNull().default(0),
+    rankedAt: timestamp('ranked_at'),
+    rankingVersion: integer('ranking_version').notNull().default(1),
   },
   (t) => [
     uniqueIndex('uq_match_intent_person').on(t.intentId, t.personId),
     index('idx_matches_org').on(t.organizationId),
+    index('idx_matches_org_rank').on(t.organizationId, t.rankScore, t.compositeScore),
+    index('idx_matches_org_intent_status').on(t.organizationId, t.intentId, t.status),
   ],
 );
 
@@ -2781,4 +2796,73 @@ export const supportAccessGrants = pgTable(
     index('idx_support_access_grants_requester').on(t.requesterUserId, t.status),
     index('idx_support_access_grants_expires').on(t.expiresAt),
   ],
+);
+
+// ============================================================================
+// 27. RELATIONSHIP INTELLIGENCE ENGINES & MISSING BUSINESS MODULES
+// ============================================================================
+
+export const portfolios = pgTable(
+  'portfolios',
+  {
+    id: text('id').primaryKey(),
+    organizationId: text('organization_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    ownerUserId: text('owner_user_id').references(() => users.id, { onDelete: 'set null' }),
+    name: text('name').notNull(),
+    description: text('description').notNull().default(''),
+    segmentFilters: jsonb('segment_filters').$type<Record<string, unknown>>().notNull().default({}),
+    status: text('status').notNull().default('active'),
+    isDemo: boolean('is_demo').notNull().default(false),
+    createdAt: timestamp('created_at').notNull().defaultNow(),
+    updatedAt: timestamp('updated_at').notNull().defaultNow(),
+  },
+  (t) => [index('idx_portfolios_org').on(t.organizationId)],
+);
+
+export const portfolioItems = pgTable(
+  'portfolio_items',
+  {
+    id: text('id').primaryKey(),
+    organizationId: text('organization_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    portfolioId: text('portfolio_id')
+      .notNull()
+      .references(() => portfolios.id, { onDelete: 'cascade' }),
+    itemType: text('item_type').notNull(), // person | company | opportunity | relationship
+    itemId: text('item_id').notNull(),
+    notes: text('notes').notNull().default(''),
+    isDemo: boolean('is_demo').notNull().default(false),
+    createdAt: timestamp('created_at').notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex('uq_portfolio_item').on(t.portfolioId, t.itemType, t.itemId),
+    index('idx_portfolio_items_org').on(t.organizationId),
+  ],
+);
+
+export const abuseReports = pgTable(
+  'abuse_reports',
+  {
+    id: text('id').primaryKey(),
+    organizationId: text('organization_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    reporterUserId: text('reporter_user_id').references(() => users.id, { onDelete: 'set null' }),
+    targetType: text('target_type').notNull(), // person | organization | message | agent | other
+    targetRef: text('target_ref').notNull().default(''),
+    category: text('category').notNull(),
+    severity: text('severity').notNull().default('medium'), // low | medium | high | critical
+    summary: text('summary').notNull(),
+    status: text('status').notNull().default('open'), // open | investigating | resolved | dismissed
+    resolution: text('resolution').notNull().default(''),
+    assignedToUserId: text('assigned_to_user_id').references(() => users.id, { onDelete: 'set null' }),
+    createdAt: timestamp('created_at').notNull().defaultNow(),
+    updatedAt: timestamp('updated_at').notNull().defaultNow(),
+    resolvedAt: timestamp('resolved_at'),
+    isDemo: boolean('is_demo').notNull().default(false),
+  },
+  (t) => [index('idx_abuse_reports_org_status').on(t.organizationId, t.status)],
 );
