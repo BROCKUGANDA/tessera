@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { ArrowRight, Ban, Sparkles, ThumbsDown, ThumbsUp } from 'lucide-react';
 import { apiJson } from '../../lib/firebase';
@@ -37,11 +37,14 @@ export function MatchesPage() {
   const [proposingId, setProposingId] = useState<string | null>(null);
   const [explaining, setExplaining] = useState(false);
 
+  const loadReqRef = useRef(0);
   const load = useCallback(async () => {
+    const reqId = ++loadReqRef.current;
     setLoading(true);
     setError(null);
     try {
       const res = await apiJson<{ matches: MatchCandidate[] }>('/api/v1/matches');
+      if (loadReqRef.current !== reqId) return;
       setMatches(res.matches);
       if (paramId) {
         const found = res.matches.find((m) => m.id === paramId);
@@ -56,9 +59,10 @@ export function MatchesPage() {
         }
       }
     } catch (err) {
+      if (loadReqRef.current !== reqId) return;
       setError(err instanceof Error ? err.message : 'Unable to load matches.');
     } finally {
-      setLoading(false);
+      if (loadReqRef.current === reqId) setLoading(false);
     }
   }, [paramId]);
 
