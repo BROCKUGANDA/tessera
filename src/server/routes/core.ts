@@ -22,6 +22,8 @@ import { mintEmailVerificationToken } from '../services/localAuth.ts';
 import { buildClearCsrfCookie, buildClearSessionCookie, parseCookies, SESSION_COOKIE_NAME } from '../cookies.ts';
 import { pageMeta, parsePageQuery } from '../pagination.ts';
 import { consumeUsage, requireIntentRoom, usageGate } from '../services/entitlements.ts';
+import { resolveEntitlements } from '../services/commercial/entitlements.ts';
+import { buildFeatureAccessMap } from '../../domain/entitlements.ts';
 import {
   decryptOpportunityRow,
   decryptRelationshipRow,
@@ -207,6 +209,13 @@ export function createCoreRouter(): Router {
         actor.platformRole === 'platform_admin' || actor.isSandbox
           ? null
           : await tenantSubscriptionRow(actor.organizationId);
+      const resolvedEntitlements =
+        actor.platformRole === 'platform_admin' || actor.isSandbox
+          ? null
+          : await resolveEntitlements(actor.organizationId).catch((err) => {
+              console.error('GET /me entitlement resolution failed:', err instanceof Error ? err.message : err);
+              return null;
+            });
       const keepsAccess =
         actor.platformRole === 'platform_admin' || actor.isSandbox ? true : subscriptionKeepsAccess(subRow);
       const trialEndsAt = trialWindowEndsAt(subRow)?.toISOString() ?? null;
@@ -223,6 +232,13 @@ export function createCoreRouter(): Router {
               ? false
               : subscriptionStatus === 'past_due' || trialExpired(subRow),
           upgradeRequired: !keepsAccess,
+          effectivePlanKey: resolvedEntitlements?.planKey ?? null,
+          featureAccess: resolvedEntitlements
+            ? buildFeatureAccessMap(
+                keepsAccess ? resolvedEntitlements.planKey : 'free',
+                keepsAccess ? resolvedEntitlements.features : null,
+              )
+            : null,
         },
         user: userRow
           ? {

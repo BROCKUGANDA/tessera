@@ -43,7 +43,7 @@ import { CommandPalette } from './CommandPalette';
 import { useAuth } from '../../lib/auth';
 import { useTheme } from '../../lib/theme';
 import { canManageBilling, type RoleKey } from '../../domain/policyEngine';
-import { planFeatureAvailable, type PlanFeature } from '../../domain/entitlements';
+import { effectivePlanFeatureAvailable, type PlanFeature } from '../../domain/entitlements';
 import { dashboardPathForRole } from '../../lib/dashboard';
 import { AvatarMonogram, useToast } from '../ui';
 
@@ -147,7 +147,7 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
   const showPersonalNav = !isExternal && !isPlatformAdmin;
   const showOrgNav = role === 'org_admin';
   const showPlatformNav = isPlatformAdmin;
-  const planTier = me?.organization?.planTier;
+  const planTier = billingAccess?.effectivePlanKey ?? me?.organization?.planTier;
   const canBill = canManageBilling(actor);
   const roleHome = dashboardPathForRole(role, actor?.platformRole);
   const showMobileNav = !isPlatformAdmin && pathname.startsWith('/app');
@@ -182,7 +182,9 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
     items.map((item) => {
       const Icon = item.icon;
       const active = pathname === item.to || pathname.startsWith(`${item.to}/`);
-      const locked = Boolean(item.feature && !planFeatureAvailable(planTier, item.feature));
+      const locked = Boolean(
+        item.feature && !effectivePlanFeatureAvailable(planTier, item.feature, billingAccess?.featureAccess),
+      );
       return (
         <Link
           key={item.to}
@@ -443,7 +445,7 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
           <div className="flex items-center justify-between gap-3 border-b border-tone-warn/30 bg-tone-warn/10 px-4 py-2 text-xs text-ink sm:text-sm">
             <span>
               {bannerTrialExpired
-                ? 'Your 2-day trial has ended - upgrade to keep access.'
+                ? 'Your 2-day trial has ended. Your workspace is now on Free limits; upgrade to restore paid features.'
                 : 'Your subscription payment is past due - upgrade to keep access.'}
             </span>
             {canBill ? (

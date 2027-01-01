@@ -40,6 +40,30 @@ export function planFeatureAvailable(planKey: PlanKey | string | null | undefine
   return PLAN_RANK[plan] >= PLAN_RANK[PLAN_FEATURE_MIN_PLAN[feature]];
 }
 
+export type PlanFeatureAccess = Partial<Record<PlanFeature, boolean>>;
+
+/** Resolve the known UI feature map from effective server features and plan defaults. */
+export function buildFeatureAccessMap(
+  planKey: PlanKey | string | null | undefined,
+  features?: Readonly<Record<string, { enabled: boolean }>> | null,
+): Record<PlanFeature, boolean> {
+  const entries = (Object.keys(PLAN_FEATURE_MIN_PLAN) as PlanFeature[]).map((feature) => {
+    const resolved = features?.[feature]?.enabled;
+    return [feature, typeof resolved === 'boolean' ? resolved : planFeatureAvailable(planKey, feature)] as const;
+  });
+  return Object.fromEntries(entries) as Record<PlanFeature, boolean>;
+}
+
+/** Prefer effective server access when present; static plan checks remain a compatibility fallback. */
+export function effectivePlanFeatureAvailable(
+  planKey: PlanKey | string | null | undefined,
+  feature: PlanFeature,
+  featureAccess?: PlanFeatureAccess | null,
+): boolean {
+  const resolved = featureAccess?.[feature];
+  return typeof resolved === 'boolean' ? resolved : planFeatureAvailable(planKey, feature);
+}
+
 export function planFeatureNotInPlanMessage(planName: string | null | undefined, feature: PlanFeature): string {
   const needed = PLAN_FEATURE_MIN_PLAN[feature];
   return `Feature not included in your ${planName ?? 'current'} plan (requires ${needed}). Upgrade to unlock ${feature === 'samlScim' ? 'SAML + SCIM provisioning' : feature === 'oidcSso' ? 'OIDC SSO' : 'this feature'}.`;

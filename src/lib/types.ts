@@ -1,5 +1,6 @@
 import type { IntroductionState, RedactedParticipantView } from '../domain/introductionStateMachine';
 import type { RoleKey, VisibilityTier } from '../domain/policyEngine';
+import type { PlanFeatureAccess } from '../domain/entitlements';
 
 export interface ActorContext {
   userId: string;
@@ -74,6 +75,8 @@ export interface BillingAccess {
   keepsAccess: boolean;
   bannerUpgrade: boolean;
   upgradeRequired: boolean;
+  effectivePlanKey?: string | null;
+  featureAccess?: PlanFeatureAccess | null;
 }
 
 export interface SessionInfo {

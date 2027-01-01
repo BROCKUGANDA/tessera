@@ -36,6 +36,36 @@ export function isSelfServeSignupPlan(plan: unknown): plan is SignupSelfServePla
   return typeof plan === 'string' && (SIGNUP_SELF_SERVE_PLAN_KEYS as readonly string[]).includes(plan);
 }
 
+/** A catalog entry is selectable only when both its key and its price are valid. */
+export function isSelectableSignupPlan(
+  plan: { key: unknown; monthlyUsd: unknown } | null | undefined,
+): boolean {
+  return Boolean(
+    plan &&
+      isSelfServeSignupPlan(plan.key) &&
+      typeof plan.monthlyUsd === 'number' &&
+      Number.isFinite(plan.monthlyUsd) &&
+      plan.monthlyUsd >= 0,
+  );
+}
+
+/** A catalog currency is selectable only with a supported code and valid conversion factors. */
+export function isSelectableSignupCurrency(
+  currency: { code: unknown; rateFromUsd: unknown; minorFactor: unknown } | null | undefined,
+): boolean {
+  return Boolean(
+    currency &&
+      typeof currency.code === 'string' &&
+      Object.prototype.hasOwnProperty.call(CURRENCIES, currency.code) &&
+      typeof currency.rateFromUsd === 'number' &&
+      Number.isFinite(currency.rateFromUsd) &&
+      currency.rateFromUsd > 0 &&
+      typeof currency.minorFactor === 'number' &&
+      Number.isSafeInteger(currency.minorFactor) &&
+      currency.minorFactor > 0,
+  );
+}
+
 export function isPaidSignupPlan(plan: unknown): plan is SignupPaidPlanKey {
   return typeof plan === 'string' && (SIGNUP_PAID_PLAN_KEYS as readonly string[]).includes(plan);
 }
