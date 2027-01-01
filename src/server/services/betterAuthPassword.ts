@@ -1,38 +1,56 @@
-import crypto from 'node:crypto';
-import { hashPassword, verifyPassword } from './localAuth.ts';
+import {
+  LEGACY_SCRYPT_PARAMS,
+  encodeScryptHash,
+  hashPassword,
+  timingEqualizer,
+  verifyPassword,
+  type PasswordWorkOptions,
+} from './localAuth.ts';
 
 /**
- * Better Auth stores one password string per credential account. Existing
- * Tessera users have scrypt hash + salt in separate columns, so bridge both
- * worlds with a self-describing format and keep the legacy columns for rollback.
+ * Better Auth stores one password string per credential account. Tessera also
+ * keeps the legacy `users.password_hash/password_salt` columns for rollback, so
+ * both stores now use the same self-describing, versioned format:
  *
- *   scrypt-v1$16384$8$1$<saltHex>$<hashHex>
+ *   scrypt-v2$<N>$<r>$<p>$<saltHex>$<hashHex>      (current)
+ *   scrypt-v1$16384$8$1$<saltHex>$<hashHex>        (pre-2027 backfill/legacy)
+ *
+ * Verification accepts both versions; new hashes always use v2 and the current
+ * OWASP-aligned work profile from localAuth.ts.
  */
-const PREFIX = 'scrypt-v1$16384$8$1$';
 
-export function encodeBetterAuthPassword(salt: string, hash: string): string {
-  return `${PREFIX}${salt}$${hash}`;
+/** Legacy v1 encoding used by the 20270124 credential backfill. */
+export function encodeLegacyBetterAuthPassword(salt: string, legacyHashHex: string): string {
+  return encodeScryptHash(1, LEGACY_SCRYPT_PARAMS, salt, legacyHashHex);
 }
 
-export async function hashBetterAuthPassword(password: string): Promise<string> {
-  const { hash, salt } = hashPassword(password);
-  return encodeBetterAuthPassword(salt, hash);
+/**
+ * Kept under the historical name for callers/tests that build the legacy
+ * `scrypt-v1$...` representation from the old hex hash + salt columns. New
+ * writes use the self-describing v2 string returned by hashPassword().
+ */
+export const encodeBetterAuthPassword = encodeLegacyBetterAuthPassword;
+
+export async function hashBetterAuthPassword(password: string, options: PasswordWorkOptions = {}): Promise<string> {
+  const { hash } = await hashPassword(password, options);
+  return hash;
 }
 
-export async function verifyBetterAuthPassword(password: string, stored: string): Promise<boolean> {
-  if (typeof stored !== 'string' || !stored.startsWith(PREFIX)) return false;
-  const parts = stored.slice(PREFIX.length).split('$');
-  if (parts.length !== 2) return false;
-  const [salt, hash] = parts;
-  if (!/^[0-9a-f]{32}$/i.test(salt) || !/^[0-9a-f]{128}$/i.test(hash)) return false;
-  return verifyPassword(password, hash, salt);
+export async function verifyBetterAuthPassword(
+  password: string,
+  stored: string,
+  options: PasswordWorkOptions = {},
+): Promise<boolean> {
+  if (typeof stored !== 'string' || stored.length === 0 || stored.length > 512) {
+    await timingEqualizer(password, options).catch(() => undefined);
+    return false;
+  }
+  // Handles v2, legacy v1 and malformed/unknown encodings (fail closed after
+  // dummy work); never parse or compare digests with non-constant-time equality.
+  return verifyPassword(password, stored, null, options);
 }
 
 /** Constant-work dummy verification hook used only if a caller needs it. */
-export function dummyBetterAuthPasswordWork(password: string): void {
-  try {
-    crypto.scryptSync(password, '00'.repeat(16), 64, { N: 16384, r: 8, p: 1 });
-  } catch {
-    /* equalize only */
-  }
+export async function dummyBetterAuthPasswordWork(password: string, options: PasswordWorkOptions = {}): Promise<void> {
+  await timingEqualizer(password, options);
 }

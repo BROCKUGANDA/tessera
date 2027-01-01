@@ -8,7 +8,7 @@ import { verifyPasskeyEnrollmentProof } from './passkeyEnrollment.ts';
 import { generateTotpSecret, totpAt, base32Decode } from '../../domain/mfaTotp.ts';
 
 test('passkey enrollment requires the current password when MFA is off (B-02)', async () => {
-  const { hash, salt } = hashPassword('Str0ng!Passw0rd#2026');
+  const { hash, salt } = await hashPassword('Str0ng!Passw0rd#2026', { params: { N: 1024, r: 8, p: 1 } });
   const user = { id: 'usr_test', mfaEnabled: false, mfaSecret: null, passwordHash: hash, passwordSalt: salt };
   assert.equal((await verifyPasskeyEnrollmentProof(user, { currentPassword: 'Str0ng!Passw0rd#2026' })).ok, true);
   assert.equal((await verifyPasskeyEnrollmentProof(user, { currentPassword: 'wrong' })).ok, false);

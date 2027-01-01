@@ -12,9 +12,9 @@ import { provisionRealUserWorkspace } from '../../db/seed.ts';
 import { shouldBootstrapPlatformAdmin } from '../services/adminBootstrap.ts';
 import { appendAuditEvent, recordSecurityEvent } from '../services/audit.ts';
 import { fireAndForget, sendAccountExistsEmail, sendFounderAccountEventEmail, sendOpsNotificationEmail, sendPasswordChangedEmail, sendPasswordResetEmail, sendVerificationEmail, sendWelcomeEmail, supportOpsEmail } from '../services/email.ts';
-import { hashPassword, mintEmailVerificationToken, mintPasswordResetToken, timingEqualizer, verifyEmailVerificationToken, verifyPassword, verifyPasswordResetToken } from '../services/localAuth.ts';
+import { PasswordWorkBusyError, hashPassword, mintEmailVerificationToken, mintPasswordResetToken, timingEqualizer, verifyEmailVerificationToken, verifyPassword, verifyPasswordResetToken } from '../services/localAuth.ts';
 import { emailVerificationCodeService, verifyEmailVerificationCodeHash, type VerifyEmailVerificationCodeResult } from '../services/emailVerificationCodes.ts';
-import { encodeBetterAuthPassword } from '../services/betterAuthPassword.ts';
+import { upgradePasswordAfterLegacySignIn } from '../services/passwordCredentials.ts';
 import { isLocked, recordFailure, resetFailures } from '../services/lockout.ts';
 import { verifyMfaStepUpCode } from '../services/mfaStepUp.ts';
 import { getDefaultRateLimitStore, rateLimit, type RateLimitStore } from '../middleware/rateLimit.ts';
@@ -254,46 +254,53 @@ export function createLocalAuthRouter(): Router {
         return;
       }
 
-      const { hash, salt } = hashPassword(parsed.data.password);
+      const { hash, salt } = await hashPassword(parsed.data.password);
       const userId = `usr_${crypto.randomBytes(10).toString('hex')}`;
       const uid = `local_${crypto.randomBytes(12).toString('hex')}`;
       // Sign-up never marks the email verified: the account starts unverified and
       // platform_admin bootstrap only happens after the email is verified (see
       // POST /api/public/auth/verify-email). An unverified registration can never
       // be promoted.
-      const [userRow] = await db
-        .insert(s.users)
-        .values({
-          id: userId,
-          uid,
-          email,
-          passwordHash: hash,
-          passwordSalt: salt,
-          displayName: fullName,
-          emailVerified: false,
-          platformRole: 'user',
-          // G-05: new password accounts must land on the 5-step onboarding flow,
-          // not start fully onboarded.
-          onboardingCompleted: false,
-          isDemo: false,
-        })
-        .returning();
+      // users + Better Auth credential are inserted in one transaction so a
+      // failure can never leave an account with only one store populated.
+      const userRow = await db.transaction(async (tx) => {
+        const [inserted] = await tx
+          .insert(s.users)
+          .values({
+            id: userId,
+            uid,
+            email,
+            passwordHash: hash,
+            passwordSalt: salt,
+            displayName: fullName,
+            emailVerified: false,
+            platformRole: 'user',
+            // G-05: new password accounts must land on the 5-step onboarding flow,
+            // not start fully onboarded.
+            onboardingCompleted: false,
+            isDemo: false,
+          })
+          .returning();
+        if (!inserted) return null;
+        // Keep Better Auth's credential account in lockstep with the legacy
+        // users.password_hash/password_salt columns so the Better Auth sign-in
+        // cutover works for accounts created after the migration. Both stores
+        // hold the same self-describing scrypt-v2 string.
+        await tx.insert(s.betterAuthAccounts).values({
+          id: `bacct_${crypto.randomBytes(10).toString('hex')}`,
+          accountId: userId,
+          providerId: 'credential',
+          userId,
+          password: hash,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        });
+        return inserted;
+      });
       if (!userRow) {
         res.status(500).json({ error: 'Unable to create your account.' });
         return;
       }
-      // Keep Better Auth's credential account in lockstep with the legacy
-      // users.password_hash/password_salt columns so the Better Auth sign-in
-      // cutover works for accounts created after the migration.
-      await db.insert(s.betterAuthAccounts).values({
-        id: `bacct_${crypto.randomBytes(10).toString('hex')}`,
-        accountId: userId,
-        providerId: 'credential',
-        userId,
-        password: encodeBetterAuthPassword(salt, hash),
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      });
 
       await scopeRequestTenant(`org_${userId}`);
       const workspaceRole = parsed.data.role;
@@ -346,13 +353,24 @@ export function createLocalAuthRouter(): Router {
         return;
       }
       const user = await findUserByEmail(email);
-      // timingEqualizer: unknown emails still pay the scrypt cost so response
-      // timing does not reveal whether the account exists.
+      // Unknown emails still pay the current scrypt work so response timing does
+      // not reveal whether the account exists. Both checks are async and share
+      // the bounded scrypt queue; saturation fails both alike with 503 instead
+      // of being recorded as a bad password.
       let passwordOk = false;
-      if (user) {
-        passwordOk = verifyPassword(parsed.data.password, user.passwordHash, user.passwordSalt);
-      } else {
-        timingEqualizer(parsed.data.password);
+      try {
+        if (user) {
+          passwordOk = await verifyPassword(parsed.data.password, user.passwordHash, user.passwordSalt);
+        } else {
+          await timingEqualizer(parsed.data.password);
+        }
+      } catch (err) {
+        if (err instanceof PasswordWorkBusyError) {
+          res.setHeader('Retry-After', '2');
+          res.status(503).json({ error: 'Sign-in is temporarily unavailable. Please try again shortly.' });
+          return;
+        }
+        throw err;
       }
       if (!user || !passwordOk) {
         await recordFailure(lockKey);
@@ -426,6 +444,22 @@ export function createLocalAuthRouter(): Router {
         }
       }
       await resetFailures(lockKey);
+      // Transparent rehash-on-login: legacy hex/v1 credentials are upgraded to
+      // the current scrypt-v2 format in BOTH users and better_auth_account.
+      // Storage failure never fails the login; the next login/reset retries.
+      try {
+        const upgrade = await upgradePasswordAfterLegacySignIn({
+          userId: user.id,
+          password: parsed.data.password,
+          verifiedUserHash: user.passwordHash,
+          verifiedUserSalt: user.passwordSalt,
+        });
+        if (!upgrade.upgraded && upgrade.reason !== 'already-current') {
+          console.warn('Password credential upgrade skipped after sign-in:', upgrade.reason);
+        }
+      } catch (err) {
+        console.error('Password credential upgrade failed after sign-in:', err instanceof Error ? err.message : 'unknown error');
+      }
       await appendAuditEvent({
         organizationId: orgId,
         actorUserId: user.id,
@@ -664,34 +698,41 @@ export function createLocalAuthRouter(): Router {
         res.status(400).json({ error: 'This password reset link is invalid or has expired. Request a new one.' });
         return;
       }
-      const { hash, salt } = hashPassword(parsed.data.password);
-      const [updated] = await db
-        .update(s.users)
-        .set({ passwordHash: hash, passwordSalt: salt, passwordResetTokenVersion: claims.v + 1, updatedAt: new Date() })
-        .where(and(eq(s.users.id, claims.sub), eq(s.users.status, 'active'), eq(s.users.passwordResetTokenVersion, claims.v)))
-        .returning({ id: s.users.id });
-      if (!updated) {
-        res.status(400).json({ error: 'This password reset link is invalid or has expired. Request a new one.' });
-        return;
-      }
-      await withSystemDb(async (sys) => {
-        await sys.update(s.sessions).set({ revoked: true }).where(eq(s.sessions.userId, claims.sub));
-        const encoded = encodeBetterAuthPassword(salt, hash);
-        await sys
+      const resetVersion = claims.v;
+      const { hash, salt } = await hashPassword(parsed.data.password);
+      // The single-use version burn, the new users.password_hash/salt, and the
+      // Better Auth credential upsert commit together so reset can never leave
+      // the two stores on different passwords.
+      const updated = await db.transaction(async (tx) => {
+        const [row] = await tx
+          .update(s.users)
+          .set({ passwordHash: hash, passwordSalt: salt, passwordResetTokenVersion: resetVersion + 1, updatedAt: new Date() })
+          .where(and(eq(s.users.id, claims.sub), eq(s.users.status, 'active'), eq(s.users.passwordResetTokenVersion, resetVersion)))
+          .returning({ id: s.users.id });
+        if (!row) return null;
+        await tx
           .insert(s.betterAuthAccounts)
           .values({
             id: `bacct_${crypto.randomBytes(10).toString('hex')}`,
             accountId: claims.sub,
             providerId: 'credential',
             userId: claims.sub,
-            password: encoded,
+            password: hash,
             createdAt: new Date(),
             updatedAt: new Date(),
           })
           .onConflictDoUpdate({
             target: [s.betterAuthAccounts.providerId, s.betterAuthAccounts.accountId],
-            set: { password: encoded, updatedAt: new Date() },
+            set: { password: hash, updatedAt: new Date() },
           });
+        return row;
+      });
+      if (!updated) {
+        res.status(400).json({ error: 'This password reset link is invalid or has expired. Request a new one.' });
+        return;
+      }
+      await withSystemDb(async (sys) => {
+        await sys.update(s.sessions).set({ revoked: true }).where(eq(s.sessions.userId, claims.sub));
         await sys.delete(s.betterAuthSessions).where(eq(s.betterAuthSessions.userId, claims.sub));
         // B-02: a password reset is account recovery; any passkey enrolled before
         // it (possibly by a session thief) must not survive the reset.

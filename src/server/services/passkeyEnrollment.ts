@@ -36,7 +36,7 @@ export async function verifyPasskeyEnrollmentProof(
   if (!user.passwordHash || !user.passwordSalt) {
     return { ok: false, reason: 'Confirm your current password to add a passkey.' };
   }
-  return verifyPassword(String(proof.currentPassword ?? ''), user.passwordHash, user.passwordSalt)
+  return (await verifyPassword(String(proof.currentPassword ?? ''), user.passwordHash, user.passwordSalt))
     ? { ok: true }
     : { ok: false, reason: 'Current password confirmation failed.' };
 }

@@ -10,6 +10,8 @@ import { verifyMfaStepUpCode } from "./services/mfaStepUp.ts";
 import { isLocked, recordFailure, resetFailures } from "./services/lockout.ts";
 import { appendAuditEvent, recordSecurityEvent } from "./services/audit.ts";
 import { hashBetterAuthPassword, verifyBetterAuthPassword } from "./services/betterAuthPassword.ts";
+import { tryMirrorBetterAuthPasswordToUsers, tryUpgradePasswordAfterBetterAuthSignIn } from "./services/passwordCredentials.ts";
+import { protectBetterAuthTokenStorage } from "./services/betterAuthTokenProtection.ts";
 
 const AUTH_BASE_PATH = "/api/auth";
 
@@ -33,6 +35,8 @@ function betterAuthBaseUrl(): string {
 }
 
 const baseURL = betterAuthBaseUrl();
+// Used both to sign cookies and (via HKDF) to encrypt bearer tokens at rest.
+const authSecret = process.env["BETTER_AUTH_SECRET"] || process.env["SESSION_SECRET"];
 
 function trustedOrigins(): string[] {
   const origins = new Set<string>();
@@ -82,7 +86,7 @@ export const auth = betterAuth({
   appName: "Tessera",
   baseURL,
   basePath: AUTH_BASE_PATH,
-  secret: process.env["BETTER_AUTH_SECRET"] || process.env["SESSION_SECRET"],
+  secret: authSecret,
   trustedOrigins: trustedOrigins(),
   advanced: {
     // Explicit Secure cookie flag in production; local HTTP development keeps
@@ -100,12 +104,18 @@ export const auth = betterAuth({
       ipAddressHeaders: ["cf-connecting-ip", "x-forwarded-for"],
     },
   },
-  database: drizzleAdapter(db, {
-    provider: "pg",
-    schema: authDatabaseSchema,
-    usePlural: false,
-    transaction: true,
-  }),
+  // Bearer tokens (session token, OAuth access/refresh/id tokens) are encrypted
+  // at rest by the adapter wrapper; cookies and Better Auth keep seeing raw
+  // values. See services/betterAuthTokenProtection.ts for the design.
+  database: protectBetterAuthTokenStorage(
+    drizzleAdapter(db, {
+      provider: "pg",
+      schema: authDatabaseSchema,
+      usePlural: false,
+      transaction: true,
+    }),
+    { secret: authSecret },
+  ),
   user: {
     modelName: "users",
     fields: {
@@ -123,6 +133,9 @@ export const auth = betterAuth({
   },
   verification: {
     modelName: "better_auth_verification",
+    // If Better Auth verification flows are ever enabled, store only SHA-256
+    // hashes of identifiers (the raw reset / verification token lives there).
+    storeIdentifier: "hashed",
   },
   emailAndPassword: {
     enabled: true,
@@ -250,6 +263,17 @@ export const auth = betterAuth({
         },
       },
     },
+    // Password lines only: mirror credential create/update writes (change-password,
+    // set-password, reset-password) into users.password_hash/salt so both stores
+    // never drift. Best-effort; never fails the credential write itself.
+    account: {
+      create: {
+        after: (account) => tryMirrorBetterAuthPasswordToUsers(account),
+      },
+      update: {
+        after: (account) => tryMirrorBetterAuthPasswordToUsers(account),
+      },
+    },
   },
   hooks: {
     before: createAuthMiddleware(async (ctx) => {
@@ -290,6 +314,14 @@ export const auth = betterAuth({
           } catch (error) {
             console.error("Better Auth failure accounting failed:", error instanceof Error ? error.message : "unknown error");
           }
+        }
+      } else {
+        // Password lines only: after a successful password sign-in, transparently
+        // upgrade a legacy scrypt-v1 credential to the current scrypt-v2 profile
+        // in both stores. Best-effort; never fails the login.
+        const password = (ctx.body as { password?: unknown } | undefined)?.password;
+        if (typeof password === "string" && password.length > 0) {
+          await tryUpgradePasswordAfterBetterAuthSignIn(email, password);
         }
       }
     }),
