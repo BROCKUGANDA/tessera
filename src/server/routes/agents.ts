@@ -20,6 +20,7 @@ import { dispatchA2ADiscovery } from '../services/a2aGateway.ts';
 import { MCP_TOOL_CATALOG, executeMcpTool } from '../services/mcpLayer.ts';
 import {
   decryptAgentMemoryRow,
+  decryptOpportunityRow,
   decryptRelationshipRow,
   decryptSupportCaseRow,
   decryptUserProfileRow,
@@ -1113,7 +1114,7 @@ export function createAgentsRouter(): Router {
         matchCandidates,
         matchFeedback: matchFeedbackRows,
         expertiseRecords,
-        opportunities,
+        opportunities: opportunities.map(decryptOpportunityRow),
         sentInvitations,
         connectedIntegrations,
         referralLinks,

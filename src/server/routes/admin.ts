@@ -7,6 +7,7 @@ import { firstFieldMessage } from '../zodFriendly.ts';
 import { db, platformQuery, pool } from '../../db/index.ts';
 import * as s from '../../db/schema.ts';
 import { requireRole, type AuthedRequest } from '../middleware/auth.ts';
+import { enforceSupportGrant } from './supportAccess.ts';
 import { parsePageQuery } from '../pagination.ts';
 import { requestCounters } from '../middleware/metrics.ts';
 import { appendAuditEvent, verifyOrgAuditChain } from '../services/audit.ts';
@@ -892,6 +893,16 @@ export function createAdminRouter(): Router {
       const whereClause = req.actor!.isSandbox
         ? and(eq(s.supportCases.id, id), eq(s.supportCases.isDemo, true), eq(s.supportCases.organizationId, req.actor!.organizationId))
         : eq(s.supportCases.id, id);
+      // Load first so the grant check can bind to the target organization before mutation.
+      const [existing] = await db.select().from(s.supportCases).where(whereClause).limit(1);
+      if (!existing) { res.status(404).json({ error: 'Support case not found.' }); return; }
+      const granted = await enforceSupportGrant(req, res, {
+        organizationId: existing.organizationId,
+        mode: 'write',
+        resourceType: 'support_case',
+        resourceId: id,
+      });
+      if (!granted) return;
       // resolution_note is encrypted at rest; AAD binds to the case row id.
       const supportUpdate: Record<string, unknown> = { ...parsed.data, updatedAt: new Date() };
       if (parsed.data.resolutionNote !== undefined) {
@@ -901,7 +912,7 @@ export function createAdminRouter(): Router {
       // update back, so a client 500 never coexists with a committed mutation and
       // the platform.* ledger row is always written before the 200.
       const outcome = await db.transaction(async (tx) => {
-        const [updated] = await tx.update(s.supportCases).set(supportUpdate).where(whereClause).returning();
+        const [updated] = await tx.update(s.supportCases).set(supportUpdate).where(eq(s.supportCases.id, id)).returning();
         if (!updated) return { notFound: true } as const;
         await appendAuditEvent({ organizationId: updated.organizationId, actorUserId: req.actor!.userId, actorLabel: req.actor!.displayName, action: 'platform.support_case_updated', resourceType: 'support_case', resourceId: updated.id, summary: `Support case "${updated.subject}" moved to ${String(updated.status).replace(/_/g, ' ')}.`, correlationId: req.correlationId, isDemo: Boolean(req.actor!.isSandbox) }, tx);
         return { updated } as const;
@@ -942,6 +953,15 @@ export function createAdminRouter(): Router {
       const whereClause = actor.isSandbox
         ? and(eq(s.contactRequests.id, id), eq(s.contactRequests.isDemo, true), eq(s.contactRequests.organizationId, actor.organizationId))
         : eq(s.contactRequests.id, id);
+      const [existing] = await db.select().from(s.contactRequests).where(whereClause).limit(1);
+      if (!existing) { res.status(404).json({ error: 'Contact request not found.' }); return; }
+      const granted = await enforceSupportGrant(req, res, {
+        organizationId: existing.organizationId ?? '',
+        mode: 'write',
+        resourceType: 'contact_request',
+        resourceId: id,
+      });
+      if (!granted) return;
       // review_note is encrypted at rest; AAD binds to the request row id.
       const reviewNote = parsed.data.reviewNote?.trim();
       const contactUpdate: Record<string, unknown> = {
@@ -956,13 +976,13 @@ export function createAdminRouter(): Router {
         const [updated] = await tx
           .update(s.contactRequests)
           .set(contactUpdate)
-          .where(whereClause)
+          .where(eq(s.contactRequests.id, id))
           .returning();
         if (!updated) {
           return { notFound: true } as const;
         }
         await appendAuditEvent({
-          organizationId: actor.organizationId,
+          organizationId: updated.organizationId || actor.organizationId,
           actorUserId: actor.userId,
           actorLabel: actor.displayName,
           action: 'platform.contact_request_updated',
@@ -1013,6 +1033,15 @@ export function createAdminRouter(): Router {
       const whereClause = actor.isSandbox
         ? and(eq(s.complianceRequests.id, id), eq(s.complianceRequests.isDemo, true), eq(s.complianceRequests.organizationId, actor.organizationId))
         : eq(s.complianceRequests.id, id);
+      const [existing] = await db.select().from(s.complianceRequests).where(whereClause).limit(1);
+      if (!existing) { res.status(404).json({ error: 'Compliance request not found.' }); return; }
+      const granted = await enforceSupportGrant(req, res, {
+        organizationId: existing.organizationId ?? '',
+        mode: 'write',
+        resourceType: 'compliance_request',
+        resourceId: id,
+      });
+      if (!granted) return;
       // review_note is encrypted at rest; AAD binds to the request row id.
       const reviewNote = parsed.data.reviewNote?.trim();
       const complianceUpdate: Record<string, unknown> = {
@@ -1027,7 +1056,7 @@ export function createAdminRouter(): Router {
         const [updated] = await tx
           .update(s.complianceRequests)
           .set(complianceUpdate)
-          .where(whereClause)
+          .where(eq(s.complianceRequests.id, id))
           .returning();
         if (!updated) {
           return { notFound: true } as const;

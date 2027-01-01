@@ -2747,3 +2747,38 @@ export const lifecycleCampaigns = pgTable('lifecycle_campaigns', {
   config: jsonb('config').$type<Record<string, unknown>>().notNull().default({}),
   createdAt: timestamp('created_at').notNull().defaultNow(),
 });
+
+// SG-05 purpose-bound support access grants (privileged access workflow).
+export const supportAccessGrants = pgTable(
+  'support_access_grants',
+  {
+    id: text('id').primaryKey(),
+    organizationId: text('organization_id').notNull().references(() => organizations.id, { onDelete: 'cascade' }),
+    requesterUserId: text('requester_user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+    purpose: text('purpose').notNull(),
+    scope: jsonb('scope').$type<{ mode: 'read' | 'write'; resources?: string[] }>().notNull().default({ mode: 'read' }),
+    ticketRef: text('ticket_ref').notNull(),
+    customerConsentRef: text('customer_consent_ref'),
+    requestedAt: timestamp('requested_at', { withTimezone: true }).notNull().defaultNow(),
+    durationHours: integer('duration_hours').notNull(),
+    emergency: boolean('emergency').notNull().default(false),
+    incidentRef: text('incident_ref'),
+    status: text('status').notNull().default('pending'), // pending | active | denied | revoked | expired
+    approvedByUserId: text('approved_by_user_id').references(() => users.id),
+    approvedAt: timestamp('approved_at', { withTimezone: true }),
+    expiresAt: timestamp('expires_at', { withTimezone: true }),
+    revokedByUserId: text('revoked_by_user_id').references(() => users.id),
+    revokedAt: timestamp('revoked_at', { withTimezone: true }),
+    customerDecision: text('customer_decision'), // approved | denied
+    customerDecidedByUserId: text('customer_decided_by_user_id').references(() => users.id),
+    customerDecidedAt: timestamp('customer_decided_at', { withTimezone: true }),
+    postReviewedByUserId: text('post_reviewed_by_user_id').references(() => users.id),
+    postReviewedAt: timestamp('post_reviewed_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index('idx_support_access_grants_org').on(t.organizationId, t.status),
+    index('idx_support_access_grants_requester').on(t.requesterUserId, t.status),
+    index('idx_support_access_grants_expires').on(t.expiresAt),
+  ],
+);

@@ -22,6 +22,7 @@ import { buildClearCsrfCookie, buildClearSessionCookie, parseCookies, SESSION_CO
 import { pageMeta, parsePageQuery } from '../pagination.ts';
 import { consumeUsage, requireIntentRoom, usageGate } from '../services/entitlements.ts';
 import {
+  decryptOpportunityRow,
   decryptRelationshipRow,
   decryptUserProfileRow,
   encryptPiiField,
@@ -285,17 +286,26 @@ export function createCoreRouter(): Router {
 
       // private_agent_notes is encrypted at rest; AAD binds to the profile row id.
       const profileUpdate: Record<string, unknown> = { ...parsed.data, updatedAt: new Date() };
-      if (parsed.data.privateAgentNotes !== undefined) {
+      if (parsed.data.privateAgentNotes !== undefined || parsed.data.neverMatchNotes !== undefined) {
         const [existingProfile] = await db
           .select({ id: s.userProfiles.id })
           .from(s.userProfiles)
           .where(eq(s.userProfiles.userId, actor.userId));
         if (existingProfile) {
-          profileUpdate.privateAgentNotes = encryptPiiField(
-            'userProfile.privateAgentNotes',
-            existingProfile.id,
-            parsed.data.privateAgentNotes,
-          );
+          if (parsed.data.privateAgentNotes !== undefined) {
+            profileUpdate.privateAgentNotes = encryptPiiField(
+              'userProfile.privateAgentNotes',
+              existingProfile.id,
+              parsed.data.privateAgentNotes,
+            );
+          }
+          if (parsed.data.neverMatchNotes !== undefined) {
+            profileUpdate.neverMatchNotes = encryptPiiField(
+              'userProfile.neverMatchNotes',
+              existingProfile.id,
+              parsed.data.neverMatchNotes,
+            );
+          }
         }
       }
 
@@ -965,7 +975,7 @@ export function createCoreRouter(): Router {
         .from(s.opportunities)
         .where(eq(s.opportunities.organizationId, actor.organizationId))
         .orderBy(desc(s.opportunities.updatedAt));
-      res.json({ opportunities: rows });
+      res.json({ opportunities: rows.map(decryptOpportunityRow) });
     } catch {
       res.status(500).json({ error: 'Unable to load opportunities.' });
     }
@@ -981,19 +991,21 @@ export function createCoreRouter(): Router {
       }
       const { followUpDate, ...rest } = parsed.data;
       const parsedDate = followUpDate ? new Date(followUpDate) : null;
+      const opportunityId = `opp_${crypto.randomBytes(6).toString('hex')}`;
       const [created] = await db
         .insert(s.opportunities)
         .values({
-          id: `opp_${crypto.randomBytes(6).toString('hex')}`,
+          id: opportunityId,
           organizationId: actor.organizationId,
           ownerUserId: actor.userId,
           ...rest,
+          privateNotes: encryptPiiField('opportunity.privateNotes', opportunityId, rest.privateNotes ?? ''),
           estimatedValueUsd: rest.estimatedValueUsd ?? null,
           followUpDate: parsedDate && !Number.isNaN(parsedDate.getTime()) ? parsedDate : null,
           isDemo: actor.isSandbox,
         })
         .returning();
-      res.status(201).json({ opportunity: created });
+      res.status(201).json({ opportunity: decryptOpportunityRow(created) });
     } catch {
       res.status(500).json({ error: 'Unable to create opportunity.' });
     }
@@ -1026,6 +1038,9 @@ export function createCoreRouter(): Router {
       }
       const { followUpDate, ...rest } = parsed.data;
       const updatePayload: Record<string, unknown> = { ...rest, updatedAt: new Date() };
+      if (parsed.data.privateNotes !== undefined) {
+        updatePayload.privateNotes = encryptPiiField('opportunity.privateNotes', idParsed.data.id, parsed.data.privateNotes);
+      }
       if (followUpDate !== undefined) {
         const d = followUpDate ? new Date(followUpDate) : null;
         updatePayload.followUpDate = d && !Number.isNaN(d.getTime()) ? d : null;
@@ -1039,7 +1054,7 @@ export function createCoreRouter(): Router {
         res.status(404).json({ error: 'Opportunity not found.' });
         return;
       }
-      res.json({ opportunity: updated });
+      res.json({ opportunity: decryptOpportunityRow(updated) });
     } catch {
       res.status(500).json({ error: 'Unable to update opportunity.' });
     }

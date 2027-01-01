@@ -95,6 +95,24 @@ interface PlatformOverview {
   privacyNotice: string;
 }
 
+interface SupportAccessGrant {
+  id: string;
+  organizationId: string;
+  requesterUserId: string;
+  purpose: string;
+  scope: { mode: 'read' | 'write'; resources?: string[] } | null;
+  ticketRef: string;
+  emergency: boolean;
+  incidentRef: string | null;
+  status: string;
+  effectiveStatus: string;
+  requestedAt: string;
+  expiresAt: string | null;
+  approvedAt: string | null;
+  postReviewedAt: string | null;
+  customerDecision: string | null;
+}
+
 interface PlatformCosts {
   generatedAt: string;
   monthLabel: string;
@@ -176,6 +194,10 @@ export function PlatformOpsPage() {
   const [costs, setCosts] = useState<PlatformCosts | null>(null);
   const [costsLoading, setCostsLoading] = useState(false);
   const [costsError, setCostsError] = useState<string | null>(null);
+  const [grants, setGrants] = useState<SupportAccessGrant[]>([]);
+  const [grantsLoading, setGrantsLoading] = useState(false);
+  const [grantForm, setGrantForm] = useState({ organizationId: '', purpose: '', ticketRef: '', mode: 'read' as 'read' | 'write', durationHours: '4', emergency: false, incidentRef: '' });
+  const [grantBusy, setGrantBusy] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -218,6 +240,74 @@ export function PlatformOpsPage() {
     if (section === 'costs') void loadCosts();
   }, [section, loadCosts]);
 
+  const loadGrants = useCallback(async () => {
+    setGrantsLoading(true);
+    try {
+      const body = await apiJson<{ grants: SupportAccessGrant[] }>('/api/v1/platform/support-access/grants');
+      setGrants(body.grants || []);
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Unable to load support access grants.', 'danger');
+    } finally {
+      setGrantsLoading(false);
+    }
+  }, [pushToast]);
+
+  useEffect(() => {
+    if (section === 'health') void loadGrants();
+  }, [section, loadGrants]);
+
+  const requestSupportGrant = async () => {
+    setGrantBusy('request');
+    try {
+      await apiJson('/api/v1/platform/support-access/requests', {
+        method: 'POST',
+        body: JSON.stringify({
+          organizationId: grantForm.organizationId.trim(),
+          purpose: grantForm.purpose.trim(),
+          ticketRef: grantForm.ticketRef.trim(),
+          scope: { mode: grantForm.mode },
+          durationHours: Number(grantForm.durationHours || 4),
+          emergency: grantForm.emergency,
+          ...(grantForm.emergency && grantForm.incidentRef.trim() ? { incidentRef: grantForm.incidentRef.trim() } : {}),
+        }),
+      });
+      pushToast('Support access request created.');
+      setGrantForm((f) => ({ ...f, purpose: '', ticketRef: '', incidentRef: '', emergency: false }));
+      await loadGrants();
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Unable to create support access request.', 'danger');
+    } finally {
+      setGrantBusy(null);
+    }
+  };
+
+  const apiErrorMessage = (err: unknown, fallback: string) => {
+    const msg = err instanceof Error ? err.message : fallback;
+    if (err && typeof err === 'object' && 'details' in err) {
+      const details = err.details;
+      if (details && typeof details === 'object' && 'code' in details && typeof details.code === 'string') {
+        return `${msg} (${details.code})`;
+      }
+    }
+    return msg;
+  };
+
+  const actOnGrant = async (id: string, action: 'approve' | 'deny' | 'revoke' | 'post-review') => {
+    setGrantBusy(`${action}:${id}`);
+    try {
+      const path = action === 'approve' || action === 'deny'
+        ? `/api/v1/platform/support-access/requests/${id}/${action}`
+        : `/api/v1/platform/support-access/grants/${id}/${action === 'post-review' ? 'post-review' : 'revoke'}`;
+      await apiJson(path, { method: 'POST' });
+      pushToast(`Support access ${action.replace('-', ' ')} recorded.`);
+      await loadGrants();
+    } catch (err) {
+      pushToast(apiErrorMessage(err, `Unable to ${action} support access.`), 'danger');
+    } finally {
+      setGrantBusy(null);
+    }
+  };
+
   const updateCase = async (id: string, status: string) => {
     try {
       await apiJson(`/api/v1/platform/support/${id}`, {
@@ -227,7 +317,7 @@ export function PlatformOpsPage() {
       pushToast('Support case status updated.');
       await load();
     } catch (err) {
-      pushToast(err instanceof Error ? err.message : 'Unable to update support case.', 'danger');
+      pushToast(apiErrorMessage(err, 'Unable to update support case.'), 'danger');
     }
   };
 
@@ -241,7 +331,7 @@ export function PlatformOpsPage() {
       pushToast(patch.status ? 'Inquiry status updated.' : 'Review note saved.', 'ok');
       await load();
     } catch (err) {
-      pushToast(err instanceof Error ? err.message : 'Unable to update inquiry.', 'danger');
+      pushToast(apiErrorMessage(err, 'Unable to update inquiry.'), 'danger');
     } finally {
       if (patch.reviewNote !== undefined) setSavingNoteId(null);
     }
@@ -257,7 +347,7 @@ export function PlatformOpsPage() {
       pushToast(patch.status ? 'Compliance request status updated.' : 'Review note saved.', 'ok');
       await load();
     } catch (err) {
-      pushToast(err instanceof Error ? err.message : 'Unable to update compliance request.', 'danger');
+      pushToast(apiErrorMessage(err, 'Unable to update compliance request.'), 'danger');
     } finally {
       if (patch.reviewNote !== undefined) setSavingNoteId(null);
     }
@@ -605,6 +695,67 @@ export function PlatformOpsPage() {
                 <Button size="sm" variant="secondary" onClick={() => navigate('/platform/requests')}>
                   Open Request Queue →
                 </Button>
+              </Surface>
+
+              <Surface className="space-y-4">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="space-y-0.5">
+                    <h2 className="text-sm font-semibold text-ink">Support access grants</h2>
+                    <p className="text-xs text-ink-muted">Time-boxed, org-scoped grants for cross-tenant support. Same-org actions pass by standing role; cross-tenant admin mutations require an active grant (SG-05).</p>
+                  </div>
+                  <Button size="sm" variant="secondary" onClick={() => void loadGrants()} loading={grantsLoading}>Refresh</Button>
+                </div>
+                <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
+                  <Input aria-label="Target organization id" placeholder="Organization id" value={grantForm.organizationId} onChange={(e) => setGrantForm((f) => ({ ...f, organizationId: e.target.value }))} className="h-9 text-xs" />
+                  <Input aria-label="Ticket reference" placeholder="Ticket reference" value={grantForm.ticketRef} onChange={(e) => setGrantForm((f) => ({ ...f, ticketRef: e.target.value }))} className="h-9 text-xs" />
+                  <Input aria-label="Purpose" placeholder="Purpose (why access is needed)" value={grantForm.purpose} onChange={(e) => setGrantForm((f) => ({ ...f, purpose: e.target.value }))} className="h-9 text-xs md:col-span-2 lg:col-span-1" />
+                  <Select aria-label="Scope mode" value={grantForm.mode} onChange={(e) => setGrantForm((f) => ({ ...f, mode: e.target.value === 'write' ? 'write' : 'read' }))} className="h-9 text-xs">
+                    <option value="read">Read scope</option>
+                    <option value="write">Write scope</option>
+                  </Select>
+                  <Input aria-label="Duration hours" type="number" min={1} max={24} value={grantForm.durationHours} onChange={(e) => setGrantForm((f) => ({ ...f, durationHours: e.target.value }))} className="h-9 text-xs" />
+                  <div className="flex items-center gap-2">
+                    <label className="flex items-center gap-2 text-xs text-ink-secondary">
+                      <input type="checkbox" checked={grantForm.emergency} onChange={(e) => setGrantForm((f) => ({ ...f, emergency: e.target.checked }))} />
+                      Break-glass
+                    </label>
+                    <Input aria-label="Incident reference" placeholder="Incident ref (break-glass)" value={grantForm.incidentRef} onChange={(e) => setGrantForm((f) => ({ ...f, incidentRef: e.target.value }))} className="h-9 text-xs" disabled={!grantForm.emergency} />
+                  </div>
+                </div>
+                <div>
+                  <Button size="sm" onClick={() => void requestSupportGrant()} loading={grantBusy === 'request'} disabled={!grantForm.organizationId.trim() || !grantForm.purpose.trim() || !grantForm.ticketRef.trim()}>
+                    Request grant
+                  </Button>
+                </div>
+                {grantsLoading ? <Skeleton className="h-24 w-full" /> : grants.length === 0 ? (
+                  <p className="text-xs text-ink-muted">No support access grants recorded.</p>
+                ) : (
+                  <div className="divide-y divide-line">
+                    {grants.map((g) => (
+                      <div key={g.id} className="flex flex-wrap items-start justify-between gap-3 py-3">
+                        <div className="space-y-0.5">
+                          <p className="text-sm font-medium text-ink">{g.organizationId} <span className="font-normal text-ink-muted">· {g.scope?.mode ?? 'read'} · {g.effectiveStatus}</span></p>
+                          <p className="text-xs text-ink-secondary">{g.purpose}</p>
+                          <MetaLine items={[`ticket: ${g.ticketRef}`, g.emergency ? `break-glass${g.incidentRef ? ` (${g.incidentRef})` : ''}` : 'standard', `requested ${formatDateTime(g.requestedAt)}`, g.expiresAt ? `expires ${formatDateTime(g.expiresAt)}` : 'no expiry', g.customerDecision ? `customer: ${g.customerDecision}` : 'customer: no decision', g.postReviewedAt ? 'post-reviewed' : (g.emergency ? 'post-review pending' : 'no post-review needed')]} />
+                        </div>
+                        <div className="flex flex-wrap gap-2">
+                          {g.status === 'pending' && (
+                            <>
+                              <Button size="sm" variant="secondary" loading={grantBusy === `approve:${g.id}`} onClick={() => void actOnGrant(g.id, 'approve')}>Approve</Button>
+                              <Button size="sm" variant="secondary" loading={grantBusy === `deny:${g.id}`} onClick={() => void actOnGrant(g.id, 'deny')}>Deny</Button>
+                            </>
+                          )}
+                          {(g.status === 'active' || g.status === 'pending') && (
+                            <Button size="sm" variant="secondary" loading={grantBusy === `revoke:${g.id}`} onClick={() => void actOnGrant(g.id, 'revoke')}>Revoke</Button>
+                          )}
+                          {g.emergency && !g.postReviewedAt && (
+                            <Button size="sm" variant="secondary" loading={grantBusy === `post-review:${g.id}`} onClick={() => void actOnGrant(g.id, 'post-review')}>Record post-review</Button>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </Surface>
             </div>
           ) : section === 'costs' ? (

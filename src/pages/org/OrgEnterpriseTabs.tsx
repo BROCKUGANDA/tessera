@@ -77,6 +77,21 @@ interface ComplianceRequest {
   createdAt: string;
 }
 
+interface SupportAccessGrantRow {
+  id: string;
+  requesterUserId: string;
+  purpose: string;
+  scope: { mode?: string } | null;
+  ticketRef: string;
+  emergency: boolean;
+  requestedAt: string;
+  approvedAt: string | null;
+  expiresAt: string | null;
+  revokedAt: string | null;
+  status: string;
+  customerDecision: string | null;
+}
+
 interface CompliancePayload {
   controls: ComplianceControl[];
   frameworks: FrameworkSummary[];
@@ -95,6 +110,9 @@ export function ComplianceTab() {
   const [reqType, setReqType] = useState<ComplianceRequest['requestType']>('dpa');
   const [reqNotes, setReqNotes] = useState('');
   const [submittingReq, setSubmittingReq] = useState(false);
+  const [supportAccess, setSupportAccess] = useState<SupportAccessGrantRow[]>([]);
+  const [supportAccessLoading, setSupportAccessLoading] = useState(false);
+  const [supportAccessBusy, setSupportAccessBusy] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -109,9 +127,22 @@ export function ComplianceTab() {
     }
   }, [pushToast]);
 
+  const loadSupportAccess = useCallback(async () => {
+    setSupportAccessLoading(true);
+    try {
+      const res = await apiJson<{ grants: SupportAccessGrantRow[] }>('/api/v1/org/support-access');
+      setSupportAccess(res.grants || []);
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Unable to load support access history.', 'danger');
+    } finally {
+      setSupportAccessLoading(false);
+    }
+  }, [pushToast]);
+
   useEffect(() => {
     void load();
-  }, [load]);
+    void loadSupportAccess();
+  }, [load, loadSupportAccess]);
 
   const updateControl = async (id: string, patch: Partial<Pick<ComplianceControl, 'status' | 'evidenceNote'>>) => {
     try {
@@ -164,6 +195,22 @@ export function ComplianceTab() {
       pushToast(`Request marked ${status.replace(/_/g, ' ')}.`, 'ok');
     } catch {
       pushToast('Unable to update request status.', 'danger');
+    }
+  };
+
+  const decideSupportAccess = async (id: string, decision: 'approved' | 'denied') => {
+    setSupportAccessBusy(`${decision}:${id}`);
+    try {
+      await apiJson(`/api/v1/org/support-access/${id}/decision`, {
+        method: 'POST',
+        body: JSON.stringify({ decision }),
+      });
+      pushToast(`Support access ${decision}.`, 'ok');
+      await loadSupportAccess();
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Unable to record support access decision.', 'danger');
+    } finally {
+      setSupportAccessBusy(null);
     }
   };
 
@@ -340,6 +387,36 @@ export function ComplianceTab() {
           )}
         </Surface>
       </div>
+
+      <Surface className="space-y-3">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="space-y-0.5">
+            <h2 className="text-sm font-semibold text-ink">Support access history</h2>
+            <p className="text-xs text-ink-muted">Platform support access to this organization is time-boxed and grant-based. You can record your approval or denial for each request.</p>
+          </div>
+          <Button size="sm" variant="secondary" onClick={() => void loadSupportAccess()} loading={supportAccessLoading}>Refresh</Button>
+        </div>
+        {supportAccessLoading ? (
+          <Skeleton className="h-20 w-full" />
+        ) : supportAccess.length === 0 ? (
+          <p className="text-xs text-ink-muted">No support access requests recorded for this organization.</p>
+        ) : (
+          <div className="divide-y divide-line text-xs">
+            {supportAccess.map((g) => (
+              <div key={g.id} className="flex flex-wrap items-start justify-between gap-3 py-3">
+                <div className="space-y-1 min-w-0">
+                  <p className="text-sm font-medium text-ink">{g.purpose}</p>
+                  <MetaLine items={[`ticket: ${g.ticketRef}`, g.scope?.mode === 'write' ? 'write scope' : 'read scope', g.emergency ? 'break-glass' : 'standard', g.status, g.customerDecision ? `your decision: ${g.customerDecision}` : 'no decision recorded', `requested ${formatDate(g.requestedAt)}`, g.expiresAt ? `expires ${formatDate(g.expiresAt)}` : 'no expiry']} />
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <Button size="sm" variant="secondary" loading={supportAccessBusy === `approved:${g.id}`} disabled={g.status !== 'pending' && g.status !== 'active'} onClick={() => void decideSupportAccess(g.id, 'approved')}>Approve</Button>
+                  <Button size="sm" variant="secondary" loading={supportAccessBusy === `denied:${g.id}`} disabled={g.status !== 'pending' && g.status !== 'active'} onClick={() => void decideSupportAccess(g.id, 'denied')}>Deny</Button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </Surface>
     </div>
   );
 }

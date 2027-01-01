@@ -39,7 +39,9 @@ export type PiiFieldKey =
   | 'contactRequest.message'
   | 'contactRequest.reviewNote'
   | 'complianceRequest.notes'
-  | 'complianceRequest.reviewNote';
+  | 'complianceRequest.reviewNote'
+  | 'userProfile.neverMatchNotes'
+  | 'opportunity.privateNotes';
 
 export interface PiiFieldDefinition {
   /** PostgreSQL table (public schema). */
@@ -62,6 +64,8 @@ const DEFINITIONS: ReadonlyArray<readonly [PiiFieldKey, string, string]> = [
   ['contactRequest.reviewNote', 'contact_requests', 'review_note'],
   ['complianceRequest.notes', 'compliance_requests', 'notes'],
   ['complianceRequest.reviewNote', 'compliance_requests', 'review_note'],
+  ['userProfile.neverMatchNotes', 'user_profiles', 'never_match_notes'],
+  ['opportunity.privateNotes', 'opportunities', 'private_notes'],
 ];
 
 /** Registry of encrypted PII columns, shared by route write/read paths and the backfill script. */
@@ -118,8 +122,18 @@ export function decryptPiiFieldOrNull(field: PiiFieldKey, rowId: string, stored:
 // API/export response stays plaintext and no path forgets a column.
 // ---------------------------------------------------------------------------
 
-export function decryptUserProfileRow<T extends { id: string; privateAgentNotes: string }>(row: T): T {
-  return { ...row, privateAgentNotes: decryptPiiField('userProfile.privateAgentNotes', row.id, row.privateAgentNotes) } as T;
+export function decryptUserProfileRow<T extends { id: string; privateAgentNotes: string; neverMatchNotes?: string | null }>(row: T): T {
+  return {
+    ...row,
+    privateAgentNotes: decryptPiiField('userProfile.privateAgentNotes', row.id, row.privateAgentNotes),
+    ...(typeof row.neverMatchNotes === 'string'
+      ? { neverMatchNotes: decryptPiiField('userProfile.neverMatchNotes', row.id, row.neverMatchNotes) }
+      : {}),
+  } as T;
+}
+
+export function decryptOpportunityRow<T extends { id: string; privateNotes: string }>(row: T): T {
+  return { ...row, privateNotes: decryptPiiField('opportunity.privateNotes', row.id, row.privateNotes) } as T;
 }
 
 export function decryptRelationshipRow<T extends { id: string; privateNote: string }>(row: T): T {
