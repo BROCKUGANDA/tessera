@@ -142,6 +142,25 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
   const bannerUpgrade = Boolean(billingAccess?.bannerUpgrade && !actor?.isSandbox);
   const bannerTrialExpired = bannerUpgrade && billingAccess?.subscriptionStatus !== 'past_due';
   const bannerReadOnly = Boolean(billingAccess?.readOnly && !actor?.isSandbox);
+
+  // Surface billing/entitlement failures globally (in addition to per-page toasts)
+  // so a locked-out or over-quota workspace gets a consistent, non-silent signal.
+  useEffect(() => {
+    const onBillingError = (event: Event) => {
+      const detail = (event as CustomEvent<{ code?: string; message?: string }>).detail;
+      const code = detail?.code ?? '';
+      const message = detail?.message || 'A billing or entitlement issue occurred.';
+      if (code === 'UPGRADE_REQUIRED' || code === 'SUBSCRIPTION_PAUSED' || code === 'SUBSCRIPTION_INACTIVE') {
+        pushToast(message, 'danger');
+      } else if (code.startsWith('USAGE_LIMIT') || code === 'INSUFFICIENT_CREDITS' || code === 'PLAN_USAGE_NOT_INCLUDED') {
+        pushToast(message, 'info');
+      } else {
+        pushToast(message, 'danger');
+      }
+    };
+    window.addEventListener('tessera:billing-error', onBillingError);
+    return () => window.removeEventListener('tessera:billing-error', onBillingError);
+  }, [pushToast]);
   const isOrgAdmin = role === 'org_admin' || role === 'platform_admin';
   const isPlatformAdmin = role === 'platform_admin' || actor?.platformRole === 'platform_admin';
   const isExternal = role === 'external_participant';
