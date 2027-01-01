@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ArrowRight, Play, Search } from 'lucide-react';
 import { apiJson } from '../../lib/firebase';
@@ -56,7 +56,9 @@ export function DiscoverPage() {
       .catch((e) => console.error('[Tessera] intent load failed:', e));
   }, []);
 
+  const loadReqRef = useRef(0);
   const load = useCallback(async () => {
+    const reqId = ++loadReqRef.current;
     setLoading(true);
     setError(null);
     try {
@@ -67,12 +69,16 @@ export function DiscoverPage() {
       const res = await apiJson<{ results: DiscoverItem[]; recentRuns: DiscoveryRun[] }>(
         `/api/v1/discover?${qs.toString()}`,
       );
+      // Ignore stale responses from superseded param changes so an older, slower
+      // request can never overwrite a newer result set.
+      if (loadReqRef.current !== reqId) return;
       setResults(res.results);
       setRuns(res.recentRuns);
     } catch (err) {
+      if (loadReqRef.current !== reqId) return;
       setError(err instanceof Error ? err.message : 'Unable to query discovery.');
     } finally {
-      setLoading(false);
+      if (loadReqRef.current === reqId) setLoading(false);
     }
   }, [mode, q, industry, region]);
 
