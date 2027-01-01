@@ -29,6 +29,11 @@ import { appendAuditEvent, recordSecurityEvent } from '../services/audit.ts';
 import { draftIntroBriefWithAi, AiUnavailableError } from '../services/ai.ts';
 import { consumeUsage, usageGate } from '../services/entitlements.ts';
 import {
+  decryptIntroductionMessageRow,
+  decryptIntroductionRoomRow,
+  encryptPiiField,
+} from '../services/piiFieldEncryption.ts';
+import {
   fireAndForget,
   sendApprovalEmail,
   sendDeclineEmail,
@@ -168,7 +173,10 @@ export function createIntroductionsRouter(): Router {
           .from(s.introductionMessages)
           .where(eq(s.introductionMessages.roomId, roomRow.id))
           .orderBy(asc(s.introductionMessages.createdAt));
-        room = { ...roomRow, messages };
+        room = {
+          ...decryptIntroductionRoomRow(roomRow),
+          messages: messages.map(decryptIntroductionMessageRow),
+        };
       }
     }
 
@@ -780,11 +788,14 @@ export function createIntroductionsRouter(): Router {
           if (existingRoom.length === 0) {
             const reqP = partRows.find((p) => p.role === 'requester');
             const cntP = partRows.find((p) => p.role === 'counterparty');
+            const roomBrief = `${reqP?.displayName || 'Participant A'} and ${cntP?.displayName || 'Participant B'} mutually approved this introduction on version ${proposal.version}. Shared alignment: ${proposal.sharedOverlapReasons.join(' ')}`;
+            const systemMessageId = `msg_${crypto.randomBytes(5).toString('hex')}`;
+            const systemMessageBody = `Coordinated reveal complete. Every required participant approved proposal v${proposal.version}. Direct email addresses remain hidden until each person turns on contact sharing.`;
             await tx.insert(s.introductionRooms).values({
               id: roomId,
               proposalId,
               organizationId: actor.organizationId,
-              brief: `${reqP?.displayName || 'Participant A'} and ${cntP?.displayName || 'Participant B'} mutually approved this introduction on version ${proposal.version}. Shared alignment: ${proposal.sharedOverlapReasons.join(' ')}`,
+              brief: encryptPiiField('introductionRoom.brief', roomId, roomBrief),
               suggestedTopics: [
                 `Confirm alignment on ${proposal.sectorLabel} priorities in ${proposal.regionLabel}`,
                 'Explore scope, timing, and preferred collaboration structure',
@@ -799,11 +810,11 @@ export function createIntroductionsRouter(): Router {
             });
 
             await tx.insert(s.introductionMessages).values({
-              id: `msg_${crypto.randomBytes(5).toString('hex')}`,
+              id: systemMessageId,
               roomId,
               senderRole: 'system',
               senderName: 'Tessera Protocol',
-              body: `Coordinated reveal complete. Every required participant approved proposal v${proposal.version}. Direct email addresses remain hidden until each person turns on contact sharing.`,
+              body: encryptPiiField('introductionMessage.body', systemMessageId, systemMessageBody),
             });
           }
 
@@ -1498,18 +1509,19 @@ export function createIntroductionsRouter(): Router {
         return;
       }
 
+      const messageId = `msg_${crypto.randomBytes(6).toString('hex')}`;
       const [msg] = await db
         .insert(s.introductionMessages)
         .values({
-          id: `msg_${crypto.randomBytes(6).toString('hex')}`,
+          id: messageId,
           roomId: room.id,
           senderRole: myRole || 'requester',
           senderName: actor.displayName,
-          body,
+          body: encryptPiiField('introductionMessage.body', messageId, body),
         })
         .returning();
 
-      res.status(201).json({ message: msg });
+      res.status(201).json({ message: decryptIntroductionMessageRow(msg) });
     } catch {
       res.status(500).json({ error: 'Unable to send message.' });
     }
@@ -1648,10 +1660,21 @@ export function createIntroductionsRouter(): Router {
         overlapReasons: projected.sharedOverlapReasons,
         participantLabels: projected.participants.map((p) => `${p.label} (${p.title || p.role})`),
       }, { organizationId: actor.organizationId, isDemo: actor.isSandbox });
-      await db
-        .update(s.introductionRooms)
-        .set({ brief: result.data.brief, suggestedTopics: result.data.suggestedTopics })
+      // The room is addressed by proposal id in this endpoint; resolve the
+      // room id first so the brief's AAD stays bound to the actual row id.
+      const [roomRow] = await db
+        .select({ id: s.introductionRooms.id })
+        .from(s.introductionRooms)
         .where(eq(s.introductionRooms.proposalId, proposalId));
+      if (roomRow) {
+        await db
+          .update(s.introductionRooms)
+          .set({
+            brief: encryptPiiField('introductionRoom.brief', roomRow.id, result.data.brief),
+            suggestedTopics: result.data.suggestedTopics,
+          })
+          .where(eq(s.introductionRooms.id, roomRow.id));
+      }
       if (!(await consumeUsage(res, actor.organizationId, 'ai_tasks', 1, actor.userId))) return;
       res.json({ ...result.data, model: result.model });
     } catch (err) {

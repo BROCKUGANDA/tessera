@@ -18,6 +18,12 @@ import { deletionGraceDays, scheduledDeletionAt } from '../services/lifecycle.ts
 import { encryptOauthClientSecret } from '../services/a2aOauth.ts';
 import { dispatchA2ADiscovery } from '../services/a2aGateway.ts';
 import { MCP_TOOL_CATALOG, executeMcpTool } from '../services/mcpLayer.ts';
+import {
+  decryptAgentMemoryRow,
+  decryptRelationshipRow,
+  decryptSupportCaseRow,
+  decryptUserProfileRow,
+} from '../services/piiFieldEncryption.ts';
 
 export function createAgentsRouter(): Router {
   const router = createSafeRouter();
@@ -86,7 +92,7 @@ export function createAgentsRouter(): Router {
       res.json({
         agents: agentRows.map((a) => ({ ...a, authorizations: authByAgent.get(a.id) ?? [] })),
         tasks: taskRows.map((t) => ({ ...t, agentName: nameMap.get(t.agentId) || 'Agent' })),
-        memories: memRows,
+        memories: memRows.map(decryptAgentMemoryRow),
         pagination: {
           agents: pageMeta(Number(agentCount[0]?.total ?? 0), page.limit, page.offset, agentRows.length),
           tasks: pageMeta(Number(taskCount[0]?.total ?? 0), taskPage.limit, taskPage.offset, taskRows.length),
@@ -264,7 +270,7 @@ export function createAgentsRouter(): Router {
         res.status(404).json({ error: 'Memory item not found.' });
         return;
       }
-      res.json({ memory: row });
+      res.json({ memory: decryptAgentMemoryRow(row) });
     } catch {
       res.status(500).json({ error: 'Unable to load memory item.' });
     }
@@ -1084,19 +1090,19 @@ export function createAgentsRouter(): Router {
         exportedAt: new Date().toISOString(),
         isDemoWorkspace: actor.isSandbox,
         account: { id: actor.userId, email: actor.email, displayName: actor.displayName },
-        profile: profile[0] ?? null,
+        profile: profile[0] ? decryptUserProfileRow(profile[0]) : null,
         intents,
         offers,
         consentRecords: consents,
         blocks,
-        agentMemories: memories,
+        agentMemories: memories.map(decryptAgentMemoryRow),
         relationshipNotes: notes,
-        relationships,
+        relationships: relationships.map(decryptRelationshipRow),
         followUpTasks: tasks,
         meetings,
         savedViews,
         introductionParticipants: introParticipants,
-        supportCases,
+        supportCases: supportCases.map(decryptSupportCaseRow),
         notificationPreferences: notificationPrefs,
         consentRevocations,
         agentTasks,

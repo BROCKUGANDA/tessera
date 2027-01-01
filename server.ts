@@ -14,6 +14,7 @@ import { db, dbPoolStats, pool, readBoundedIntEnv, withSystemDb } from './src/db
 import * as s from './src/db/schema.ts';
 import { seedDemoWorkspace, DEMO_ORG_ID, DEMO_ORG_SECONDARY_ID } from './src/db/seed.ts';
 import { hashSecretToken } from './src/domain/securityGuards.ts';
+import { encryptPiiField } from './src/server/services/piiFieldEncryption.ts';
 import {
   allowSandbox,
   correlationMiddleware,
@@ -355,7 +356,12 @@ async function start() {
         return;
       }
       const id = `req_${crypto.randomBytes(6).toString('hex')}`;
-      await db.insert(s.contactRequests).values({ id, ...parsed.data });
+      await db.insert(s.contactRequests).values({
+        id,
+        ...parsed.data,
+        // message is encrypted at rest; AAD binds to the contact request row id.
+        message: encryptPiiField('contactRequest.message', id, parsed.data.message),
+      });
       const requestTypeLabel = ({ demo: 'Demo', contact: 'Contact', enterprise: 'Enterprise' } as Record<string, string>)[parsed.data.requestType] || parsed.data.requestType;
       // Fire-and-forget: both the submitter confirmation and founder notification
       // are branded and sent to founder@aiazimara.com without blocking the response.
@@ -481,7 +487,15 @@ async function start() {
         return;
       }
       const id = `creq_${crypto.randomBytes(6).toString('hex')}`;
-      await db.insert(s.complianceRequests).values({ id, organizationId: null, ...parsed.data, status: 'received', isDemo: false });
+      await db.insert(s.complianceRequests).values({
+        id,
+        organizationId: null,
+        ...parsed.data,
+        // notes is encrypted at rest; AAD binds to the compliance request row id.
+        notes: encryptPiiField('complianceRequest.notes', id, parsed.data.notes),
+        status: 'received',
+        isDemo: false,
+      });
       const complianceLabel = ({ dpa: 'DPA', security_pack: 'Security architecture pack' } as Record<string, string>)[parsed.data.requestType] || parsed.data.requestType;
       fireAndForget('compliance-confirmation', () =>
         sendComplianceRequestConfirmationEmail(parsed.data.requesterEmail, parsed.data.requesterName, complianceLabel, id),

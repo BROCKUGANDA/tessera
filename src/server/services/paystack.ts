@@ -16,6 +16,7 @@ import { normalizeProviderFeeMinor, postProviderFeeJournal } from './commercial/
 import { createRevenueRecognitionScheduleInTransaction } from './commercial/revenueRecognition.ts';
 import { REFUND_POLICY_ERROR, REFUNDS_ALLOWED } from '../../domain/refundPolicy.ts';
 import { protectPaymentMethodRef, resolveSubscriptionEmailToken } from './commercial/paystackCredentials.ts';
+import { encryptPiiField } from './piiFieldEncryption.ts';
 
 const PAYSTACK_API_BASE = 'https://api.paystack.co';
 
@@ -403,15 +404,20 @@ export async function verifyPaystackTransaction(reference: string): Promise<Pays
 async function deliverConciergeOnboarding(organizationId: string, userId: string | null): Promise<void> {
   const [existing] = await db.select({ id: s.supportCases.id }).from(s.supportCases).where(and(eq(s.supportCases.organizationId, organizationId), eq(s.supportCases.category, 'onboarding'), eq(s.supportCases.status, 'open'))).limit(1);
   if (existing) return;
+  const supportCaseId = `supc_${crypto.randomBytes(6).toString('hex')}`;
   await db.insert(s.supportCases).values({
-    id: `supc_${crypto.randomBytes(6).toString('hex')}`,
+    id: supportCaseId,
     organizationId,
     createdByUserId: userId,
     subject: 'Priority Concierge Onboarding',
     category: 'onboarding',
     priority: 'normal',
     status: 'open',
-    description: 'Assisted CSV/CRM migration, SSO metadata pairing, and governance review delivered with your concierge_onboarding add-on.',
+    description: encryptPiiField(
+      'supportCase.description',
+      supportCaseId,
+      'Assisted CSV/CRM migration, SSO metadata pairing, and governance review delivered with your concierge_onboarding add-on.',
+    ),
     isDemo: false,
   });
 }

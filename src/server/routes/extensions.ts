@@ -11,6 +11,7 @@ import { requireOrgAdmin, requirePlatformAdmin, type AuthedRequest } from '../mi
 import { createSafeRouter } from '../middleware/safeRouter.ts';
 import { rateLimit } from '../middleware/rateLimit.ts';
 import { firstFieldMessage } from '../zodFriendly.ts';
+import { encryptPiiField } from '../services/piiFieldEncryption.ts';
 
 export function createExtensionsRouter(): Router {
   const r = createSafeRouter();
@@ -110,7 +111,7 @@ export function createExtensionsRouter(): Router {
     const id = `fb_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     await db.insert(s.supportCases).values({
       id, organizationId: req.actor!.organizationId, subject: `[${parsed.data.category}] User feedback`,
-      description: parsed.data.message, status: 'open', priority: 'low', isDemo: req.actor!.isSandbox,
+      description: encryptPiiField('supportCase.description', id, parsed.data.message), status: 'open', priority: 'low', isDemo: req.actor!.isSandbox,
     });
     if (!req.actor!.isSandbox) {
       fireAndForget('feedback-founder', () =>
@@ -290,7 +291,7 @@ export function createExtensionsRouter(): Router {
     const parsed = schema.safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: firstFieldMessage(parsed.error, 'Invalid payload') });
     const id = `sc_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-    await db.insert(s.supportCases).values({ id, organizationId: req.actor!.organizationId, subject: parsed.data.subject, description: parsed.data.description, priority: parsed.data.priority || 'medium', status: 'open', isDemo: req.actor!.isSandbox });
+    await db.insert(s.supportCases).values({ id, organizationId: req.actor!.organizationId, subject: parsed.data.subject, description: encryptPiiField('supportCase.description', id, parsed.data.description), priority: parsed.data.priority || 'medium', status: 'open', isDemo: req.actor!.isSandbox });
     res.status(201).json({ ok: true, id });
   });
 

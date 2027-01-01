@@ -26,6 +26,12 @@ import { fireAndForget, sendOpsNotificationEmail, sendSupportCaseEmail, supportO
 import { loadEntitlement, listUsage, seatUsage as seatUsageService, syncUsageLimits } from '../services/entitlements.ts';
 import { scheduledDeletionAt } from '../services/lifecycle.ts';
 import {
+  decryptComplianceRequestRow,
+  decryptContactRequestRow,
+  decryptSupportCaseRow,
+  encryptPiiField,
+} from '../services/piiFieldEncryption.ts';
+import {
   customDomainSchema,
   optionalHttpsUrlSchema,
   supportedCurrencySchema,
@@ -101,7 +107,7 @@ export function createAdminRouter(): Router {
         seatUsage,
         usage,
         invoices: invoiceRows,
-        supportCases: caseRows,
+        supportCases: caseRows.map(decryptSupportCaseRow),
         securityEvents: secRows,
         pagination: { limit: page.limit, offset: page.offset },
       });
@@ -548,7 +554,7 @@ export function createAdminRouter(): Router {
   router.get('/org/support', requireRole('org_admin', 'platform_admin', 'member', 'relationship_manager'), async (req: AuthedRequest, res) => {
     try {
       const rows = await db.select().from(s.supportCases).where(eq(s.supportCases.organizationId, req.actor!.organizationId)).orderBy(desc(s.supportCases.createdAt)).limit(100);
-      res.json({ supportCases: rows.map((r) => ({ ...r, sla: supportSla(r) })), categories: SUPPORT_CATEGORIES, priorities: ['low', 'normal', 'high', 'urgent'] });
+      res.json({ supportCases: rows.map((r) => ({ ...decryptSupportCaseRow(r), sla: supportSla(r) })), categories: SUPPORT_CATEGORIES, priorities: ['low', 'normal', 'high', 'urgent'] });
     } catch { res.status(500).json({ error: 'Unable to load support cases.' }); }
   });
 
@@ -558,7 +564,16 @@ export function createAdminRouter(): Router {
       const schema = z.object({ subject: z.string().min(4).max(160), category: z.enum(SUPPORT_CATEGORIES).default('governance'), priority: z.enum(['low', 'normal', 'high', 'urgent']).default('normal'), description: z.string().min(10).max(2000) });
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) { res.status(400).json({ error: firstFieldMessage(parsed.error, 'Invalid support case.') }); return; }
-      const [created] = await db.insert(s.supportCases).values({ id: `supc_${crypto.randomBytes(6).toString('hex')}`, organizationId: actor.organizationId, createdByUserId: actor.userId, ...parsed.data, isDemo: actor.isSandbox }).returning();
+      const supportCaseId = `supc_${crypto.randomBytes(6).toString('hex')}`;
+      const [created] = await db.insert(s.supportCases).values({
+        id: supportCaseId,
+        organizationId: actor.organizationId,
+        createdByUserId: actor.userId,
+        ...parsed.data,
+        // description is encrypted at rest; AAD binds to the case row id.
+        description: encryptPiiField('supportCase.description', supportCaseId, parsed.data.description),
+        isDemo: actor.isSandbox,
+      }).returning();
       const sla = supportSla(created);
       await appendAuditEvent({ organizationId: actor.organizationId, actorUserId: actor.userId, actorLabel: actor.displayName, action: 'support.case_created', resourceType: 'support_case', resourceId: created.id, summary: `Opened support case "${created.subject}" (${created.category}, ${created.priority}); target ${sla.targetHours}h.`, correlationId: req.correlationId, isDemo: actor.isSandbox });
       if (!actor.isSandbox) {
@@ -577,11 +592,11 @@ export function createAdminRouter(): Router {
               ['Priority', created.priority],
               ['SLA target', `${sla.targetHours}h`],
             ],
-            created.description,
+            parsed.data.description,
           ),
         );
       }
-      res.status(201).json({ supportCase: created, sla });
+      res.status(201).json({ supportCase: decryptSupportCaseRow(created), sla });
     } catch { res.status(500).json({ error: 'Unable to create support case.' }); }
   });
 
@@ -716,12 +731,12 @@ export function createAdminRouter(): Router {
           createdAt: o.createdAt,
         })),
         subscriptions: subRows,
-        supportCases: caseRows,
+        supportCases: caseRows.map(decryptSupportCaseRow),
         securityEvents: secRows,
         featureFlags: flags,
-        contactRequests: contactRows,
+        contactRequests: contactRows.map(decryptContactRequestRow),
         complianceRequests: complianceRows.map((r) => ({
-          ...r,
+          ...decryptComplianceRequestRow(r),
           organizationName: r.organizationId ? orgNameMap.get(r.organizationId) ?? r.companyName : null,
         })),
         privacyNotice: 'Platform operations displays tenant-level aggregates and explicit inbound requests only. Private agent memories, introduction messages, and contact graphs are excluded.',
@@ -877,17 +892,22 @@ export function createAdminRouter(): Router {
       const whereClause = req.actor!.isSandbox
         ? and(eq(s.supportCases.id, id), eq(s.supportCases.isDemo, true), eq(s.supportCases.organizationId, req.actor!.organizationId))
         : eq(s.supportCases.id, id);
+      // resolution_note is encrypted at rest; AAD binds to the case row id.
+      const supportUpdate: Record<string, unknown> = { ...parsed.data, updatedAt: new Date() };
+      if (parsed.data.resolutionNote !== undefined) {
+        supportUpdate.resolutionNote = encryptPiiField('supportCase.resolutionNote', id, parsed.data.resolutionNote);
+      }
       // Mutation and its audit trail commit together: an audit failure rolls the
       // update back, so a client 500 never coexists with a committed mutation and
       // the platform.* ledger row is always written before the 200.
       const outcome = await db.transaction(async (tx) => {
-        const [updated] = await tx.update(s.supportCases).set({ ...parsed.data, updatedAt: new Date() }).where(whereClause).returning();
+        const [updated] = await tx.update(s.supportCases).set(supportUpdate).where(whereClause).returning();
         if (!updated) return { notFound: true } as const;
         await appendAuditEvent({ organizationId: updated.organizationId, actorUserId: req.actor!.userId, actorLabel: req.actor!.displayName, action: 'platform.support_case_updated', resourceType: 'support_case', resourceId: updated.id, summary: `Support case "${updated.subject}" moved to ${String(updated.status).replace(/_/g, ' ')}.`, correlationId: req.correlationId, isDemo: Boolean(req.actor!.isSandbox) }, tx);
         return { updated } as const;
       });
       if ('notFound' in outcome) { res.status(404).json({ error: 'Support case not found.' }); return; }
-      const updated = outcome.updated;
+      const updated = decryptSupportCaseRow(outcome.updated);
       res.json({ supportCase: updated, sla: supportSla(updated) });
     } catch (err) {
       console.error('PATCH /platform/support/:id failed:', err instanceof Error ? err.message : err);
@@ -922,15 +942,20 @@ export function createAdminRouter(): Router {
       const whereClause = actor.isSandbox
         ? and(eq(s.contactRequests.id, id), eq(s.contactRequests.isDemo, true), eq(s.contactRequests.organizationId, actor.organizationId))
         : eq(s.contactRequests.id, id);
+      // review_note is encrypted at rest; AAD binds to the request row id.
+      const reviewNote = parsed.data.reviewNote?.trim();
+      const contactUpdate: Record<string, unknown> = {
+        ...(parsed.data.status !== undefined ? { status: parsed.data.status } : {}),
+        ...(reviewNote !== undefined
+          ? { reviewNote: encryptPiiField('contactRequest.reviewNote', id, reviewNote) }
+          : {}),
+      };
       // Mutation and audit commit together (see platform/support): a failed audit
       // rolls the update back so the platform.* ledger row is always written on 200.
       const outcome = await db.transaction(async (tx) => {
         const [updated] = await tx
           .update(s.contactRequests)
-          .set({
-            ...(parsed.data.status !== undefined ? { status: parsed.data.status } : {}),
-            ...(parsed.data.reviewNote !== undefined ? { reviewNote: parsed.data.reviewNote.trim() } : {}),
-          })
+          .set(contactUpdate)
           .where(whereClause)
           .returning();
         if (!updated) {
@@ -954,7 +979,7 @@ export function createAdminRouter(): Router {
         return;
       }
       const updated = outcome.updated;
-      res.json({ contactRequest: updated });
+      res.json({ contactRequest: decryptContactRequestRow(updated) });
     } catch (err) {
       console.error('PATCH /platform/contact-requests/:id failed:', err instanceof Error ? err.message : err);
       res.status(500).json({ error: 'Unable to update contact request.' });
@@ -988,15 +1013,20 @@ export function createAdminRouter(): Router {
       const whereClause = actor.isSandbox
         ? and(eq(s.complianceRequests.id, id), eq(s.complianceRequests.isDemo, true), eq(s.complianceRequests.organizationId, actor.organizationId))
         : eq(s.complianceRequests.id, id);
+      // review_note is encrypted at rest; AAD binds to the request row id.
+      const reviewNote = parsed.data.reviewNote?.trim();
+      const complianceUpdate: Record<string, unknown> = {
+        ...(parsed.data.status !== undefined ? { status: parsed.data.status } : {}),
+        ...(reviewNote !== undefined
+          ? { reviewNote: encryptPiiField('complianceRequest.reviewNote', id, reviewNote) }
+          : {}),
+      };
       // Mutation and audit commit together (see platform/support): a failed audit
       // rolls the update back so the platform.* ledger row is always written on 200.
       const outcome = await db.transaction(async (tx) => {
         const [updated] = await tx
           .update(s.complianceRequests)
-          .set({
-            ...(parsed.data.status !== undefined ? { status: parsed.data.status } : {}),
-            ...(parsed.data.reviewNote !== undefined ? { reviewNote: parsed.data.reviewNote.trim() } : {}),
-          })
+          .set(complianceUpdate)
           .where(whereClause)
           .returning();
         if (!updated) {
@@ -1020,7 +1050,7 @@ export function createAdminRouter(): Router {
         return;
       }
       const updated = outcome.updated;
-      res.json({ complianceRequest: updated });
+      res.json({ complianceRequest: decryptComplianceRequestRow(updated) });
     } catch (err) {
       console.error('PATCH /platform/compliance-requests/:id failed:', err instanceof Error ? err.message : err);
       res.status(500).json({ error: 'Unable to update compliance request.' });

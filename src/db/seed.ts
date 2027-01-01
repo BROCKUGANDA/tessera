@@ -4,6 +4,7 @@ import { db } from './index.ts';
 import * as s from './schema.ts';
 import { computeAuditEventHash, internalTestAgentBaseUrl } from '../domain/securityGuards.ts';
 import { clampTrialEndsAt } from '../domain/subscriptionAccess.ts';
+import { encryptPiiField } from '../server/services/piiFieldEncryption.ts';
 import {
   ensureExpansionDemoSeed,
   ensurePromoCodes,
@@ -236,7 +237,11 @@ export async function seedDemoWorkspace(forceReset = false): Promise<void> {
         privateAgentNotes: 'private_agent',
         neverMatchNotes: 'never_match',
       },
-      privateAgentNotes: 'Prioritize founders who already have at least two signed European utility pilots. Open to syndicating with specialist climate funds in Zurich and Stockholm.',
+      privateAgentNotes: encryptPiiField(
+        'userProfile.privateAgentNotes',
+        'prof_demo_elena',
+        'Prioritize founders who already have at least two signed European utility pilots. Open to syndicating with specialist climate funds in Zurich and Stockholm.',
+      ),
       neverMatchNotes: 'Confidential portfolio succession discussion with Kestrel legacy shareholders — never surface in discovery.',
     },
   ]).onConflictDoNothing();
@@ -348,13 +353,16 @@ export async function seedDemoWorkspace(forceReset = false): Promise<void> {
   ]).onConflictDoNothing();
 
   // 6-tier separated AI memories
-  await db.insert(s.agentMemories).values([
+  const memorySeeds = [
     { id: 'mem_1', organizationId: DEMO_ORG_ID, userId: DEMO_USER_ID, agentId: 'ag_demo_user', tier: 'user_persistent', content: 'Prefers concise three-line introduction briefs emphasizing technical proof before commercial traction.', source: 'User preference update', isDemo: true },
     { id: 'mem_2', organizationId: DEMO_ORG_ID, userId: DEMO_USER_ID, agentId: 'ag_demo_disc', tier: 'derived_summary', content: 'Three climate infrastructure candidates in Europe satisfied all utility-pilot criteria this week.', source: 'Discovery run #disc_demo_01', expiresAt: daysFromNow(14), isDemo: true },
     { id: 'mem_3', organizationId: DEMO_ORG_ID, userId: DEMO_USER_ID, agentId: 'ag_demo_user', tier: 'org_shared', content: 'Meridian Fund III investment thesis prioritizes regulated infrastructure software in Europe and UK.', source: 'Approved org charter', isDemo: true },
     { id: 'mem_4', organizationId: DEMO_ORG_ID, userId: DEMO_USER_ID, agentId: 'ag_demo_user', tier: 'confidential', content: 'Internal reserve allocation remains uncommitted pending Q1 partner vote.', source: 'Private agent note', isDemo: true },
     { id: 'mem_5', organizationId: DEMO_ORG_ID, userId: DEMO_USER_ID, agentId: 'ag_demo_ctx', tier: 'short_lived_task', content: 'Checked connector path freshness via Claire Moreau (last confirmed 5 days ago).', source: 'Task trace tr_8821', expiresAt: daysFromNow(2), isDemo: true },
-  ]).onConflictDoNothing();
+  ];
+  await db.insert(s.agentMemories).values(
+    memorySeeds.map((m) => ({ ...m, content: encryptPiiField('agentMemory.content', m.id, m.content) })),
+  ).onConflictDoNothing();
 
   // 6. Companies (12 demo organizations in the graph)
   const companyDefs = [
@@ -853,7 +861,7 @@ export async function seedDemoWorkspace(forceReset = false): Promise<void> {
   ]).onConflictDoNothing();
 
   // Introduction Room for active & completed
-  await db.insert(s.introductionRooms).values([
+  const roomSeeds = [
     {
       id: 'room_demo_active',
       proposalId: 'intro_demo_active',
@@ -883,12 +891,18 @@ export async function seedDemoWorkspace(forceReset = false): Promise<void> {
       status: 'handed_off',
       createdAt: daysAgo(12),
     },
-  ]).onConflictDoNothing();
+  ];
+  await db.insert(s.introductionRooms).values(
+    roomSeeds.map((room) => ({ ...room, brief: encryptPiiField('introductionRoom.brief', room.id, room.brief) })),
+  ).onConflictDoNothing();
 
-  await db.insert(s.introductionMessages).values([
+  const messageSeeds = [
     { id: 'msg_1', roomId: 'room_demo_active', senderRole: 'system', senderName: 'Tessera Protocol', body: 'All required approvals for proposal v1 were verified simultaneously. Agreed profile details have been released. Direct contact addresses remain private unless each party enables contact sharing.', createdAt: daysAgo(1) },
     { id: 'msg_2', roomId: 'room_demo_active', senderRole: 'counterparty', senderName: 'Prof. Henrik Lindholm', body: 'Thank you for making the connection, Amara and Elena. Happy to share a concise overview of our TEE inference benchmarks—either Tuesday morning or Wednesday afternoon GMT works well on my side.', createdAt: daysAgo(1) },
-  ]).onConflictDoNothing();
+  ];
+  await db.insert(s.introductionMessages).values(
+    messageSeeds.map((message) => ({ ...message, body: encryptPiiField('introductionMessage.body', message.id, message.body) })),
+  ).onConflictDoNothing();
 
   await db.insert(s.introductionEvents).values([
     { id: 'ie_1', proposalId: 'intro_demo_blind', fromState: null, toState: 'proposal_created', actorLabel: 'Consent Coordination Clerk', summary: 'Anonymized proposal v1 prepared after deterministic policy check.', createdAt: daysAgo(1) },
@@ -1019,10 +1033,13 @@ export async function seedDemoWorkspace(forceReset = false): Promise<void> {
     { id: 'inv_demo_02', organizationId: DEMO_ORG_ID, invoiceNumber: 'TES-2026-1101', amountUsd: 1400, status: 'paid', periodLabel: 'Nov 2026 (Demo)', issuedAt: daysAgo(45), isDemo: true },
   ]).onConflictDoNothing();
 
-  await db.insert(s.supportCases).values([
+  const supportCaseSeeds = [
     { id: 'supc_demo_01', organizationId: DEMO_ORG_ID, createdByUserId: DEMO_USER_ID, subject: 'Enable SAML SSO with Okta for London team', category: 'integration', priority: 'normal', status: 'in_progress', description: 'Requesting metadata exchange window to onboard 12 additional investment associates.', isDemo: true, createdAt: daysAgo(3) },
     { id: 'supc_demo_02', organizationId: DEMO_ORG_SECONDARY_ID, createdByUserId: DEMO_HELIOS_USER_ID, subject: 'Federated trust review for Nordic Climate Syndicate', category: 'governance', priority: 'normal', status: 'open', description: 'Verify A2A agent card fingerprint before approving federated overlap queries.', isDemo: true, createdAt: daysAgo(1) },
-  ]).onConflictDoNothing();
+  ];
+  await db.insert(s.supportCases).values(
+    supportCaseSeeds.map((c) => ({ ...c, description: encryptPiiField('supportCase.description', c.id, c.description) })),
+  ).onConflictDoNothing();
 
   await db.insert(s.notifications).values([
     { id: 'not_demo_01', organizationId: DEMO_ORG_ID, userId: DEMO_USER_ID, kind: 'proposal', title: 'Blind proposal awaiting your decision', body: 'A counterparty in East African financial infrastructure has approved version 1. Review anonymized overlap.', actionUrl: '/app/introductions/intro_demo_blind', read: false, isDemo: true, createdAt: daysAgo(0) },

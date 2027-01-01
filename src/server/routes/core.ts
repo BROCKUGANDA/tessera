@@ -22,6 +22,11 @@ import { buildClearCsrfCookie, buildClearSessionCookie, parseCookies, SESSION_CO
 import { pageMeta, parsePageQuery } from '../pagination.ts';
 import { consumeUsage, requireIntentRoom, usageGate } from '../services/entitlements.ts';
 import {
+  decryptRelationshipRow,
+  decryptUserProfileRow,
+  encryptPiiField,
+} from '../services/piiFieldEncryption.ts';
+import {
   extractIntentWithAi,
   summarizeHomeWithAi,
   AiUnavailableError,
@@ -219,7 +224,7 @@ export function createCoreRouter(): Router {
               isDemo: userRow.isDemo,
             }
           : null,
-        profile: profile ?? null,
+        profile: profile ? decryptUserProfileRow(profile) : null,
         organization: org ?? null,
         notificationPreferences: notifPrefs ?? null,
         unreadNotifications: unreadNotifs.length,
@@ -278,9 +283,25 @@ export function createCoreRouter(): Router {
         return;
       }
 
+      // private_agent_notes is encrypted at rest; AAD binds to the profile row id.
+      const profileUpdate: Record<string, unknown> = { ...parsed.data, updatedAt: new Date() };
+      if (parsed.data.privateAgentNotes !== undefined) {
+        const [existingProfile] = await db
+          .select({ id: s.userProfiles.id })
+          .from(s.userProfiles)
+          .where(eq(s.userProfiles.userId, actor.userId));
+        if (existingProfile) {
+          profileUpdate.privateAgentNotes = encryptPiiField(
+            'userProfile.privateAgentNotes',
+            existingProfile.id,
+            parsed.data.privateAgentNotes,
+          );
+        }
+      }
+
       const [updated] = await db
         .update(s.userProfiles)
-        .set({ ...parsed.data, updatedAt: new Date() })
+        .set(profileUpdate)
         .where(eq(s.userProfiles.userId, actor.userId))
         .returning();
 
@@ -303,7 +324,7 @@ export function createCoreRouter(): Router {
         isDemo: actor.isSandbox,
       });
 
-      res.json({ profile: updated });
+      res.json({ profile: updated ? decryptUserProfileRow(updated) : updated });
     } catch (err) {
       console.error('POST /me/profile failed:', err instanceof Error ? err.message : err);
       res.status(500).json({ error: 'Unable to save profile.' });
@@ -1090,7 +1111,7 @@ export function createCoreRouter(): Router {
           const from = pMap.get(r.fromPersonId);
           const to = pMap.get(r.toPersonId);
           return {
-            ...r,
+            ...decryptRelationshipRow(r),
             fromName: from?.fullName || 'Unknown',
             toName: to?.fullName || 'Unknown',
             toTitle: to?.title || '',
@@ -1122,16 +1143,21 @@ export function createCoreRouter(): Router {
         res.status(400).json({ error: firstFieldMessage(parsed.error, 'Invalid relationship update.') });
         return;
       }
+      // private_note is encrypted at rest; AAD binds to the relationship row id.
+      const updatePayload: Record<string, unknown> = { ...parsed.data, lastConfirmedAt: new Date() };
+      if (parsed.data.privateNote !== undefined) {
+        updatePayload.privateNote = encryptPiiField('relationship.privateNote', idParsed.data.id, parsed.data.privateNote);
+      }
       const [updated] = await db
         .update(s.relationships)
-        .set({ ...parsed.data, lastConfirmedAt: new Date() })
+        .set(updatePayload)
         .where(and(eq(s.relationships.id, idParsed.data.id), eq(s.relationships.organizationId, actor.organizationId)))
         .returning();
       if (!updated) {
         res.status(404).json({ error: 'Relationship not found.' });
         return;
       }
-      res.json({ relationship: updated });
+      res.json({ relationship: decryptRelationshipRow(updated) });
     } catch {
       res.status(500).json({ error: 'Unable to update relationship.' });
     }

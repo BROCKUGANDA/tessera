@@ -3,6 +3,7 @@ import { db } from './index.ts';
 import * as s from './schema.ts';
 import { generatePrefixedToken } from '../domain/securityGuards.ts';
 import { encryptWebhookSecret } from '../server/services/webhookSecrets.ts';
+import { encryptPiiField } from '../server/services/piiFieldEncryption.ts';
 
 function daysAgo(n: number): Date {
   return new Date(Date.now() - n * 86_400_000);
@@ -560,7 +561,7 @@ export async function ensureExpansionDemoSeed(demoOrgId: string, demoUserId: str
   ]).onConflictDoNothing();
 
   // Synthetic Platform Ops request queue items (strictly isDemo=true)
-  await db.insert(s.contactRequests).values([
+  const contactRequestSeeds = [
     {
       id: 'creq_demo_01',
       organizationId: demoOrgId,
@@ -606,9 +607,16 @@ export async function ensureExpansionDemoSeed(demoOrgId: string, demoUserId: str
       isDemo: true,
       createdAt: daysAgo(5),
     },
-  ]).onConflictDoNothing();
+  ];
+  await db.insert(s.contactRequests).values(
+    contactRequestSeeds.map((r) => ({
+      ...r,
+      message: encryptPiiField('contactRequest.message', r.id, r.message),
+      reviewNote: encryptPiiField('contactRequest.reviewNote', r.id, r.reviewNote),
+    })),
+  ).onConflictDoNothing();
 
-  await db.insert(s.complianceRequests).values([
+  const complianceRequestSeeds = [
     {
       id: 'cmpr_demo_01',
       organizationId: demoOrgId,
@@ -635,5 +643,12 @@ export async function ensureExpansionDemoSeed(demoOrgId: string, demoUserId: str
       isDemo: true,
       createdAt: daysAgo(1),
     },
-  ]).onConflictDoNothing();
+  ];
+  await db.insert(s.complianceRequests).values(
+    complianceRequestSeeds.map((r) => ({
+      ...r,
+      notes: encryptPiiField('complianceRequest.notes', r.id, r.notes),
+      reviewNote: encryptPiiField('complianceRequest.reviewNote', r.id, r.reviewNote),
+    })),
+  ).onConflictDoNothing();
 }

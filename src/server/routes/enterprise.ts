@@ -28,6 +28,7 @@ import { encryptWebhookSecret } from '../services/webhookSecrets.ts';
 import { secretRotationGraceMs, signingSecretFor } from '../services/webhookDispatcher.ts';
 import type { WebhookEndpointLike } from '../services/webhookDispatcher.ts';
 import { contactImportRequestSchema } from '../services/contactImport.ts';
+import { decryptComplianceRequestRow, encryptPiiField } from '../services/piiFieldEncryption.ts';
 import { mintEmailVerificationToken } from '../services/localAuth.ts';
 import { requireRole, type AuthedRequest } from '../middleware/auth.ts';
 import { appendAuditEvent } from '../services/audit.ts';
@@ -1627,7 +1628,7 @@ export function createEnterpriseRouter(): Router {
         controls,
         frameworks,
         subprocessors: SUBPROCESSORS,
-        requests,
+        requests: requests.map(decryptComplianceRequestRow),
         notice: 'Self-assessment readiness tracker only. Tessera does not claim independent third-party SOC 2, ISO 27001, or regulatory certification.',
       });
     } catch {
@@ -1727,16 +1728,18 @@ export function createEnterpriseRouter(): Router {
         return;
       }
       const [org] = await db.select({ name: s.organizations.name }).from(s.organizations).where(eq(s.organizations.id, actor.organizationId));
+      const complianceRequestId = `creq_${crypto.randomBytes(6).toString('hex')}`;
       const [created] = await db
         .insert(s.complianceRequests)
         .values({
-          id: `creq_${crypto.randomBytes(6).toString('hex')}`,
+          id: complianceRequestId,
           organizationId: actor.organizationId,
           requestType: parsed.data.requestType,
           requesterName: actor.displayName,
           requesterEmail: actor.email,
           companyName: org?.name || '',
-          notes: parsed.data.notes,
+          // notes is encrypted at rest; AAD binds to the compliance request row id.
+          notes: encryptPiiField('complianceRequest.notes', complianceRequestId, parsed.data.notes),
           status: 'received',
           isDemo: actor.isSandbox,
         })
@@ -1772,7 +1775,7 @@ export function createEnterpriseRouter(): Router {
         correlationId: req.correlationId,
         isDemo: actor.isSandbox,
       }).catch((e) => console.error('Compliance request audit insert failed:', e instanceof Error ? e.message : e));
-      res.status(201).json({ request: created });
+      res.status(201).json({ request: decryptComplianceRequestRow(created) });
     } catch {
       res.status(500).json({ error: 'Unable to create compliance request.' });
     }
@@ -1804,7 +1807,7 @@ export function createEnterpriseRouter(): Router {
           ),
         )
         .returning();
-      res.json({ request: updated });
+      res.json({ request: decryptComplianceRequestRow(updated) });
     } catch {
       res.status(500).json({ error: 'Unable to update request.' });
     }
