@@ -333,12 +333,13 @@ export async function incrementUsage(
   delta: number = 1,
   _periodLabel: string = currentPeriodLabel(),
   actorUserId?: string | null,
+  idempotencyKey?: string | null,
 ): Promise<number> {
   const reservation = await recordUsage({
     organizationId,
     featureKey: metricKey,
     quantity: delta,
-    idempotencyKey: `legacy:${organizationId}:${metricKey}:${crypto.randomUUID()}`,
+    idempotencyKey: idempotencyKey?.trim() || `legacy:${organizationId}:${metricKey}:${crypto.randomUUID()}`,
     billable: true,
     actorUserId,
   });
@@ -346,9 +347,16 @@ export async function incrementUsage(
 }
 
 /** Atomically consumes quota or sends a 402 before the caller reports success. */
-export async function consumeUsage(res: JsonRes, organizationId: string, metricKey: UsageMetricKey, delta: number = 1, actorUserId?: string | null): Promise<boolean> {
+export async function consumeUsage(
+  res: JsonRes,
+  organizationId: string,
+  metricKey: UsageMetricKey,
+  delta: number = 1,
+  actorUserId?: string | null,
+  idempotencyKey?: string | null,
+): Promise<boolean> {
   try {
-    await incrementUsage(organizationId, metricKey, delta, undefined, actorUserId);
+    await incrementUsage(organizationId, metricKey, delta, undefined, actorUserId, idempotencyKey);
     return true;
   } catch (err) {
     if (err instanceof UsageLimitError) {

@@ -99,11 +99,18 @@ export async function seedDemoWorkspace(forceReset = false): Promise<void> {
   }
 
   if (forceReset && existing.length > 0) {
-    // Delete demo orgs; cascading FKs remove all child rows cleanly
+    // Delete demo orgs; cascading FKs remove all child rows cleanly. The org
+    // delete cascades into the immutable financial/usage tables, so the org
+    // deletes run in one transaction that opts into the role-gated demo-reset
+    // trigger bypass (migration 20270130_demo_reset_bypass). set_config(...,true)
+    // is transaction-local and never persists to the session.
     await db.delete(s.contactRequests).where(eq(s.contactRequests.isDemo, true));
     await db.delete(s.complianceRequests).where(eq(s.complianceRequests.isDemo, true));
-    await db.delete(s.organizations).where(eq(s.organizations.id, DEMO_ORG_ID));
-    await db.delete(s.organizations).where(eq(s.organizations.id, DEMO_ORG_SECONDARY_ID));
+    await db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT set_config('app.demo_reset', 'on', true)`);
+      await tx.delete(s.organizations).where(eq(s.organizations.id, DEMO_ORG_ID));
+      await tx.delete(s.organizations).where(eq(s.organizations.id, DEMO_ORG_SECONDARY_ID));
+    });
     await db.delete(s.users).where(eq(s.users.id, DEMO_USER_ID));
     await db.delete(s.users).where(eq(s.users.id, DEMO_COLLEAGUE_ID));
     await db.delete(s.users).where(eq(s.users.id, DEMO_HELIOS_USER_ID));

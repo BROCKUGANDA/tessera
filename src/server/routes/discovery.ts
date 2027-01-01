@@ -187,9 +187,8 @@ export function createDiscoveryRouter(): Router {
         });
 
       const ordered = q ? rankDiscoveryQuery(q, items) : items;
-      if (ordered.length > 0) {
-        if (!(await consumeUsage(res, actor.organizationId, 'discovery_runs', 1, actor.userId))) return;
-      }
+      // Browsing/searching the discovery lens is a read and is intentionally NOT
+      // metered: an explicit POST /discover/run is the billable discovery action.
       const pageItems = ordered.slice(page.offset, page.offset + page.limit);
       res.json({
         mode,
@@ -358,6 +357,18 @@ export function createDiscoveryRouter(): Router {
         evaluated.push({ person: p, company: co, paths, freshnessDays, evaluation: ev, connectorId: paths[0]?.connectorId ?? null });
       }
 
+      // Load existing candidates BEFORE ranking: the novelty signal inside the
+      // rankCandidates mapper reads `existingByPerson`, and the weekly cap uses
+      // `weeklyCount`. Declaring these after the mapper was a temporal-dead-zone
+      // ReferenceError that crashed serendipity runs with eligible candidates.
+      const existingRows = await db
+        .select({ id: s.matchCandidates.id, personId: s.matchCandidates.personId, status: s.matchCandidates.status, createdAt: s.matchCandidates.createdAt })
+        .from(s.matchCandidates)
+        .where(and(eq(s.matchCandidates.organizationId, actor.organizationId), eq(s.matchCandidates.intentId, intent.id)));
+      const existingByPerson = new Map(existingRows.map((r) => [r.personId, r]));
+      const weeklyCount = existingRows.filter((r) => r.createdAt.getTime() >= now - 7 * 86_400_000).length;
+      let remainingNew = Math.max(0, intent.maxWeeklyRecommendations - weeklyCount);
+
       const priority = (intent.priority as 'high' | 'medium' | 'low') ?? 'medium';
       const ranked = rankCandidates(
         evaluated.map((item) => ({
@@ -399,14 +410,6 @@ export function createDiscoveryRouter(): Router {
           const rb = rankByPerson.get(b.person.id);
           return (rb?.rankScore ?? 0) - (ra?.rankScore ?? 0) || b.evaluation.compositeScore - a.evaluation.compositeScore || a.person.id.localeCompare(b.person.id);
         });
-
-      const existingRows = await db
-        .select({ id: s.matchCandidates.id, personId: s.matchCandidates.personId, status: s.matchCandidates.status, createdAt: s.matchCandidates.createdAt })
-        .from(s.matchCandidates)
-        .where(and(eq(s.matchCandidates.organizationId, actor.organizationId), eq(s.matchCandidates.intentId, intent.id)));
-      const existingByPerson = new Map(existingRows.map((r) => [r.personId, r]));
-      const weeklyCount = existingRows.filter((r) => r.createdAt.getTime() >= now - 7 * 86_400_000).length;
-      let remainingNew = Math.max(0, intent.maxWeeklyRecommendations - weeklyCount);
 
       let createdOrUpdated = 0;
       for (const item of orderedItems) {
@@ -486,7 +489,9 @@ export function createDiscoveryRouter(): Router {
         correlationId: req.correlationId,
         isDemo: actor.isSandbox,
       });
-      if (!(await consumeUsage(res, actor.organizationId, 'discovery_runs', 1, actor.userId))) return;
+      // One billable run per persisted discovery_runs row; the stable key makes
+      // a retried charge for the same run idempotent at the usage_events boundary.
+      if (!(await consumeUsage(res, actor.organizationId, 'discovery_runs', 1, actor.userId, `discovery-run:${runId}`))) return;
 
       res.json({ run, candidatesFound: createdOrUpdated, suppressedCount });
     } catch (err) {

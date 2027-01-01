@@ -1,4 +1,3 @@
-import crypto from 'node:crypto';
 import { Router } from 'express';
 import { createSafeRouter } from '../middleware/safeRouter.ts';
 import { z } from 'zod';
@@ -12,6 +11,8 @@ import {
   computePortfolioCoverage,
   createPortfolio,
   deletePortfolio,
+  listPortfolioItems,
+  listPortfolioOptions,
   listPortfolios,
   removePortfolioItem,
   updatePortfolio,
@@ -34,8 +35,39 @@ export function createBusinessRouter(): Router {
     try {
       const rows = await listPortfolios(req.actor!.organizationId);
       res.json({ portfolios: rows });
-    } catch {
+    } catch (err) {
+      console.error('[business] GET /portfolios failed:', err instanceof Error ? err.message : err);
       res.status(500).json({ error: 'Unable to load portfolios.' });
+    }
+  });
+
+  // Reference data for the "add item" picker across all four supported types.
+  router.get('/portfolios/options', async (req: AuthedRequest, res) => {
+    try {
+      const options = await listPortfolioOptions(req.actor!.organizationId);
+      res.json({ options });
+    } catch (err) {
+      console.error('[business] GET /portfolios/options failed:', err instanceof Error ? err.message : err);
+      res.status(500).json({ error: 'Unable to load portfolio options.' });
+    }
+  });
+
+  router.get('/portfolios/:id/items', async (req: AuthedRequest, res) => {
+    try {
+      const params = z.object({ id: idParam }).safeParse(req.params);
+      if (!params.success) {
+        res.status(400).json({ error: firstFieldMessage(params.error, 'Invalid portfolio.') });
+        return;
+      }
+      const items = await listPortfolioItems(req.actor!, params.data.id);
+      if (items === null) {
+        res.status(404).json({ error: 'Portfolio not found.' });
+        return;
+      }
+      res.json({ items });
+    } catch (err) {
+      console.error('[business] GET /portfolios/:id/items failed:', err instanceof Error ? err.message : err);
+      res.status(500).json({ error: 'Unable to load portfolio items.' });
     }
   });
 
@@ -69,7 +101,8 @@ export function createBusinessRouter(): Router {
         isDemo: actor.isSandbox,
       });
       res.status(201).json({ portfolio });
-    } catch {
+    } catch (err) {
+      console.error('[business] request failed:', err instanceof Error ? err.message : err);
       res.status(500).json({ error: 'Unable to create portfolio.' });
     }
   });
@@ -113,7 +146,8 @@ export function createBusinessRouter(): Router {
         isDemo: actor.isSandbox,
       });
       res.json({ portfolio: updated });
-    } catch {
+    } catch (err) {
+      console.error('[business] request failed:', err instanceof Error ? err.message : err);
       res.status(500).json({ error: 'Unable to update portfolio.' });
     }
   });
@@ -147,7 +181,8 @@ export function createBusinessRouter(): Router {
         isDemo: actor.isSandbox,
       });
       res.json({ ok: true });
-    } catch {
+    } catch (err) {
+      console.error('[business] request failed:', err instanceof Error ? err.message : err);
       res.status(500).json({ error: 'Unable to delete portfolio.' });
     }
   });
@@ -191,7 +226,8 @@ export function createBusinessRouter(): Router {
         isDemo: actor.isSandbox,
       });
       res.status(result.duplicate ? 200 : 201).json({ item: result.item, duplicate: result.duplicate });
-    } catch {
+    } catch (err) {
+      console.error('[business] request failed:', err instanceof Error ? err.message : err);
       res.status(500).json({ error: 'Unable to add portfolio item.' });
     }
   });
@@ -221,7 +257,8 @@ export function createBusinessRouter(): Router {
         isDemo: actor.isSandbox,
       });
       res.json({ ok: true });
-    } catch {
+    } catch (err) {
+      console.error('[business] request failed:', err instanceof Error ? err.message : err);
       res.status(500).json({ error: 'Unable to remove portfolio item.' });
     }
   });
@@ -239,7 +276,8 @@ export function createBusinessRouter(): Router {
         return;
       }
       res.json({ coverage });
-    } catch {
+    } catch (err) {
+      console.error('[business] request failed:', err instanceof Error ? err.message : err);
       res.status(500).json({ error: 'Unable to compute portfolio coverage.' });
     }
   });
@@ -249,7 +287,8 @@ export function createBusinessRouter(): Router {
     try {
       const reports = await listOrgAbuseReports(req.actor!.organizationId);
       res.json({ reports });
-    } catch {
+    } catch (err) {
+      console.error('[business] request failed:', err instanceof Error ? err.message : err);
       res.status(500).json({ error: 'Unable to load abuse reports.' });
     }
   });
@@ -282,7 +321,8 @@ export function createBusinessRouter(): Router {
         isDemo: actor.isSandbox,
       });
       res.status(201).json({ report });
-    } catch {
+    } catch (err) {
+      console.error('[business] request failed:', err instanceof Error ? err.message : err);
       res.status(500).json({ error: 'Unable to create abuse report.' });
     }
   });
@@ -300,7 +340,8 @@ export function createBusinessRouter(): Router {
       }
       const reports = await platformQuery(() => listPlatformAbuseReports(parsed.data));
       res.json({ reports });
-    } catch {
+    } catch (err) {
+      console.error('[business] request failed:', err instanceof Error ? err.message : err);
       res.status(500).json({ error: 'Unable to load abuse reports.' });
     }
   });
@@ -340,13 +381,11 @@ export function createBusinessRouter(): Router {
         isDemo: actor.isSandbox,
       });
       res.json({ report: result.report, suppressionCreated: result.suppressionCreated });
-    } catch {
+    } catch (err) {
+      console.error('[business] request failed:', err instanceof Error ? err.message : err);
       res.status(500).json({ error: 'Unable to update abuse report.' });
     }
   });
-
-  // Reference crypto so id generators in services keep a single convention.
-  void crypto;
 
   return router;
 }

@@ -141,6 +141,7 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
   const role = actor?.role;
   const bannerUpgrade = Boolean(billingAccess?.bannerUpgrade && !actor?.isSandbox);
   const bannerTrialExpired = bannerUpgrade && billingAccess?.subscriptionStatus !== 'past_due';
+  const bannerReadOnly = Boolean(billingAccess?.readOnly && !actor?.isSandbox);
   const isOrgAdmin = role === 'org_admin' || role === 'platform_admin';
   const isPlatformAdmin = role === 'platform_admin' || actor?.platformRole === 'platform_admin';
   const isExternal = role === 'external_participant';
@@ -454,6 +455,28 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
               </Link>
             ) : (
               <span className="shrink-0 text-ink-muted">Ask your workspace admin</span>
+            )}
+          </div>
+        ) : null}
+
+        {bannerReadOnly ? (
+          <div
+            role="status"
+            className="flex flex-wrap items-center justify-between gap-3 border-b border-line-strong bg-surface-muted px-4 py-2 text-xs text-ink sm:text-sm"
+          >
+            <span className="flex items-center gap-2">
+              <Lock className="h-3.5 w-3.5 shrink-0 text-ink-muted" aria-hidden="true" />
+              <span>
+                Read-only mode — this workspace&apos;s subscription is paused. You can view and export data, but
+                changes are disabled until billing resumes.
+              </span>
+            </span>
+            {canBill ? (
+              <Link to="/org/billing" className="shrink-0 font-medium text-accent underline">
+                Resume billing
+              </Link>
+            ) : (
+              <span className="shrink-0 text-ink-muted">Ask your workspace admin to resume</span>
             )}
           </div>
         ) : null}
