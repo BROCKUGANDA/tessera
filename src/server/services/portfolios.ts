@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { and, eq } from 'drizzle-orm';
+import { and, desc, eq, inArray } from 'drizzle-orm';
 import { db } from '../../db/index.ts';
 import * as s from '../../db/schema.ts';
 import type { AuthActor } from '../middleware/auth.ts';
@@ -205,18 +205,26 @@ export async function computePortfolioCoverage(actor: AuthActor, portfolioId: st
   const companies = await db.select().from(s.companies).where(eq(s.companies.organizationId, actor.organizationId));
   const peopleMap = new Map(people.map((p) => [p.id, p]));
   const companiesMap = new Map(companies.map((c) => [c.id, c]));
+  const bucket = (value: string | null | undefined): string => {
+    const normalized = (value ?? '').trim();
+    return normalized || 'Unspecified';
+  };
   for (const id of itemIds('person')) {
     const person = peopleMap.get(id);
     if (!person) continue;
     personIds.push(id);
-    industryCounts.set(person.industry, (industryCounts.get(person.industry) ?? 0) + 1);
-    regionCounts.set(person.region, (regionCounts.get(person.region) ?? 0) + 1);
+    const industry = bucket(person.industry);
+    const region = bucket(person.region);
+    industryCounts.set(industry, (industryCounts.get(industry) ?? 0) + 1);
+    regionCounts.set(region, (regionCounts.get(region) ?? 0) + 1);
   }
   for (const id of itemIds('company')) {
     const company = companiesMap.get(id);
     if (!company) continue;
-    industryCounts.set(company.industry, (industryCounts.get(company.industry) ?? 0) + 1);
-    regionCounts.set(company.region, (regionCounts.get(company.region) ?? 0) + 1);
+    const industry = bucket(company.industry);
+    const region = bucket(company.region);
+    industryCounts.set(industry, (industryCounts.get(industry) ?? 0) + 1);
+    regionCounts.set(region, (regionCounts.get(region) ?? 0) + 1);
   }
 
   const graph = await loadActorGraph(actor);
@@ -257,5 +265,138 @@ export async function computePortfolioCoverage(actor: AuthActor, portfolioId: st
     regions: [...regionCounts.entries()].map(([value, count]) => ({ value, count })).sort((a, b) => b.count - a.count || a.value.localeCompare(b.value)),
     warmPaths: { connected, viaConnector, none },
     gapAnalysis,
+  };
+}
+
+export interface PortfolioItemView {
+  id: string;
+  itemType: PortfolioItemType;
+  itemId: string;
+  notes: string;
+  createdAt: Date;
+  label: string;
+  secondary: string;
+}
+
+/** Lists a portfolio's items with resolved human-readable labels. */
+export async function listPortfolioItems(actor: AuthActor, portfolioId: string): Promise<PortfolioItemView[] | null> {
+  const [portfolio] = await db
+    .select({ id: s.portfolios.id })
+    .from(s.portfolios)
+    .where(and(eq(s.portfolios.id, portfolioId), eq(s.portfolios.organizationId, actor.organizationId)))
+    .limit(1);
+  if (!portfolio) return null;
+
+  const items = await db
+    .select()
+    .from(s.portfolioItems)
+    .where(and(eq(s.portfolioItems.portfolioId, portfolioId), eq(s.portfolioItems.organizationId, actor.organizationId)))
+    .orderBy(desc(s.portfolioItems.createdAt));
+
+  const idsOfType = (type: PortfolioItemType) => items.filter((i) => i.itemType === type).map((i) => i.itemId);
+  const personIds = idsOfType('person');
+  const companyIds = idsOfType('company');
+  const opportunityIds = idsOfType('opportunity');
+  const relationshipIds = idsOfType('relationship');
+
+  const [people, companies, opportunities, relationships] = await Promise.all([
+    personIds.length ? db.select({ id: s.people.id, fullName: s.people.fullName, title: s.people.title }).from(s.people).where(inArray(s.people.id, personIds)) : [],
+    companyIds.length ? db.select({ id: s.companies.id, name: s.companies.name, industry: s.companies.industry }).from(s.companies).where(inArray(s.companies.id, companyIds)) : [],
+    opportunityIds.length ? db.select({ id: s.opportunities.id, title: s.opportunities.title }).from(s.opportunities).where(inArray(s.opportunities.id, opportunityIds)) : [],
+    relationshipIds.length
+      ? db
+          .select({ id: s.relationships.id, fromPersonId: s.relationships.fromPersonId, toPersonId: s.relationships.toPersonId })
+          .from(s.relationships)
+          .where(inArray(s.relationships.id, relationshipIds))
+      : [],
+  ]);
+
+  const relationshipPersonIds = Array.from(new Set(relationships.flatMap((r) => [r.fromPersonId, r.toPersonId])));
+  const relationshipPeople = relationshipPersonIds.length
+    ? await db.select({ id: s.people.id, fullName: s.people.fullName }).from(s.people).where(inArray(s.people.id, relationshipPersonIds))
+    : [];
+
+  const personMap = new Map(people.map((p) => [p.id, p]));
+  const companyMap = new Map(companies.map((c) => [c.id, c]));
+  const opportunityMap = new Map(opportunities.map((o) => [o.id, o]));
+  const relationshipMap = new Map(relationships.map((r) => [r.id, r]));
+  const relationshipPersonMap = new Map(relationshipPeople.map((p) => [p.id, p.fullName]));
+
+  return items.map((item) => {
+    let label = 'Unknown item';
+    let secondary = '';
+    if (item.itemType === 'person') {
+      const person = personMap.get(item.itemId);
+      label = person?.fullName ?? 'Unknown person';
+      secondary = person?.title ?? '';
+    } else if (item.itemType === 'company') {
+      const company = companyMap.get(item.itemId);
+      label = company?.name ?? 'Unknown company';
+      secondary = company?.industry ?? '';
+    } else if (item.itemType === 'opportunity') {
+      label = opportunityMap.get(item.itemId)?.title ?? 'Unknown opportunity';
+    } else {
+      const relationship = relationshipMap.get(item.itemId);
+      if (relationship) {
+        const from = relationshipPersonMap.get(relationship.fromPersonId) ?? 'Unknown';
+        const to = relationshipPersonMap.get(relationship.toPersonId) ?? 'Unknown';
+        label = `${from} ↔ ${to}`;
+      } else {
+        label = 'Unknown relationship';
+      }
+    }
+    return {
+      id: item.id,
+      itemType: item.itemType as PortfolioItemType,
+      itemId: item.itemId,
+      notes: item.notes,
+      createdAt: item.createdAt,
+      label,
+      secondary,
+    };
+  });
+}
+
+export interface PortfolioOptions {
+  people: Array<{ id: string; label: string }>;
+  companies: Array<{ id: string; label: string }>;
+  opportunities: Array<{ id: string; label: string }>;
+  relationships: Array<{ id: string; label: string }>;
+}
+
+/** Candidate records a portfolio can reference, scoped to the tenant. */
+export async function listPortfolioOptions(organizationId: string): Promise<PortfolioOptions> {
+  const [peopleRows, companies, opportunities, relationships] = await Promise.all([
+    db
+      .select({ id: s.people.id, fullName: s.people.fullName, visibilityScope: s.people.visibilityScope })
+      .from(s.people)
+      .where(eq(s.people.organizationId, organizationId))
+      .limit(300),
+    db.select({ id: s.companies.id, name: s.companies.name }).from(s.companies).where(eq(s.companies.organizationId, organizationId)).limit(300),
+    db.select({ id: s.opportunities.id, title: s.opportunities.title }).from(s.opportunities).where(eq(s.opportunities.organizationId, organizationId)).limit(300),
+    db
+      .select({ id: s.relationships.id, fromPersonId: s.relationships.fromPersonId, toPersonId: s.relationships.toPersonId })
+      .from(s.relationships)
+      .where(eq(s.relationships.organizationId, organizationId))
+      .limit(300),
+  ]);
+
+  const relationshipPersonIds = Array.from(new Set(relationships.flatMap((r) => [r.fromPersonId, r.toPersonId])));
+  const relationshipPeople = relationshipPersonIds.length
+    ? await db.select({ id: s.people.id, fullName: s.people.fullName }).from(s.people).where(inArray(s.people.id, relationshipPersonIds))
+    : [];
+  const nameMap = new Map(relationshipPeople.map((p) => [p.id, p.fullName]));
+
+  return {
+    // Never offer records that cannot be added (agent-private or hard-blocked).
+    people: peopleRows
+      .filter((p) => p.visibilityScope !== 'private_agent' && p.visibilityScope !== 'never_match')
+      .map((p) => ({ id: p.id, label: p.fullName })),
+    companies: companies.map((c) => ({ id: c.id, label: c.name })),
+    opportunities: opportunities.map((o) => ({ id: o.id, label: o.title })),
+    relationships: relationships.map((r) => ({
+      id: r.id,
+      label: `${nameMap.get(r.fromPersonId) ?? 'Unknown'} ↔ ${nameMap.get(r.toPersonId) ?? 'Unknown'}`,
+    })),
   };
 }

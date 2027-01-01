@@ -232,6 +232,9 @@ export function createCoreRouter(): Router {
               ? false
               : subscriptionStatus === 'past_due' || trialExpired(subRow),
           upgradeRequired: !keepsAccess,
+          // Paused workspaces retain read/export access but cannot mutate; the
+          // shell uses this to show a persistent read-only/resume banner.
+          readOnly: subscriptionStatus === 'paused',
           effectivePlanKey: resolvedEntitlements?.planKey ?? null,
           featureAccess: resolvedEntitlements
             ? buildFeatureAccessMap(

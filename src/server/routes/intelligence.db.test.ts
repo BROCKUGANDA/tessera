@@ -168,6 +168,11 @@ test('intelligence engines: discovery constraints/ranking/feedback, paths, healt
     const explainCount = await pool.query(`SELECT count(*)::int AS c FROM match_explanations WHERE match_id = $1`, [matchId]);
     assert.equal(explainCount.rows[0].c, 9, 'explanations replaced, not duplicated');
 
+    // 2b. Serendipity mode must complete (regression: temporal-dead-zone read of
+    // existingByPerson inside the ranking mapper crashed the run with a 500).
+    const serendipity = await call('/discover/run', 'POST', 'admin', { intentId, mode: 'serendipity' });
+    assert.equal(serendipity.status, 200, `serendipity run: ${JSON.stringify(serendipity.body)}`);
+
     // 3. Feedback loop: repeated negatives create suppression and discovery excludes the person
     const fb1 = await call(`/matches/${matchId}/feedback`, 'POST', 'admin', { verdict: 'not_relevant' });
     assert.equal(fb1.status, 200, `feedback 1: ${JSON.stringify(fb1.body)}`);
@@ -190,6 +195,27 @@ test('intelligence engines: discovery constraints/ranking/feedback, paths, healt
     );
     const discoverOrg = await call('/discover?mode=intent', 'GET', 'admin');
     assert.ok(!((discoverOrg.body.results as Array<{ id: string }>) || []).some((r) => r.id === p3), 'org-level suppression hides person');
+
+    // 4b. Browsing GET /discover is a read and writes no usage events; an explicit
+    // run is metered exactly once under a stable per-run idempotency key.
+    const usageCount = async () =>
+      pool.query<{ c: number }>(
+        `SELECT count(*)::int AS c FROM usage_events WHERE organization_id = $1 AND feature_key = 'discovery_runs'`,
+        [orgId],
+      );
+    const beforeBrowsing = (await usageCount()).rows[0]!.c;
+    await call('/discover?mode=relationship', 'GET', 'admin');
+    await call('/discover?mode=serendipity', 'GET', 'admin');
+    const afterBrowsing = (await usageCount()).rows[0]!.c;
+    assert.equal(afterBrowsing, beforeBrowsing, 'GET /discover browsing must not be metered');
+    const meteredRun = await call('/discover/run', 'POST', 'admin', { intentId, mode: 'intent' });
+    assert.equal(meteredRun.status, 200, `metered run: ${JSON.stringify(meteredRun.body)}`);
+    const meteredRunId = String((meteredRun.body.run as { id: string }).id);
+    const keyedEvents = await pool.query(
+      `SELECT count(*)::int AS c FROM usage_events WHERE organization_id = $1 AND feature_key = 'discovery_runs' AND idempotency_key = $2`,
+      [orgId, `discovery-run:${meteredRunId}`],
+    );
+    assert.equal(keyedEvents.rows[0]!.c, 1, 'exactly one usage event keyed to the run id');
 
     // 5. Network paths use graph engine + persist relationship_paths
     const pathRes = await call(`/network/paths/${p2}`, 'GET', 'admin');
@@ -227,6 +253,23 @@ test('intelligence engines: discovery constraints/ranking/feedback, paths, healt
     const cov = coverage.body.coverage as { totalItems: number; industries: Array<{ value: string }> };
     assert.equal(cov.totalItems, 1);
     assert.ok(cov.industries.some((i) => i.value === 'Climate Tech'));
+
+    // 7b. Options picker, items list with labels, rename, and item removal
+    const optionsRes = await call('/portfolios/options', 'GET', 'admin');
+    assert.equal(optionsRes.status, 200, `options: ${JSON.stringify(optionsRes.body)}`);
+    assert.ok(((optionsRes.body.options as { people: unknown[] }).people ?? []).length >= 1, 'people options returned');
+    const itemsRes = await call(`/portfolios/${portfolioId}/items`, 'GET', 'admin');
+    assert.equal(itemsRes.status, 200, `items: ${JSON.stringify(itemsRes.body)}`);
+    const portfolioItems = itemsRes.body.items as Array<{ id: string; label: string }>;
+    assert.equal(portfolioItems.length, 1);
+    assert.ok(portfolioItems[0]!.label.length > 0, 'item label resolved');
+    const renameRes = await call(`/portfolios/${portfolioId}`, 'PATCH', 'admin', { name: 'Climate Coverage II' });
+    assert.equal(renameRes.status, 200, `rename: ${JSON.stringify(renameRes.body)}`);
+    assert.equal((renameRes.body.portfolio as { name: string }).name, 'Climate Coverage II');
+    const removeItemRes = await call(`/portfolios/${portfolioId}/items/${portfolioItems[0]!.id}`, 'DELETE', 'admin');
+    assert.equal(removeItemRes.status, 200, `remove item: ${JSON.stringify(removeItemRes.body)}`);
+    const itemsAfter = await call(`/portfolios/${portfolioId}/items`, 'GET', 'admin');
+    assert.equal(((itemsAfter.body.items as unknown[]) ?? []).length, 0);
 
     // 8. Abuse report create → platform triage → resolve creates suppression
     const abuse = await call('/org/abuse-reports', 'POST', 'admin', { targetType: 'person', targetRef: p2, category: 'harassment', severity: 'high', summary: 'Repeated unsolicited contact' });

@@ -49,11 +49,13 @@ function isExempt(url: string, method: string): boolean {
  * keeps access right now (paid active, past_due inside its retry window,
  * non-renewing paid period, or trialing). An expired trial remains usable on
  * Free entitlements; cancelled subscriptions and failed renewals beyond grace
- * are blocked until the tenant holds an active subscription again. Sandbox
- * previews and platform operations are exempt; /me, billing/checkout, webhooks,
- * public and health stay reachable so a locked-out tenant can still upgrade.
- * Read-only /api/v1/org reads and the support route (/api/v1/org/support,
- * available to every workspace member) remain reachable while locked out.
+ * are blocked until the tenant holds an active subscription again. A paused
+ * subscription retains read/export access: safe (GET/HEAD/OPTIONS) requests
+ * pass while mutations receive 403 SUBSCRIPTION_PAUSED. Sandbox previews and
+ * platform operations are exempt; /me, billing/checkout, webhooks, public and
+ * health stay reachable so a locked-out tenant can still upgrade. Read-only
+ * /api/v1/org reads and the support route (/api/v1/org/support, available to
+ * every workspace member) remain reachable while locked out.
  */
 export function subscriptionAccessGate(req: AuthedRequest, res: Response, next: NextFunction): void {
   const actor = req.actor;
@@ -73,11 +75,21 @@ export function subscriptionAccessGate(req: AuthedRequest, res: Response, next: 
   void (async () => {
     try {
       const sub = await tenantSubscriptionRow(actor.organizationId);
+      const method = (req.method || 'GET').toUpperCase();
+      const isReadOnlyRequest = method === 'GET' || method === 'HEAD' || method === 'OPTIONS';
       if (subscriptionAllowsWrites(sub)) {
         next();
         return;
       }
       if (subscriptionKeepsAccess(sub)) {
+        // `keepsAccess && !allowsWrites` is the paused/retained state. The domain
+        // contract keeps read/export access for such workspaces, so safe methods
+        // pass and only mutations are refused. Without this, paused tenants saw
+        // every main screen 403 while /me reported no upgrade wall.
+        if (isReadOnlyRequest) {
+          next();
+          return;
+        }
         res.status(403).json({
           error: upgradeRequiredMessage(sub),
           code: 'SUBSCRIPTION_PAUSED',

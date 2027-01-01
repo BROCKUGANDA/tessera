@@ -75,6 +75,8 @@ export interface BillingAccess {
   keepsAccess: boolean;
   bannerUpgrade: boolean;
   upgradeRequired: boolean;
+  /** True when billing retains read access but blocks writes (paused). */
+  readOnly?: boolean;
   effectivePlanKey?: string | null;
   featureAccess?: PlanFeatureAccess | null;
 }
@@ -403,6 +405,25 @@ export interface PortfolioCoverage {
   regions: Array<{ value: string; count: number }>;
   warmPaths: { connected: number; viaConnector: number; none: number };
   gapAnalysis: Array<{ intentId: string; title: string; missingIndustries: string[]; missingRegions: string[] }>;
+}
+
+export type PortfolioItemType = 'person' | 'company' | 'opportunity' | 'relationship';
+
+export interface PortfolioItem {
+  id: string;
+  itemType: PortfolioItemType;
+  itemId: string;
+  notes: string;
+  createdAt: string;
+  label: string;
+  secondary: string;
+}
+
+export interface PortfolioOptions {
+  people: Array<{ id: string; label: string }>;
+  companies: Array<{ id: string; label: string }>;
+  opportunities: Array<{ id: string; label: string }>;
+  relationships: Array<{ id: string; label: string }>;
 }
 
 export interface AbuseReport {

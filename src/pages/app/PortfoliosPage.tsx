@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { apiJson } from '../../lib/firebase';
-import type { Portfolio, PortfolioCoverage } from '../../lib/types';
+import type {
+  Portfolio,
+  PortfolioCoverage,
+  PortfolioItem,
+  PortfolioItemType,
+  PortfolioOptions,
+} from '../../lib/types';
 import {
   Alert,
   Button,
@@ -14,7 +20,21 @@ import {
   useToast,
 } from '../../components/ui';
 
-type Option = { id: string; label: string };
+const ITEM_TYPES: Array<{ value: PortfolioItemType; label: string }> = [
+  { value: 'person', label: 'Person' },
+  { value: 'company', label: 'Company' },
+  { value: 'opportunity', label: 'Opportunity' },
+  { value: 'relationship', label: 'Relationship' },
+];
+
+const TYPE_LABEL: Record<PortfolioItemType, string> = {
+  person: 'Person',
+  company: 'Company',
+  opportunity: 'Opportunity',
+  relationship: 'Relationship',
+};
+
+const EMPTY_OPTIONS: PortfolioOptions = { people: [], companies: [], opportunities: [], relationships: [] };
 
 export function PortfoliosPage() {
   const { pushToast } = useToast();
@@ -24,53 +44,76 @@ export function PortfoliosPage() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [coverage, setCoverage] = useState<PortfolioCoverage | null>(null);
   const [coverageLoading, setCoverageLoading] = useState(false);
+  const [coverageError, setCoverageError] = useState<string | null>(null);
+  const [items, setItems] = useState<PortfolioItem[]>([]);
+  const [itemsLoading, setItemsLoading] = useState(false);
+  const [options, setOptions] = useState<PortfolioOptions>(EMPTY_OPTIONS);
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [busy, setBusy] = useState<string | null>(null);
-  const [itemType, setItemType] = useState<'person' | 'opportunity'>('person');
+  const [itemType, setItemType] = useState<PortfolioItemType>('person');
   const [itemId, setItemId] = useState('');
-  const [personOptions, setPersonOptions] = useState<Option[]>([]);
-  const [opportunityOptions, setOpportunityOptions] = useState<Option[]>([]);
+  const [editing, setEditing] = useState(false);
+  const [editName, setEditName] = useState('');
+  const [editDescription, setEditDescription] = useState('');
 
+  // Stable loader: selection is updated functionally so changing the selected
+  // portfolio does not recreate this callback and retrigger the mount effect
+  // (the previous [selectedId] dependency caused a refetch + skeleton flash on
+  // every selection and a double fetch on mount).
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
       const res = await apiJson<{ portfolios: Portfolio[] }>('/api/v1/portfolios');
       setPortfolios(res.portfolios);
-      if (!selectedId && res.portfolios[0]) setSelectedId(res.portfolios[0].id);
+      setSelectedId((current) => current ?? res.portfolios[0]?.id ?? null);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load portfolios.');
     } finally {
       setLoading(false);
     }
-  }, [selectedId]);
-
-  const loadCoverage = useCallback(async (id: string) => {
-    setCoverageLoading(true);
-    try {
-      const res = await apiJson<{ coverage: PortfolioCoverage }>(`/api/v1/portfolios/${encodeURIComponent(id)}/coverage`);
-      setCoverage(res.coverage);
-    } catch (err) {
-      setCoverage(null);
-      pushToast(err instanceof Error ? err.message : 'Unable to compute coverage.', 'danger');
-    } finally {
-      setCoverageLoading(false);
-    }
-  }, [pushToast]);
+  }, []);
 
   const loadOptions = useCallback(async () => {
     try {
-      const [network, opportunities] = await Promise.all([
-        apiJson<{ nodes: Array<{ id: string; label: string; nodeKind: string }> }>('/api/v1/network?mode=organizational'),
-        apiJson<{ opportunities: Array<{ id: string; title: string }> }>('/api/v1/opportunities'),
-      ]);
-      setPersonOptions(
-        network.nodes.filter((n) => n.nodeKind === 'person').map((n) => ({ id: n.id, label: n.label })),
-      );
-      setOpportunityOptions(opportunities.opportunities.map((o) => ({ id: o.id, label: o.title })));
+      const res = await apiJson<{ options: PortfolioOptions }>('/api/v1/portfolios/options');
+      setOptions(res.options ?? EMPTY_OPTIONS);
     } catch {
-      /* option lists are optional for the page */
+      /* Picker options are optional; the add form still shows empty states. */
+    }
+  }, []);
+
+  const loadCoverage = useCallback(
+    async (id: string) => {
+      setCoverageLoading(true);
+      setCoverageError(null);
+      try {
+        const res = await apiJson<{ coverage: PortfolioCoverage }>(
+          `/api/v1/portfolios/${encodeURIComponent(id)}/coverage`,
+        );
+        setCoverage(res.coverage);
+      } catch (err) {
+        setCoverage(null);
+        setCoverageError(err instanceof Error ? err.message : 'Unable to compute coverage.');
+      } finally {
+        setCoverageLoading(false);
+      }
+    },
+    [],
+  );
+
+  const loadItems = useCallback(async (id: string) => {
+    setItemsLoading(true);
+    try {
+      const res = await apiJson<{ items: PortfolioItem[] }>(
+        `/api/v1/portfolios/${encodeURIComponent(id)}/items`,
+      );
+      setItems(res.items);
+    } catch {
+      setItems([]);
+    } finally {
+      setItemsLoading(false);
     }
   }, []);
 
@@ -80,11 +123,26 @@ export function PortfoliosPage() {
   }, [load, loadOptions]);
 
   useEffect(() => {
-    if (selectedId) void loadCoverage(selectedId);
-  }, [selectedId, loadCoverage]);
+    if (!selectedId) {
+      setCoverage(null);
+      setCoverageError(null);
+      setItems([]);
+      setEditing(false);
+      return;
+    }
+    setEditing(false);
+    void loadCoverage(selectedId);
+    void loadItems(selectedId);
+  }, [selectedId, loadCoverage, loadItems]);
 
   const selected = useMemo(() => portfolios.find((p) => p.id === selectedId) ?? null, [portfolios, selectedId]);
-  const options = itemType === 'person' ? personOptions : opportunityOptions;
+
+  const typeOptions = useMemo(() => {
+    if (itemType === 'person') return options.people;
+    if (itemType === 'company') return options.companies;
+    if (itemType === 'opportunity') return options.opportunities;
+    return options.relationships;
+  }, [itemType, options]);
 
   const createPortfolio = async () => {
     if (name.trim().length < 2) {
@@ -130,15 +188,64 @@ export function PortfoliosPage() {
     }
     setBusy('add');
     try {
-      const res = await apiJson<{ duplicate: boolean }>(`/api/v1/portfolios/${encodeURIComponent(selected.id)}/items`, {
-        method: 'POST',
-        body: JSON.stringify({ itemType, itemId }),
-      });
+      const res = await apiJson<{ duplicate: boolean }>(
+        `/api/v1/portfolios/${encodeURIComponent(selected.id)}/items`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ itemType, itemId }),
+        },
+      );
       pushToast(res.duplicate ? 'Item already in portfolio.' : 'Item added to portfolio.');
       setItemId('');
-      await loadCoverage(selected.id);
+      await Promise.all([loadItems(selected.id), loadCoverage(selected.id)]);
     } catch (err) {
       pushToast(err instanceof Error ? err.message : 'Unable to add item.', 'danger');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const removeItem = async (item: PortfolioItem) => {
+    if (!selected) return;
+    setBusy(`remove-item:${item.id}`);
+    try {
+      await apiJson(
+        `/api/v1/portfolios/${encodeURIComponent(selected.id)}/items/${encodeURIComponent(item.id)}`,
+        { method: 'DELETE' },
+      );
+      pushToast('Item removed.');
+      await Promise.all([loadItems(selected.id), loadCoverage(selected.id)]);
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Unable to remove item.', 'danger');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const startEdit = () => {
+    if (!selected) return;
+    setEditName(selected.name);
+    setEditDescription(selected.description);
+    setEditing(true);
+  };
+
+  const saveEdit = async () => {
+    if (!selected) return;
+    if (editName.trim().length < 2) {
+      pushToast('Portfolio name must be at least 2 characters.', 'danger');
+      return;
+    }
+    setBusy('rename');
+    try {
+      await apiJson(`/api/v1/portfolios/${encodeURIComponent(selected.id)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ name: editName.trim(), description: editDescription.trim() }),
+      });
+      pushToast('Portfolio updated.');
+      setEditing(false);
+      await load();
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Unable to update portfolio.', 'danger');
     } finally {
       setBusy(null);
     }
@@ -200,27 +307,68 @@ export function PortfoliosPage() {
           ) : (
             <>
               <Surface className="space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <h2 className="text-sm font-semibold text-ink">{selected.name}</h2>
-                    <p className="text-xs text-ink-muted">{selected.description || 'No description'}</p>
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="min-w-0 flex-1">
+                    {editing ? (
+                      <div className="space-y-2">
+                        <Field label="Name">
+                          <Input value={editName} onChange={(e) => setEditName(e.target.value)} />
+                        </Field>
+                        <Field label="Description">
+                          <Input value={editDescription} onChange={(e) => setEditDescription(e.target.value)} />
+                        </Field>
+                      </div>
+                    ) : (
+                      <>
+                        <h2 className="text-sm font-semibold text-ink">{selected.name}</h2>
+                        <p className="text-xs text-ink-muted">{selected.description || 'No description'}</p>
+                      </>
+                    )}
                   </div>
-                  <Button size="sm" variant="secondary" onClick={() => selected && void loadCoverage(selected.id)} loading={coverageLoading}>
-                    Refresh coverage
-                  </Button>
+                  <div className="flex shrink-0 items-center gap-2">
+                    {editing ? (
+                      <>
+                        <Button size="sm" variant="primary" loading={busy === 'rename'} onClick={() => void saveEdit()}>
+                          Save
+                        </Button>
+                        <Button size="sm" variant="ghost" onClick={() => setEditing(false)} disabled={busy === 'rename'}>
+                          Cancel
+                        </Button>
+                      </>
+                    ) : (
+                      <Button size="sm" variant="secondary" onClick={startEdit}>
+                        Rename
+                      </Button>
+                    )}
+                    <Button size="sm" variant="secondary" onClick={() => void loadCoverage(selected.id)} loading={coverageLoading}>
+                      Refresh
+                    </Button>
+                  </div>
                 </div>
+
                 <div className="flex flex-wrap items-end gap-3 border-t border-line pt-3">
                   <Field label="Item type">
-                    <Select value={itemType} onChange={(e) => { setItemType(e.target.value as 'person' | 'opportunity'); setItemId(''); }}>
-                      <option value="person">Person</option>
-                      <option value="opportunity">Opportunity</option>
+                    <Select
+                      value={itemType}
+                      onChange={(e) => {
+                        setItemType(e.target.value as PortfolioItemType);
+                        setItemId('');
+                      }}
+                    >
+                      {ITEM_TYPES.map((t) => (
+                        <option key={t.value} value={t.value}>
+                          {t.label}
+                        </option>
+                      ))}
                     </Select>
                   </Field>
                   <Field label="Item">
                     <Select value={itemId} onChange={(e) => setItemId(e.target.value)}>
-                      <option value="">Select…</option>
-                      {options.map((opt) => (
-                        <option key={opt.id} value={opt.id}>{opt.label}</option>
+                      <option value="">{typeOptions.length === 0 ? 'No records available' : 'Select…'}</option>
+                      {typeOptions.map((opt) => (
+                        <option key={opt.id} value={opt.id}>
+                          {opt.label}
+                        </option>
                       ))}
                     </Select>
                   </Field>
@@ -230,9 +378,54 @@ export function PortfoliosPage() {
                 </div>
               </Surface>
 
-              {coverageLoading || !coverage ? (
+              <Surface padding="none">
+                <div className="flex items-center justify-between gap-2 border-b border-line px-4 py-3">
+                  <h3 className="text-sm font-semibold text-ink">Items ({items.length})</h3>
+                  {itemsLoading ? <span className="text-[11px] text-ink-muted">Loading…</span> : null}
+                </div>
+                {itemsLoading ? (
+                  <div className="p-4">
+                    <Skeleton className="h-20 w-full" />
+                  </div>
+                ) : items.length === 0 ? (
+                  <div className="p-4">
+                    <EmptyState title="No items yet" description="Add people, companies, opportunities or relationships to this portfolio." />
+                  </div>
+                ) : (
+                  <ul className="divide-y divide-line">
+                    {items.map((item) => (
+                      <li key={item.id} className="flex items-center justify-between gap-3 px-4 py-2.5">
+                        <div className="min-w-0">
+                          <p className="truncate text-sm text-ink">{item.label}</p>
+                          <p className="truncate text-[11px] text-ink-muted">
+                            <span className="font-medium">{TYPE_LABEL[item.itemType] ?? item.itemType}</span>
+                            {item.secondary ? ` · ${item.secondary}` : ''}
+                          </p>
+                        </div>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          loading={busy === `remove-item:${item.id}`}
+                          onClick={() => void removeItem(item)}
+                        >
+                          Remove
+                        </Button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </Surface>
+
+              {coverageLoading && !coverage ? (
                 <Skeleton className="h-64 w-full" />
-              ) : (
+              ) : coverageError && !coverage ? (
+                <Surface className="space-y-3">
+                  <Alert tone="danger">{coverageError}</Alert>
+                  <Button size="sm" variant="secondary" onClick={() => void loadCoverage(selected.id)}>
+                    Retry coverage
+                  </Button>
+                </Surface>
+              ) : coverage ? (
                 <div className="space-y-4">
                   <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
                     <Surface padding="sm" className="space-y-1">
@@ -305,7 +498,7 @@ export function PortfoliosPage() {
                     )}
                   </Surface>
                 </div>
-              )}
+              ) : null}
             </>
           )}
         </div>
