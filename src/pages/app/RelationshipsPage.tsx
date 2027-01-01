@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { ArrowUpDown, Columns3, List, Plus, Trash2 } from 'lucide-react';
 import { apiJson } from '../../lib/firebase';
@@ -108,7 +108,9 @@ export function RelationshipsPage({ mode }: { mode: 'relationships' | 'opportuni
   const [newNext, setNewNext] = useState('');
   const [creating, setCreating] = useState(false);
 
+  const loadReqRef = useRef(0);
   const loadData = useCallback(async () => {
+    const reqId = ++loadReqRef.current;
     setLoading(true);
     setError(null);
     try {
@@ -117,17 +119,20 @@ export function RelationshipsPage({ mode }: { mode: 'relationships' | 'opportuni
           apiJson<{ relationships: RelationshipRecord[]; truncated?: boolean }>('/api/v1/relationships'),
           apiJson<{ health: Record<string, RelationshipHealth> }>('/api/v1/relationships/health').catch(() => ({ health: {} })),
         ]);
+        if (loadReqRef.current !== reqId) return;
         setRelationships(res.relationships);
         setRelationshipsTruncated(Boolean(res.truncated));
         setHealthMap(hRes.health);
       } else {
         const res = await apiJson<{ opportunities: OpportunityRecord[] }>('/api/v1/opportunities');
+        if (loadReqRef.current !== reqId) return;
         setOpportunities(res.opportunities);
       }
     } catch (err) {
+      if (loadReqRef.current !== reqId) return;
       setError(err instanceof Error ? err.message : 'Unable to load records.');
     } finally {
-      setLoading(false);
+      if (loadReqRef.current === reqId) setLoading(false);
     }
   }, [mode]);
 

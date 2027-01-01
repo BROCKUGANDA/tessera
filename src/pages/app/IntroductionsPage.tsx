@@ -65,6 +65,7 @@ export function IntroductionsPage() {
   useEffect(() => {
     paramIdRef.current = paramId;
   }, [paramId]);
+  const detailReqRef = useRef(0);
 
   const [suppressOnDecline, setSuppressOnDecline] = useState(false);
   const [messageBody, setMessageBody] = useState('');
@@ -87,6 +88,7 @@ export function IntroductionsPage() {
   }, [navigate]);
 
   const loadDetail = useCallback(async (id: string) => {
+    const reqId = ++detailReqRef.current;
     setLoadingDetail(true);
     setError(null);
     // Never carry a draft message, rating, or decline preference into another room.
@@ -96,11 +98,13 @@ export function IntroductionsPage() {
     setFeedbackNote('');
     try {
       const res = await apiJson<{ introduction: IntroductionProposal }>(`/api/v1/introductions/${id}`);
+      if (detailReqRef.current !== reqId) return;
       setDetail(res.introduction);
     } catch (err) {
+      if (detailReqRef.current !== reqId) return;
       setError(err instanceof Error ? err.message : 'Unable to load proposal.');
     } finally {
-      setLoadingDetail(false);
+      if (detailReqRef.current === reqId) setLoadingDetail(false);
     }
   }, []);
 
