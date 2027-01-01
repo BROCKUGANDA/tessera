@@ -8,6 +8,7 @@ import {
   trialExpired,
   trialWindowEndsAt,
   clampTrialEndsAt,
+  trialEntitlementPlanKey,
 } from './subscriptionState.ts';
 
 test('subscription state machine permits only explicit lifecycle transitions', () => {
@@ -47,4 +48,13 @@ test('trial windows are clamped to two days and expired trials are Free', () => 
   assert.equal(trialActive(expired), false);
   assert.equal(trialExpired(expired), true);
   assert.equal(subscriptionKeepsAccess(expired), true);
+  assert.equal(subscriptionAllowsWrites(expired), true);
+  assert.equal(trialEntitlementPlanKey(expired), 'free');
+  const active = {
+    status: 'trialing',
+    trialStartAt: new Date(),
+    trialEndsAt: new Date(Date.now() + 86_400_000),
+    renewsAt: new Date(Date.now() + 86_400_000),
+  };
+  assert.equal(trialEntitlementPlanKey(active), 'professional');
 });

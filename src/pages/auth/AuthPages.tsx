@@ -13,6 +13,8 @@ import { SIGNUP_ROLES, type SignupRole } from '../../domain/signupRoles';
 import {
   buildSignupCheckoutNext,
   isCheckoutNext,
+  isSelectableSignupCurrency,
+  isSelectableSignupPlan,
   isSafeInternalNext,
   normalizeSignupIntent,
   type SignupIntent,
@@ -240,15 +242,14 @@ export function AuthPage({ variant }: { variant: AuthVariant }) {
       ? { plan: selectedIntent.plan, cycle: selectedIntent.cycle, currency: selectedIntent.currency }
       : undefined;
   const signupPlans = (catalog?.plans ?? [])
-    .filter((plan): plan is SignupPlanOption => Boolean(plan && plan.key !== 'enterprise' && plan.monthlyUsd !== null))
+    .filter((plan): plan is SignupPlanOption => isSelectableSignupPlan(plan))
     .sort((a, b) => {
       const ai = PLAN_KEY_ORDER.indexOf(a.key as SignupSelfServePlanKey);
       const bi = PLAN_KEY_ORDER.indexOf(b.key as SignupSelfServePlanKey);
       return (ai < 0 ? 99 : ai) - (bi < 0 ? 99 : bi);
     });
   const signupCurrencies = (catalog?.currencies ?? []).filter(
-    (currency): currency is SignupCurrencyOption =>
-      Boolean(currency && typeof currency.code === 'string' && Number.isFinite(Number(currency.rateFromUsd)) && Number.isFinite(Number(currency.minorFactor))),
+    (currency): currency is SignupCurrencyOption => isSelectableSignupCurrency(currency),
   );
   const activeCurrency = signupCurrencies.find((currency) => currency.code === selectedCurrency);
   const annualDiscount =

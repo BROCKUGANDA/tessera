@@ -9,6 +9,8 @@ import {
   formatUsageLimit,
   planRetentionCapDays,
   planFeatureAvailable,
+  buildFeatureAccessMap,
+  effectivePlanFeatureAvailable,
   usageBarPercent,
   usageLimitForPlan,
   usageOverLimit,
@@ -70,6 +72,25 @@ test('plan features, seat counts and retention match the public billing catalog'
   assert.equal(PLAN_RETENTION_DAY_CAPS.professional, 90);
   assert.equal(PLAN_RETENTION_DAY_CAPS.network, 730);
   assert.equal(PLAN_ACTIVE_STANDING_INTENTS.team, 40);
+});
+
+test('effective UI feature access honors server grants and revocations before static plan fallback', () => {
+  const granted = buildFeatureAccessMap('professional', {
+    apiKeysWebhooks: { enabled: true },
+    internalOnlyFeature: { enabled: true },
+  });
+  assert.equal(granted.apiKeysWebhooks, true);
+  assert.equal(granted.csvVcardImport, false);
+  assert.equal('internalOnlyFeature' in granted, false);
+
+  const revoked = buildFeatureAccessMap('team', { apiKeysWebhooks: { enabled: false } });
+  assert.equal(revoked.apiKeysWebhooks, false);
+  assert.equal(revoked.csvVcardImport, true);
+
+  assert.equal(effectivePlanFeatureAvailable('professional', 'apiKeysWebhooks', granted), true);
+  assert.equal(effectivePlanFeatureAvailable('team', 'apiKeysWebhooks', revoked), false);
+  assert.equal(effectivePlanFeatureAvailable('team', 'csvVcardImport'), true);
+  assert.equal(effectivePlanFeatureAvailable('unknown', 'samlScim'), false);
 });
 
 test('public plan catalog exposes every commercial tier including Network', () => {

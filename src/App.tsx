@@ -186,12 +186,8 @@ function RequireAuth({ children, skipShell = false }: { children: ReactNode; ski
 
 function UpgradeRequiredPage() {
   const { me } = useAuth();
-  const billing = me?.billingAccess;
-  const expired = billing?.subscriptionStatus === 'trialing' || (billing?.trialEndsAt ? new Date(billing.trialEndsAt).getTime() <= Date.now() : false);
-  const title = expired ? 'Your 2-day trial has ended' : 'Subscription upgrade required';
-  const message = expired
-    ? 'Your 2-day trial has ended - upgrade to keep access. Your workspace is locked until an active subscription is in place.'
-    : 'Your subscription is no longer active - upgrade to keep access. Your workspace is locked until an active subscription is in place.';
+  const title = 'Subscription upgrade required';
+  const message = 'Your subscription is no longer active. Update billing or choose a plan to restore workspace access.';
   const canBill = canManageBilling(me?.actor);
   const isGuest = me?.actor.role === 'external_participant';
   return (

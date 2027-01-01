@@ -45,17 +45,15 @@ function isExempt(url: string, method: string): boolean {
 }
 
 /**
- * UPGRADE-OR-LOSE-ACCESS gate: every authenticated app route needs a
- * subscription that keeps access right now (paid active, past_due inside its
- * retry window, non-renewing paid period, or an active trial inside its
- * window). Expired trials, cancelled and failed renewals beyond grace are
- * blocked entirely - no free fallback read-only access - until the tenant
- * holds an active subscription again. Sandbox previews and platform operations
- * are exempt; /me (shell banner) plus billing/checkout, webhooks, public and
- * health stay reachable so an expired tenant can still upgrade. Read-only
- * /api/v1/org reads and the support route (/api/v1/org/support, available to
- * every workspace member) stay reachable while locked out so the upgrade page
- * renders and a locked-out tenant can still open a support case.
+ * Subscription gate: authenticated app routes need a subscription state that
+ * keeps access right now (paid active, past_due inside its retry window,
+ * non-renewing paid period, or trialing). An expired trial remains usable on
+ * Free entitlements; cancelled subscriptions and failed renewals beyond grace
+ * are blocked until the tenant holds an active subscription again. Sandbox
+ * previews and platform operations are exempt; /me, billing/checkout, webhooks,
+ * public and health stay reachable so a locked-out tenant can still upgrade.
+ * Read-only /api/v1/org reads and the support route (/api/v1/org/support,
+ * available to every workspace member) remain reachable while locked out.
  */
 export function subscriptionAccessGate(req: AuthedRequest, res: Response, next: NextFunction): void {
   const actor = req.actor;

@@ -153,7 +153,7 @@ export function trialExpired(sub: SubscriptionRowLike | null | undefined): boole
 }
 
 export function upgradeRequiredMessage(sub: SubscriptionRowLike | null | undefined): string {
-  if (trialExpired(sub)) return 'Your trial has ended. Update your plan to keep your intelligence workflows running.';
+  if (trialExpired(sub)) return 'Your trial has ended. Your workspace is now on Free limits; choose a paid plan to restore Pro-level features.';
   if (String(sub?.status || '') === 'paused') return 'Your subscription is paused. Resume it to continue making changes.';
   return 'Your subscription needs attention. Update your billing details to restore access.';
 }

@@ -3,7 +3,12 @@ import { Link } from 'react-router-dom';
 import { Lock } from 'lucide-react';
 import { useAuth } from '../../lib/auth';
 import { canManageBilling } from '../../domain/policyEngine';
-import { PLAN_FEATURE_MIN_PLAN, planFeatureAvailable, type PlanFeature } from '../../domain/entitlements';
+import {
+  PLAN_FEATURE_MIN_PLAN,
+  effectivePlanFeatureAvailable,
+  planFeatureAvailable,
+  type PlanFeature,
+} from '../../domain/entitlements';
 import type { PlanKey } from '../../domain/billingAndTools';
 import { Button, Surface } from '../ui';
 
@@ -27,8 +32,8 @@ const FEATURE_LABELS: Record<PlanFeature, string> = {
 
 export function PlanGate({ feature, children }: { feature: PlanFeature; children: ReactNode }) {
   const { me } = useAuth();
-  const currentPlan = (me?.organization?.planTier ?? 'free') as PlanKey;
-  if (planFeatureAvailable(currentPlan, feature)) return <>{children}</>;
+  const currentPlan = (me?.billingAccess?.effectivePlanKey ?? me?.organization?.planTier ?? 'free') as PlanKey;
+  if (effectivePlanFeatureAvailable(currentPlan, feature, me?.billingAccess?.featureAccess)) return <>{children}</>;
 
   const requiredPlan = PLAN_FEATURE_MIN_PLAN[feature];
   const currentLabel = PLAN_LABELS[currentPlan] ?? currentPlan;
@@ -36,6 +41,8 @@ export function PlanGate({ feature, children }: { feature: PlanFeature; children
   const featureLabel = FEATURE_LABELS[feature];
   const canBill = canManageBilling(me?.actor);
   const needsSales = requiredPlan === 'network' || requiredPlan === 'enterprise';
+  const entitlementDisabled =
+    me?.billingAccess?.featureAccess?.[feature] === false && planFeatureAvailable(currentPlan, feature);
 
   return (
     <Surface className="mx-auto my-8 max-w-xl space-y-4" padding="md">
@@ -47,7 +54,9 @@ export function PlanGate({ feature, children }: { feature: PlanFeature; children
           <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-ink-muted">Plan entitlement</p>
           <h2 className="font-display text-2xl text-ink">{featureLabel} is available on {requiredLabel}.</h2>
           <p className="text-sm leading-relaxed text-ink-muted">
-            Your workspace is on the {currentLabel} plan. Upgrade to {requiredLabel} to unlock {featureLabel.toLowerCase()}.
+            {entitlementDisabled
+              ? `This feature is included in your ${currentLabel} plan but is not enabled for this workspace. ${canBill ? 'Contact Tessera support to review this entitlement.' : 'Ask your workspace administrator to review access.'}`
+              : `Your workspace is on the ${currentLabel} plan. Upgrade to ${requiredLabel} to unlock ${featureLabel.toLowerCase()}.`}
           </p>
         </div>
       </div>
