@@ -314,3 +314,58 @@ export function planBulkImport<T>(rows: T[], existingKeys: Set<string>, keyOf: (
   }
   return { toImport, duplicates, skipped: 0, planned: toImport.length };
 }
+
+// ---------------------------------------------------------------------------
+// Ranking eligibility: suppression rules (user_block | repeated_decline |
+// org_policy | abuse_report). Org-level rules use subjectKey 'organization' or
+// '*' and apply to every member; user-level rules use subjectKey = userId.
+// Expired or inactive rules never apply.
+// ---------------------------------------------------------------------------
+export interface SuppressionRuleLike {
+  id: string;
+  subjectKey: string;
+  counterpartyKey: string;
+  ruleReason: string;
+  active: boolean;
+  expiresAt?: string | Date | null;
+}
+
+export interface SuppressionCandidate {
+  id: string;
+  email?: string | null;
+  companyName?: string | null;
+  industry?: string | null;
+}
+
+export function matchesSuppression(
+  candidate: SuppressionCandidate,
+  rules: SuppressionRuleLike[],
+  actorUserId: string,
+  now: Date = new Date(),
+): { suppressed: boolean; ruleId?: string; reason?: string } {
+  const personId = candidate.id.toLowerCase();
+  const email = (candidate.email ?? '').trim().toLowerCase();
+  const domain = email.includes('@') ? email.slice(email.indexOf('@') + 1) : '';
+  const company = (candidate.companyName ?? '').trim().toLowerCase();
+  const industry = (candidate.industry ?? '').trim().toLowerCase();
+  for (const rule of rules) {
+    if (!rule.active) continue;
+    if (rule.expiresAt) {
+      const expiry = rule.expiresAt instanceof Date ? rule.expiresAt : new Date(rule.expiresAt);
+      if (!Number.isNaN(expiry.getTime()) && expiry.getTime() <= now.getTime()) continue;
+    }
+    const subject = rule.subjectKey.toLowerCase();
+    if (subject !== actorUserId.toLowerCase() && subject !== 'organization' && subject !== '*') continue;
+    const key = rule.counterpartyKey.trim().toLowerCase();
+    if (!key) continue;
+    const domainKey = key.startsWith('@') ? key.slice(1) : key;
+    const matches =
+      key === personId ||
+      (email.length > 0 && key === email) ||
+      (company.length > 0 && key === company) ||
+      (domain.length > 0 && domainKey.includes('.') && domain === domainKey) ||
+      (rule.ruleReason === 'org_policy' && industry.length > 0 && key === industry);
+    if (matches) return { suppressed: true, ruleId: rule.id, reason: rule.ruleReason };
+  }
+  return { suppressed: false };
+}

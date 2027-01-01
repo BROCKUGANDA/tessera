@@ -131,7 +131,7 @@ export function MatchesPage() {
       <PageHeader
         eyebrow="Match Intelligence"
         title="Explainable Matches"
-        description="Every recommendation decomposes into seven weighted signals with provenance and freshness. Identities remain sealed until mutual approval."
+        description="Every recommendation decomposes into nine weighted signals with provenance, freshness, reciprocal needs and path strength, then is ranked with feedback and diversity. Identities remain sealed until mutual approval."
       />
 
       <SegmentedControl items={STATUS_FILTERS} value={filter} onChange={setFilter} />
@@ -164,7 +164,7 @@ export function MatchesPage() {
         open={Boolean(selected)}
         onClose={() => setSelected(null)}
         title={selected?.anonymizedDescriptor || ''}
-        subtitle={selected ? `${selected.intentTitle} · Score ${selected.compositeScore}` : ''}
+        subtitle={selected ? `${selected.intentTitle} · Score ${selected.compositeScore}${selected.rankScore !== undefined ? ` · Rank ${selected.rankScore}` : ''}` : ''}
       >
         {selected && (
           <div className="space-y-6">
@@ -173,7 +173,7 @@ export function MatchesPage() {
                 {selected.compositeScore} / 100
               </span>
               <span className="text-xs text-ink-muted">
-                {selected.confidenceBand} confidence
+                {selected.confidenceBand} confidence{selected.rankScore !== undefined ? ` · Rank ${selected.rankScore}` : ''}
               </span>
             </div>
 
@@ -186,7 +186,7 @@ export function MatchesPage() {
             />
 
             <div className="space-y-3 border-t border-line pt-4">
-              <h3 className="text-xs font-semibold text-ink">Seven-signal breakdown</h3>
+              <h3 className="text-xs font-semibold text-ink">Nine-signal breakdown</h3>
               <ul className="space-y-3.5">
                 {selected.signals.map((sig) => (
                   <li key={sig.key} className="space-y-1">
@@ -204,6 +204,16 @@ export function MatchesPage() {
                   </li>
                 ))}
               </ul>
+              {selected.explanations && selected.explanations.length > 0 && (
+                <div className="space-y-1 border-t border-line pt-3">
+                  <p className="text-xs font-semibold text-ink">Persisted explanation evidence</p>
+                  <ul className="space-y-1 text-[11px] leading-relaxed text-ink-muted">
+                    {selected.explanations.map((ex, idx) => (
+                      <li key={`${ex.evidenceSource}-${idx}`}>{ex.reason} ({ex.evidenceSource})</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
             </div>
 
             <div className="space-y-2 border-t border-line pt-4">

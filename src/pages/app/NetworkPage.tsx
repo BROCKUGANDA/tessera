@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { ArrowRight, EyeOff, Search } from 'lucide-react';
 import { apiJson } from '../../lib/firebase';
-import type { NetworkEdge, NetworkNode } from '../../lib/types';
+import type { NetworkEdge, NetworkInsight, NetworkNode } from '../../lib/types';
 import { formatDate, formatProvenance } from '../../lib/format';
 import { VISIBILITY_TIER_INFO } from '../../domain/policyEngine';
 import {
@@ -15,6 +15,7 @@ import {
   PageHeader,
   SegmentedControl,
   Skeleton,
+  Surface,
   useToast,
 } from '../../components/ui';
 import { RelationshipOrbit } from '../../components/signature/RelationshipOrbit';
@@ -50,6 +51,8 @@ export function NetworkPage() {
   const [hiddenCount, setHiddenCount] = useState(0);
   const [selected, setSelected] = useState<NetworkNode | null>(null);
   const [path, setPath] = useState<PathStep[]>([]);
+  const [alternatives, setAlternatives] = useState<PathStep[][]>([]);
+  const [insights, setInsights] = useState<NetworkInsight | null>(null);
   const [loadingPath, setLoadingPath] = useState(false);
   const [proposing, setProposing] = useState(false);
 
@@ -86,16 +89,23 @@ export function NetworkPage() {
   useEffect(() => {
     if (!selected || selected.isSelf) {
       setPath([]);
+      setAlternatives([]);
       return;
     }
     let cancelled = false;
     setLoadingPath(true);
-    apiJson<{ path: PathStep[] }>(`/api/v1/network/paths/${encodeURIComponent(selected.id)}`)
+    apiJson<{ path: PathStep[]; alternatives?: PathStep[][] }>(`/api/v1/network/paths/${encodeURIComponent(selected.id)}`)
       .then((res) => {
-        if (!cancelled) setPath(res.path);
+        if (!cancelled) {
+          setPath(res.path);
+          setAlternatives(res.alternatives ?? []);
+        }
       })
       .catch(() => {
-        if (!cancelled) setPath([]);
+        if (!cancelled) {
+          setPath([]);
+          setAlternatives([]);
+        }
       })
       .finally(() => {
         if (!cancelled) setLoadingPath(false);
@@ -104,6 +114,18 @@ export function NetworkPage() {
       cancelled = true;
     };
   }, [selected]);
+
+  useEffect(() => {
+    let cancelled = false;
+    apiJson<NetworkInsight>('/api/v1/network/insights')
+      .then((res) => {
+        if (!cancelled) setInsights(res);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const handlePropose = async (node: NetworkNode) => {
     setProposing(true);
@@ -159,6 +181,41 @@ export function NetworkPage() {
       )}
 
       {error && <Alert tone="danger">{error}</Alert>}
+
+      {insights && (
+        <div className="grid gap-4 lg:grid-cols-2">
+          <Surface className="space-y-2">
+            <h2 className="text-sm font-semibold text-ink">Top connectors</h2>
+            {insights.topConnectors.length === 0 ? (
+              <p className="text-xs text-ink-muted">No multi-hop connector paths yet.</p>
+            ) : (
+              <ul className="divide-y divide-line text-xs">
+                {insights.topConnectors.slice(0, 5).map((c) => (
+                  <li key={c.personId} className="flex items-center justify-between py-2">
+                    <span className="text-ink">{c.label}</span>
+                    <span className="font-mono tabular-nums text-ink-muted">{c.pathsThrough} paths · {c.totalScore.toFixed(2)}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </Surface>
+          <Surface className="space-y-2">
+            <h2 className="text-sm font-semibold text-ink">Relationship health</h2>
+            <p className="text-xs text-ink-secondary">
+              Warm {insights.health.warm} · Steady {insights.health.steady} · Cooling {insights.health.cooling} · Dormant {insights.health.dormant}
+            </p>
+            <h3 className="pt-2 text-xs font-semibold text-ink">Centrality leaders</h3>
+            <ul className="divide-y divide-line text-xs">
+              {insights.centrality.slice(0, 5).map((c) => (
+                <li key={c.personId} className="flex items-center justify-between py-2">
+                  <span className="text-ink">{c.label}</span>
+                  <span className="font-mono tabular-nums text-ink-muted">PR {c.pagerank.toFixed(3)} · deg {c.degree}</span>
+                </li>
+              ))}
+            </ul>
+          </Surface>
+        </div>
+      )}
 
       {loading ? (
         <Skeleton className="h-[520px] w-full" />
@@ -218,8 +275,18 @@ export function NetworkPage() {
 
             {!selected.isSelf && (
               <div className="space-y-3 border-t border-line pt-4">
-                <h3 className="text-xs font-semibold text-ink">Shortest authorized path</h3>
+                <h3 className="text-xs font-semibold text-ink">Strongest authorized path</h3>
                 <RelationshipPathExplorer path={path} loading={loadingPath} />
+                {alternatives.length > 0 && (
+                  <div className="space-y-2 border-t border-line pt-3">
+                    <p className="text-xs font-semibold text-ink">Alternative paths</p>
+                    {alternatives.map((alt, idx) => (
+                      <p key={idx} className="text-[11px] leading-relaxed text-ink-muted">
+                        {alt.map((step) => step.label).join(' → ')}
+                      </p>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
 

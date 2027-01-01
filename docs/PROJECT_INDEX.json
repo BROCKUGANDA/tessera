@@ -1,0 +1,2825 @@
+{
+  "generatedAt": "2027-01-01T06:28:40.495Z",
+  "scripts": {
+    "dev": "tsx server.ts",
+    "start": "tsx server.ts",
+    "build": "node scripts/build.mjs",
+    "build:client": "node scripts/build.mjs --client",
+    "build:ssr": "node scripts/build.mjs --ssr",
+    "preview": "vite preview",
+    "verify:ssr": "node scripts/verify-ssr.mjs",
+    "clean": "rm -rf dist server.js",
+    "lint": "tsc --noEmit",
+    "test": "npx --yes tsx --test --test-concurrency=1 src/domain/commercial/subscriptionState.test.ts src/domain/commercial/tax.test.ts src/domain/commercial/proration.test.ts src/domain/domain.test.ts src/domain/agentTaskRetry.test.ts src/domain/edgeFallbacks.test.ts src/domain/mfaTotp.test.ts src/domain/commercialOps.test.ts src/domain/adversarialPrivacy.test.ts src/domain/secretRotation.test.ts src/domain/entitlements.test.ts src/domain/securityGuards.test.ts src/seo/site.test.ts src/server/config.test.ts src/server/middleware/rateLimit.test.ts src/server/middleware/rateLimit.store.test.ts src/server/middleware/rateLimit.postgres.test.ts src/server/services/adminBootstrap.test.ts src/server/services/a2aOauth.test.ts src/server/services/apiKeyOwner.test.ts src/server/services/contactImport.test.ts src/server/services/email.test.ts src/server/services/emailOutbox.test.ts src/server/services/emailOutbox.db.test.ts src/server/services/emailOutbox.integration.test.ts src/server/services/localAuth.test.ts src/server/services/piiFieldEncryption.test.ts src/server/services/betterAuthTokenProtection.test.ts src/server/services/passkeyEnrollment.test.ts src/server/services/lockout.test.ts src/server/services/mfaChallenge.store.test.ts src/server/services/securityStateMaintenance.test.ts scripts/migration-baseline.test.mjs scripts/csv-escape.test.mjs scripts/release-version.test.mjs scripts/oci-publish.test.mjs scripts/paystack-certify.test.mjs src/server/services/entitlements.seats.test.ts scripts/check-secrets.test.mjs src/server/services/commercial/usageLedger.db.test.ts src/server/services/commercial/businessModules.db.test.ts src/server/services/commercial/financialCorrections.db.test.ts src/server/services/commercial/creditsConsumption.db.test.ts src/server/services/commercial/creditBudgets.db.test.ts src/server/services/commercial/marketplaceFulfilment.db.test.ts src/server/services/commercial/marketplaceConnector.test.ts src/server/services/commercial/marketplaceConnector.db.test.ts src/server/services/commercial/commercialUniqueKeys.db.test.ts src/server/services/commercial/autoTopup.db.test.ts src/server/services/commercial/analyticsWindow.db.test.ts src/server/services/commercial/subscriptionMovements.db.test.ts src/server/services/commercial/lifecycleDunning.db.test.ts src/server/services/commercial/subscriptionFees.db.test.ts src/server/services/commercial/recognitionSettlement.db.test.ts src/server/services/commercial/creditRecognition.db.test.ts src/server/services/commercial/cohortSnapshots.test.ts src/server/services/commercial/cohortSnapshots.db.test.ts src/server/services/commercial/refundPolicy.test.ts src/server/services/commercial/reconciliationOps.test.ts src/server/services/commercial/reconciliationOps.db.test.ts src/server/services/commercial/reconciliationRuns.db.test.ts src/server/routes/localAuth.signup.test.ts src/server/routes/contactImport.suppression.db.test.ts src/server/routes/commercialAdmin.test.ts src/server/routes/commercialAdmin.creditNotes.db.test.ts src/server/middleware/adminGate.test.ts src/server/middleware/safeRouter.test.ts src/server/pagination.test.ts src/server/services/retry.test.ts src/server/services/agentTaskRetry.consumer.test.ts src/server/services/backgroundLeader.test.ts src/server/services/mcpLayer.budget.test.ts src/lib/firebase.test.ts src/server/cookies.test.ts src/lib/chunkLoadRecovery.test.ts src/server/staticAssets.test.ts src/server/services/commercial/catalog.test.ts src/domain/supportAccess.test.ts src/server/routes/supportAccess.db.test.ts src/domain/intelligenceEngines.test.ts src/server/routes/intelligence.db.test.ts",
+    "lifecycle:run": "npx --yes tsx scripts/run-lifecycle.ts",
+    "db:migrate": "node scripts/migrate.mjs",
+    "db:apply-rls": "node scripts/apply-rls.mjs",
+    "db:verify-rls": "node scripts/verify-rls.mjs",
+    "secrets:reencrypt": "npx --yes tsx scripts/reencrypt-secrets.ts",
+    "finance:reconcile": "npx --yes tsx scripts/reconcile-paystack.ts",
+    "certify:paystack": "node scripts/paystack-certify.mjs",
+    "release:version": "node scripts/release-version.mjs",
+    "finance:export": "npx --yes tsx scripts/finance-export.ts",
+    "slo:report": "node scripts/slo-report.mjs",
+    "smoke:prod": "node scripts/smoke-prod.mjs",
+    "smoke:views": "node scripts/smoke-views.mjs",
+    "verify:dsar-e2e": "npx --yes tsx scripts/verify-dsar-e2e.ts",
+    "verify:commercial": "npx --yes tsx scripts/verify-commercial-e2e.ts",
+    "perf:lighthouse": "node scripts/lighthouse-audit.mjs",
+    "security:scan": "node scripts/check-secrets.mjs",
+    "sbom": "npm sbom --omit=dev --sbom-format=cyclonedx > docs/commercial-readiness/evidence/engineering/sbom.cdx.json",
+    "check": "npm run lint && npm test && npm run build",
+    "index:project": "node scripts/project-index.mjs"
+  },
+  "routeCount": 327,
+  "tableCount": 145,
+  "schemaOnlyTables": [
+    {
+      "symbol": "agentToolCalls",
+      "table": "agent_tool_calls",
+      "references": 3,
+      "status": "schema-only"
+    },
+    {
+      "symbol": "authLockoutRecords",
+      "table": "auth_lockout_records",
+      "references": 1,
+      "status": "schema-only"
+    },
+    {
+      "symbol": "betterAuthVerifications",
+      "table": "better_auth_verification",
+      "references": 2,
+      "status": "schema-only"
+    },
+    {
+      "symbol": "mfaChallengeConsumed",
+      "table": "mfa_challenge_consumed",
+      "references": 1,
+      "status": "schema-only"
+    },
+    {
+      "symbol": "rateLimitBuckets",
+      "table": "rate_limit_buckets",
+      "references": 1,
+      "status": "schema-only"
+    },
+    {
+      "symbol": "serviceHealthSamples",
+      "table": "service_health_samples",
+      "references": 3,
+      "status": "schema-only"
+    },
+    {
+      "symbol": "totpStepWatermarks",
+      "table": "totp_step_watermarks",
+      "references": 1,
+      "status": "schema-only"
+    }
+  ],
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/org/audit",
+      "file": "src/server/routes/admin.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/org/audit/verify",
+      "file": "src/server/routes/admin.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/org/billing/plan",
+      "file": "src/server/routes/admin.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/org/deletion/cancel",
+      "file": "src/server/routes/admin.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/org/deletion/request",
+      "file": "src/server/routes/admin.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/org/export",
+      "file": "src/server/routes/admin.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/org/overview",
+      "file": "src/server/routes/admin.ts"
+    },
+    {
+      "method": "PATCH",
+      "path": "/org/policies",
+      "file": "src/server/routes/admin.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/org/procurement",
+      "file": "src/server/routes/admin.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/org/procurement/cost-centers",
+      "file": "src/server/routes/admin.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/org/procurement/purchase-orders",
+      "file": "src/server/routes/admin.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/org/procurement/spending-approvals",
+      "file": "src/server/routes/admin.ts"
+    },
+    {
+      "method": "PATCH",
+      "path": "/org/procurement/spending-approvals/:id",
+      "file": "src/server/routes/admin.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/org/procurement/white-label-licenses",
+      "file": "src/server/routes/admin.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/org/procurement/workspace-licenses",
+      "file": "src/server/routes/admin.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/org/support",
+      "file": "src/server/routes/admin.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/org/support",
+      "file": "src/server/routes/admin.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/org/teams",
+      "file": "src/server/routes/admin.ts"
+    },
+    {
+      "method": "PATCH",
+      "path": "/platform/compliance-requests/:id",
+      "file": "src/server/routes/admin.ts"
+    },
+    {
+      "method": "PATCH",
+      "path": "/platform/contact-requests/:id",
+      "file": "src/server/routes/admin.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/platform/costs",
+      "file": "src/server/routes/admin.ts"
+    },
+    {
+      "method": "PATCH",
+      "path": "/platform/flags/:id",
+      "file": "src/server/routes/admin.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/platform/metrics",
+      "file": "src/server/routes/admin.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/platform/overview",
+      "file": "src/server/routes/admin.ts"
+    },
+    {
+      "method": "PATCH",
+      "path": "/platform/support/:id",
+      "file": "src/server/routes/admin.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/a2a/discover",
+      "file": "src/server/routes/agents.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/a2a/remote-agents",
+      "file": "src/server/routes/agents.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/a2a/remote-agents",
+      "file": "src/server/routes/agents.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/a2a/remote-agents/:id/trust",
+      "file": "src/server/routes/agents.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/agents",
+      "file": "src/server/routes/agents.ts"
+    },
+    {
+      "method": "PATCH",
+      "path": "/agents/:id",
+      "file": "src/server/routes/agents.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/agents/:id/capabilities",
+      "file": "src/server/routes/agents.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/agents/:id/versions",
+      "file": "src/server/routes/agents.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/agents/:id/versions",
+      "file": "src/server/routes/agents.ts"
+    },
+    {
+      "method": "PATCH",
+      "path": "/agents/authorizations/:authId",
+      "file": "src/server/routes/agents.ts"
+    },
+    {
+      "method": "PATCH",
+      "path": "/agents/capabilities/:capabilityId",
+      "file": "src/server/routes/agents.ts"
+    },
+    {
+      "method": "DELETE",
+      "path": "/agents/memories/:id",
+      "file": "src/server/routes/agents.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/agents/memories/:id",
+      "file": "src/server/routes/agents.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/agents/tasks/:id/cancel",
+      "file": "src/server/routes/agents.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/integrations",
+      "file": "src/server/routes/agents.ts"
+    },
+    {
+      "method": "DELETE",
+      "path": "/integrations/:providerKey",
+      "file": "src/server/routes/agents.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/integrations/:providerKey/configure",
+      "file": "src/server/routes/agents.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/integrations/:providerKey/sync",
+      "file": "src/server/routes/agents.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/mcp/execute",
+      "file": "src/server/routes/agents.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/mcp/tools",
+      "file": "src/server/routes/agents.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/privacy/account/deletion-cancel",
+      "file": "src/server/routes/agents.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/privacy/account/deletion-request",
+      "file": "src/server/routes/agents.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/privacy/blocks",
+      "file": "src/server/routes/agents.ts"
+    },
+    {
+      "method": "DELETE",
+      "path": "/privacy/blocks/:id",
+      "file": "src/server/routes/agents.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/privacy/consents/:id/revoke",
+      "file": "src/server/routes/agents.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/privacy/export",
+      "file": "src/server/routes/agents.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/privacy/overview",
+      "file": "src/server/routes/agents.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/billing/checkout/initialize",
+      "file": "src/server/routes/billing.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/billing/checkout/sandbox-complete",
+      "file": "src/server/routes/billing.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/billing/checkout/verify",
+      "file": "src/server/routes/billing.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/billing/credits",
+      "file": "src/server/routes/billing.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/billing/credits/auto-topup",
+      "file": "src/server/routes/billing.ts"
+    },
+    {
+      "method": "PUT",
+      "path": "/billing/credits/auto-topup",
+      "file": "src/server/routes/billing.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/billing/credits/packages/:id/checkout",
+      "file": "src/server/routes/billing.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/billing/invoices",
+      "file": "src/server/routes/billing.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/billing/invoices/:id",
+      "file": "src/server/routes/billing.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/billing/invoices/:id/pdf",
+      "file": "src/server/routes/billing.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/billing/invoices/:id/refund",
+      "file": "src/server/routes/billing.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/billing/marketplace",
+      "file": "src/server/routes/billing.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/billing/marketplace/listings/:id/checkout",
+      "file": "src/server/routes/billing.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/billing/marketplace/purchases",
+      "file": "src/server/routes/billing.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/billing/marketplace/purchases/sandbox-complete",
+      "file": "src/server/routes/billing.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/billing/overview",
+      "file": "src/server/routes/billing.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/billing/payment-methods",
+      "file": "src/server/routes/billing.ts"
+    },
+    {
+      "method": "DELETE",
+      "path": "/billing/payment-methods/:id",
+      "file": "src/server/routes/billing.ts"
+    },
+    {
+      "method": "PATCH",
+      "path": "/billing/payment-methods/:id/default",
+      "file": "src/server/routes/billing.ts"
+    },
+    {
+      "method": "PUT",
+      "path": "/billing/profile",
+      "file": "src/server/routes/billing.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/billing/quote",
+      "file": "src/server/routes/billing.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/billing/seats/purchase",
+      "file": "src/server/routes/billing.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/billing/subscription/cancel",
+      "file": "src/server/routes/billing.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/billing/subscription/resume",
+      "file": "src/server/routes/billing.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/org/billing/credits/allocations",
+      "file": "src/server/routes/billing.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/org/billing/credits/allocations",
+      "file": "src/server/routes/billing.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/org/abuse-reports",
+      "file": "src/server/routes/business.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/org/abuse-reports",
+      "file": "src/server/routes/business.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/platform/abuse-reports",
+      "file": "src/server/routes/business.ts"
+    },
+    {
+      "method": "PATCH",
+      "path": "/platform/abuse-reports/:id",
+      "file": "src/server/routes/business.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/portfolios",
+      "file": "src/server/routes/business.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/portfolios",
+      "file": "src/server/routes/business.ts"
+    },
+    {
+      "method": "DELETE",
+      "path": "/portfolios/:id",
+      "file": "src/server/routes/business.ts"
+    },
+    {
+      "method": "PATCH",
+      "path": "/portfolios/:id",
+      "file": "src/server/routes/business.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/portfolios/:id/coverage",
+      "file": "src/server/routes/business.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/portfolios/:id/items",
+      "file": "src/server/routes/business.ts"
+    },
+    {
+      "method": "DELETE",
+      "path": "/portfolios/:id/items/:itemId",
+      "file": "src/server/routes/business.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/platform/commercial/acquisition-costs",
+      "file": "src/server/routes/commercialAdmin.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/platform/commercial/addons",
+      "file": "src/server/routes/commercialAdmin.ts"
+    },
+    {
+      "method": "PATCH",
+      "path": "/platform/commercial/addons/:key",
+      "file": "src/server/routes/commercialAdmin.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/platform/commercial/analytics",
+      "file": "src/server/routes/commercialAdmin.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/platform/commercial/auto-topup/attempts/:id/resolve",
+      "file": "src/server/routes/commercialAdmin.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/platform/commercial/cancellations",
+      "file": "src/server/routes/commercialAdmin.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/platform/commercial/contracts",
+      "file": "src/server/routes/commercialAdmin.ts"
+    },
+    {
+      "method": "PATCH",
+      "path": "/platform/commercial/contracts/:id",
+      "file": "src/server/routes/commercialAdmin.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/platform/commercial/cost-centers",
+      "file": "src/server/routes/commercialAdmin.ts"
+    },
+    {
+      "method": "PATCH",
+      "path": "/platform/commercial/cost-centers/:id",
+      "file": "src/server/routes/commercialAdmin.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/platform/commercial/coupons",
+      "file": "src/server/routes/commercialAdmin.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/platform/commercial/credit-grants",
+      "file": "src/server/routes/commercialAdmin.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/platform/commercial/credit-packages",
+      "file": "src/server/routes/commercialAdmin.ts"
+    },
+    {
+      "method": "PATCH",
+      "path": "/platform/commercial/credit-packages/:id",
+      "file": "src/server/routes/commercialAdmin.ts"
+    },
+    {
+      "method": "PUT",
+      "path": "/platform/commercial/currencies/:code",
+      "file": "src/server/routes/commercialAdmin.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/platform/commercial/finance-resolutions",
+      "file": "src/server/routes/commercialAdmin.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/platform/commercial/finance-resolutions/:id/decision",
+      "file": "src/server/routes/commercialAdmin.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/platform/commercial/health/recompute",
+      "file": "src/server/routes/commercialAdmin.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/platform/commercial/invoices/:id/credit-notes",
+      "file": "src/server/routes/commercialAdmin.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/platform/commercial/invoices/:id/refund",
+      "file": "src/server/routes/commercialAdmin.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/platform/commercial/lifecycle-campaigns",
+      "file": "src/server/routes/commercialAdmin.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/platform/commercial/lifecycle-campaigns",
+      "file": "src/server/routes/commercialAdmin.ts"
+    },
+    {
+      "method": "PATCH",
+      "path": "/platform/commercial/lifecycle-campaigns/:id",
+      "file": "src/server/routes/commercialAdmin.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/platform/commercial/marketplace/listings",
+      "file": "src/server/routes/commercialAdmin.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/platform/commercial/marketplace/listings/:id/approve",
+      "file": "src/server/routes/commercialAdmin.ts"
+    },
+    {
+      "method": "PATCH",
+      "path": "/platform/commercial/marketplace/purchases/:id",
+      "file": "src/server/routes/commercialAdmin.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/platform/commercial/overview",
+      "file": "src/server/routes/commercialAdmin.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/platform/commercial/partners",
+      "file": "src/server/routes/commercialAdmin.ts"
+    },
+    {
+      "method": "PATCH",
+      "path": "/platform/commercial/partners/:id",
+      "file": "src/server/routes/commercialAdmin.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/platform/commercial/partners/:id/commissions",
+      "file": "src/server/routes/commercialAdmin.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/platform/commercial/partners/:id/payouts",
+      "file": "src/server/routes/commercialAdmin.ts"
+    },
+    {
+      "method": "PATCH",
+      "path": "/platform/commercial/plans/:key",
+      "file": "src/server/routes/commercialAdmin.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/platform/commercial/plans/:key/versions",
+      "file": "src/server/routes/commercialAdmin.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/platform/commercial/pricing-rules",
+      "file": "src/server/routes/commercialAdmin.ts"
+    },
+    {
+      "method": "PUT",
+      "path": "/platform/commercial/pricing-rules/:id",
+      "file": "src/server/routes/commercialAdmin.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/platform/commercial/purchase-orders",
+      "file": "src/server/routes/commercialAdmin.ts"
+    },
+    {
+      "method": "PATCH",
+      "path": "/platform/commercial/purchase-orders/:id",
+      "file": "src/server/routes/commercialAdmin.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/platform/commercial/spending-approvals",
+      "file": "src/server/routes/commercialAdmin.ts"
+    },
+    {
+      "method": "PATCH",
+      "path": "/platform/commercial/spending-approvals/:id",
+      "file": "src/server/routes/commercialAdmin.ts"
+    },
+    {
+      "method": "PUT",
+      "path": "/platform/commercial/tax/:id",
+      "file": "src/server/routes/commercialAdmin.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/platform/commercial/white-label-licenses",
+      "file": "src/server/routes/commercialAdmin.ts"
+    },
+    {
+      "method": "PATCH",
+      "path": "/platform/commercial/white-label-licenses/:id",
+      "file": "src/server/routes/commercialAdmin.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/platform/commercial/workspace-licenses",
+      "file": "src/server/routes/commercialAdmin.ts"
+    },
+    {
+      "method": "PATCH",
+      "path": "/platform/commercial/workspace-licenses/:id",
+      "file": "src/server/routes/commercialAdmin.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/analytics",
+      "file": "src/server/routes/core.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/auth/logout",
+      "file": "src/server/routes/core.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/home",
+      "file": "src/server/routes/core.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/home/summary",
+      "file": "src/server/routes/core.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/intents",
+      "file": "src/server/routes/core.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/intents",
+      "file": "src/server/routes/core.ts"
+    },
+    {
+      "method": "DELETE",
+      "path": "/intents/:id",
+      "file": "src/server/routes/core.ts"
+    },
+    {
+      "method": "PATCH",
+      "path": "/intents/:id",
+      "file": "src/server/routes/core.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/intents/extract",
+      "file": "src/server/routes/core.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/me",
+      "file": "src/server/routes/core.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/me/onboarding",
+      "file": "src/server/routes/core.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/me/profile",
+      "file": "src/server/routes/core.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/me/verify-email/resend",
+      "file": "src/server/routes/core.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/notifications",
+      "file": "src/server/routes/core.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/notifications/:id/read",
+      "file": "src/server/routes/core.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/offers",
+      "file": "src/server/routes/core.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/offers",
+      "file": "src/server/routes/core.ts"
+    },
+    {
+      "method": "DELETE",
+      "path": "/offers/:id",
+      "file": "src/server/routes/core.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/opportunities",
+      "file": "src/server/routes/core.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/opportunities",
+      "file": "src/server/routes/core.ts"
+    },
+    {
+      "method": "DELETE",
+      "path": "/opportunities/:id",
+      "file": "src/server/routes/core.ts"
+    },
+    {
+      "method": "PATCH",
+      "path": "/opportunities/:id",
+      "file": "src/server/routes/core.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/relationships",
+      "file": "src/server/routes/core.ts"
+    },
+    {
+      "method": "PATCH",
+      "path": "/relationships/:id",
+      "file": "src/server/routes/core.ts"
+    },
+    {
+      "method": "PATCH",
+      "path": "/settings/notifications",
+      "file": "src/server/routes/core.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/discover",
+      "file": "src/server/routes/discovery.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/discover/run",
+      "file": "src/server/routes/discovery.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/matches",
+      "file": "src/server/routes/discovery.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/matches/:id/explain",
+      "file": "src/server/routes/discovery.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/matches/:id/feedback",
+      "file": "src/server/routes/discovery.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/matches/analytics",
+      "file": "src/server/routes/discovery.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/network",
+      "file": "src/server/routes/discovery.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/network/insights",
+      "file": "src/server/routes/discovery.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/network/paths/:personId",
+      "file": "src/server/routes/discovery.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/compliance/requests",
+      "file": "src/server/routes/enterprise.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/exports/contacts-template.csv",
+      "file": "src/server/routes/enterprise.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/exports/contacts.csv",
+      "file": "src/server/routes/enterprise.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/Groups",
+      "file": "src/server/routes/enterprise.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/Groups",
+      "file": "src/server/routes/enterprise.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/Groups/:id",
+      "file": "src/server/routes/enterprise.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/imports/contacts",
+      "file": "src/server/routes/enterprise.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/integrations/:providerKey/oauth-url",
+      "file": "src/server/routes/enterprise.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/integrations/readiness",
+      "file": "src/server/routes/enterprise.ts"
+    },
+    {
+      "method": "PATCH",
+      "path": "/integrations/scopes/:scopeId",
+      "file": "src/server/routes/enterprise.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/invitations/:token/accept",
+      "file": "src/server/routes/enterprise.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/org/api-keys",
+      "file": "src/server/routes/enterprise.ts"
+    },
+    {
+      "method": "DELETE",
+      "path": "/org/api-keys/:id",
+      "file": "src/server/routes/enterprise.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/org/audit/export",
+      "file": "src/server/routes/enterprise.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/org/compliance",
+      "file": "src/server/routes/enterprise.ts"
+    },
+    {
+      "method": "PATCH",
+      "path": "/org/compliance/controls/:id",
+      "file": "src/server/routes/enterprise.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/org/compliance/questionnaire",
+      "file": "src/server/routes/enterprise.ts"
+    },
+    {
+      "method": "PATCH",
+      "path": "/org/compliance/requests/:id",
+      "file": "src/server/routes/enterprise.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/org/developers",
+      "file": "src/server/routes/enterprise.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/org/domain/verify",
+      "file": "src/server/routes/enterprise.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/org/invitations",
+      "file": "src/server/routes/enterprise.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/org/invitations",
+      "file": "src/server/routes/enterprise.ts"
+    },
+    {
+      "method": "DELETE",
+      "path": "/org/invitations/:id",
+      "file": "src/server/routes/enterprise.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/org/members",
+      "file": "src/server/routes/enterprise.ts"
+    },
+    {
+      "method": "PATCH",
+      "path": "/org/members/:memberId",
+      "file": "src/server/routes/enterprise.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/org/scim",
+      "file": "src/server/routes/enterprise.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/org/scim/tokens",
+      "file": "src/server/routes/enterprise.ts"
+    },
+    {
+      "method": "DELETE",
+      "path": "/org/scim/tokens/:id",
+      "file": "src/server/routes/enterprise.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/org/sso",
+      "file": "src/server/routes/enterprise.ts"
+    },
+    {
+      "method": "PATCH",
+      "path": "/org/sso",
+      "file": "src/server/routes/enterprise.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/org/sso/metadata.xml",
+      "file": "src/server/routes/enterprise.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/org/suppressions",
+      "file": "src/server/routes/enterprise.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/org/suppressions",
+      "file": "src/server/routes/enterprise.ts"
+    },
+    {
+      "method": "DELETE",
+      "path": "/org/suppressions/:id",
+      "file": "src/server/routes/enterprise.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/org/webhooks",
+      "file": "src/server/routes/enterprise.ts"
+    },
+    {
+      "method": "DELETE",
+      "path": "/org/webhooks/:id",
+      "file": "src/server/routes/enterprise.ts"
+    },
+    {
+      "method": "PATCH",
+      "path": "/org/webhooks/:id",
+      "file": "src/server/routes/enterprise.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/org/webhooks/:id/rotate-secret",
+      "file": "src/server/routes/enterprise.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/org/webhooks/:id/test",
+      "file": "src/server/routes/enterprise.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/Users",
+      "file": "src/server/routes/enterprise.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/Users",
+      "file": "src/server/routes/enterprise.ts"
+    },
+    {
+      "method": "DELETE",
+      "path": "/Users/:id",
+      "file": "src/server/routes/enterprise.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/Users/:id",
+      "file": "src/server/routes/enterprise.ts"
+    },
+    {
+      "method": "PATCH",
+      "path": "/Users/:id",
+      "file": "src/server/routes/enterprise.ts"
+    },
+    {
+      "method": "PUT",
+      "path": "/Users/:id",
+      "file": "src/server/routes/enterprise.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/extensions/activity",
+      "file": "src/server/routes/extensions.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/extensions/audit-summary",
+      "file": "src/server/routes/extensions.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/extensions/audit-verify",
+      "file": "src/server/routes/extensions.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/extensions/batch",
+      "file": "src/server/routes/extensions.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/extensions/bulk-export",
+      "file": "src/server/routes/extensions.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/extensions/capabilities",
+      "file": "src/server/routes/extensions.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/extensions/consent-count",
+      "file": "src/server/routes/extensions.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/extensions/discovery-history",
+      "file": "src/server/routes/extensions.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/extensions/email-test",
+      "file": "src/server/routes/extensions.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/extensions/export-meta",
+      "file": "src/server/routes/extensions.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/extensions/favorites",
+      "file": "src/server/routes/extensions.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/extensions/favorites",
+      "file": "src/server/routes/extensions.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/extensions/feature-flag",
+      "file": "src/server/routes/extensions.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/extensions/feedback",
+      "file": "src/server/routes/extensions.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/extensions/health-score",
+      "file": "src/server/routes/extensions.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/extensions/invoices",
+      "file": "src/server/routes/extensions.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/extensions/match-feedback-summary",
+      "file": "src/server/routes/extensions.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/extensions/notification-digest",
+      "file": "src/server/routes/extensions.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/extensions/notification-prefs",
+      "file": "src/server/routes/extensions.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/extensions/notification-prefs",
+      "file": "src/server/routes/extensions.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/extensions/onboarding-status",
+      "file": "src/server/routes/extensions.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/extensions/recommendations",
+      "file": "src/server/routes/extensions.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/extensions/relationship-health",
+      "file": "src/server/routes/extensions.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/extensions/saved-views",
+      "file": "src/server/routes/extensions.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/extensions/saved-views",
+      "file": "src/server/routes/extensions.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/extensions/search",
+      "file": "src/server/routes/extensions.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/extensions/search-suggestions",
+      "file": "src/server/routes/extensions.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/extensions/subscription-summary",
+      "file": "src/server/routes/extensions.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/extensions/support-case",
+      "file": "src/server/routes/extensions.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/extensions/tenant-insights",
+      "file": "src/server/routes/extensions.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/extensions/tenant-settings",
+      "file": "src/server/routes/extensions.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/extensions/usage-summary",
+      "file": "src/server/routes/extensions.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/introductions",
+      "file": "src/server/routes/introductions.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/introductions",
+      "file": "src/server/routes/introductions.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/introductions/:id",
+      "file": "src/server/routes/introductions.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/introductions/:id/approve",
+      "file": "src/server/routes/introductions.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/introductions/:id/block",
+      "file": "src/server/routes/introductions.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/introductions/:id/brief",
+      "file": "src/server/routes/introductions.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/introductions/:id/cancel",
+      "file": "src/server/routes/introductions.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/introductions/:id/contact-share",
+      "file": "src/server/routes/introductions.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/introductions/:id/decline",
+      "file": "src/server/routes/introductions.ts"
+    },
+    {
+      "method": "PATCH",
+      "path": "/introductions/:id/edit",
+      "file": "src/server/routes/introductions.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/introductions/:id/fail",
+      "file": "src/server/routes/introductions.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/introductions/:id/feedback",
+      "file": "src/server/routes/introductions.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/introductions/:id/messages",
+      "file": "src/server/routes/introductions.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/introductions/:id/schedule",
+      "file": "src/server/routes/introductions.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/introductions/:id/withdraw",
+      "file": "src/server/routes/introductions.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/forgot-password",
+      "file": "src/server/routes/localAuth.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/reset-password",
+      "file": "src/server/routes/localAuth.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/sign-in",
+      "file": "src/server/routes/localAuth.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/sign-up",
+      "file": "src/server/routes/localAuth.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/verify-email",
+      "file": "src/server/routes/localAuth.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/verify-email/code",
+      "file": "src/server/routes/localAuth.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/verify-email/resend",
+      "file": "src/server/routes/localAuth.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/me/mfa/disable",
+      "file": "src/server/routes/mfa.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/me/mfa/enroll",
+      "file": "src/server/routes/mfa.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/me/mfa/enroll/cancel",
+      "file": "src/server/routes/mfa.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/me/mfa/status",
+      "file": "src/server/routes/mfa.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/me/mfa/verify",
+      "file": "src/server/routes/mfa.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/integrations/:providerKey/callback",
+      "file": "src/server/routes/oauthCallback.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/auth/passkeys/options",
+      "file": "src/server/routes/passkeys.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/auth/passkeys/verify",
+      "file": "src/server/routes/passkeys.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/me/passkeys",
+      "file": "src/server/routes/passkeys.ts"
+    },
+    {
+      "method": "DELETE",
+      "path": "/me/passkeys/:id",
+      "file": "src/server/routes/passkeys.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/me/passkeys/register/options",
+      "file": "src/server/routes/passkeys.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/me/passkeys/register/verify",
+      "file": "src/server/routes/passkeys.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/acs/:orgId",
+      "file": "src/server/routes/saml.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/metadata/:orgId",
+      "file": "src/server/routes/saml.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/org/support-access",
+      "file": "src/server/routes/supportAccess.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/org/support-access/:id/decision",
+      "file": "src/server/routes/supportAccess.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/platform/support-access/grants",
+      "file": "src/server/routes/supportAccess.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/platform/support-access/grants/:id/post-review",
+      "file": "src/server/routes/supportAccess.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/platform/support-access/grants/:id/revoke",
+      "file": "src/server/routes/supportAccess.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/platform/support-access/orgs/:organizationId/context",
+      "file": "src/server/routes/supportAccess.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/platform/support-access/orgs/:organizationId/notes",
+      "file": "src/server/routes/supportAccess.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/platform/support-access/requests",
+      "file": "src/server/routes/supportAccess.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/platform/support-access/requests/:id/approve",
+      "file": "src/server/routes/supportAccess.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/platform/support-access/requests/:id/deny",
+      "file": "src/server/routes/supportAccess.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/platform/support-access/review",
+      "file": "src/server/routes/supportAccess.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/ai/draft-message",
+      "file": "src/server/routes/workspace.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/ai/meeting-prep",
+      "file": "src/server/routes/workspace.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/endorsements",
+      "file": "src/server/routes/workspace.ts"
+    },
+    {
+      "method": "DELETE",
+      "path": "/endorsements/:id",
+      "file": "src/server/routes/workspace.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/events",
+      "file": "src/server/routes/workspace.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/events",
+      "file": "src/server/routes/workspace.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/events/:id/create-intent",
+      "file": "src/server/routes/workspace.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/events/:id/rsvp",
+      "file": "src/server/routes/workspace.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/me/sessions",
+      "file": "src/server/routes/workspace.ts"
+    },
+    {
+      "method": "DELETE",
+      "path": "/me/sessions/:id",
+      "file": "src/server/routes/workspace.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/meetings",
+      "file": "src/server/routes/workspace.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/meetings",
+      "file": "src/server/routes/workspace.ts"
+    },
+    {
+      "method": "DELETE",
+      "path": "/meetings/:id",
+      "file": "src/server/routes/workspace.ts"
+    },
+    {
+      "method": "PATCH",
+      "path": "/meetings/:id",
+      "file": "src/server/routes/workspace.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/meetings/:id/ics",
+      "file": "src/server/routes/workspace.ts"
+    },
+    {
+      "method": "DELETE",
+      "path": "/notifications/:id",
+      "file": "src/server/routes/workspace.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/notifications/read-all",
+      "file": "src/server/routes/workspace.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/referrals",
+      "file": "src/server/routes/workspace.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/referrals",
+      "file": "src/server/routes/workspace.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/relationships/:id/notes",
+      "file": "src/server/routes/workspace.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/relationships/:id/notes",
+      "file": "src/server/routes/workspace.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/relationships/health",
+      "file": "src/server/routes/workspace.ts"
+    },
+    {
+      "method": "DELETE",
+      "path": "/relationships/notes/:noteId",
+      "file": "src/server/routes/workspace.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/saved-views",
+      "file": "src/server/routes/workspace.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/saved-views",
+      "file": "src/server/routes/workspace.ts"
+    },
+    {
+      "method": "DELETE",
+      "path": "/saved-views/:id",
+      "file": "src/server/routes/workspace.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/search",
+      "file": "src/server/routes/workspace.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/tasks",
+      "file": "src/server/routes/workspace.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/tasks",
+      "file": "src/server/routes/workspace.ts"
+    },
+    {
+      "method": "DELETE",
+      "path": "/tasks/:id",
+      "file": "src/server/routes/workspace.ts"
+    },
+    {
+      "method": "PATCH",
+      "path": "/tasks/:id",
+      "file": "src/server/routes/workspace.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/templates",
+      "file": "src/server/routes/workspace.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/templates",
+      "file": "src/server/routes/workspace.ts"
+    },
+    {
+      "method": "DELETE",
+      "path": "/templates/:id",
+      "file": "src/server/routes/workspace.ts"
+    },
+    {
+      "method": "PATCH",
+      "path": "/templates/:id",
+      "file": "src/server/routes/workspace.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/templates/:id/duplicate",
+      "file": "src/server/routes/workspace.ts"
+    }
+  ],
+  "tables": [
+    {
+      "symbol": "a2aNonces",
+      "table": "a2a_nonces",
+      "references": 8,
+      "status": "wired"
+    },
+    {
+      "symbol": "abuseReports",
+      "table": "abuse_reports",
+      "references": 18,
+      "status": "wired"
+    },
+    {
+      "symbol": "acquisitionCosts",
+      "table": "acquisition_costs",
+      "references": 10,
+      "status": "wired"
+    },
+    {
+      "symbol": "addOnPurchases",
+      "table": "add_on_purchases",
+      "references": 19,
+      "status": "wired"
+    },
+    {
+      "symbol": "addOns",
+      "table": "add_ons",
+      "references": 13,
+      "status": "wired"
+    },
+    {
+      "symbol": "agentAuthorizations",
+      "table": "agent_authorizations",
+      "references": 14,
+      "status": "wired"
+    },
+    {
+      "symbol": "agentCapabilities",
+      "table": "agent_capabilities",
+      "references": 17,
+      "status": "wired"
+    },
+    {
+      "symbol": "agentMemories",
+      "table": "agent_memories",
+      "references": 21,
+      "status": "wired"
+    },
+    {
+      "symbol": "agentTaskRetries",
+      "table": "agent_task_retries",
+      "references": 27,
+      "status": "wired"
+    },
+    {
+      "symbol": "agentTasks",
+      "table": "agent_tasks",
+      "references": 63,
+      "status": "wired"
+    },
+    {
+      "symbol": "agentToolCalls",
+      "table": "agent_tool_calls",
+      "references": 3,
+      "status": "schema-only"
+    },
+    {
+      "symbol": "agentVersions",
+      "table": "agent_versions",
+      "references": 15,
+      "status": "wired"
+    },
+    {
+      "symbol": "agents",
+      "table": "agents",
+      "references": 231,
+      "status": "wired"
+    },
+    {
+      "symbol": "aiCostEvents",
+      "table": "ai_cost_events",
+      "references": 31,
+      "status": "wired"
+    },
+    {
+      "symbol": "apiKeys",
+      "table": "api_keys",
+      "references": 34,
+      "status": "wired"
+    },
+    {
+      "symbol": "auditEvents",
+      "table": "audit_events",
+      "references": 68,
+      "status": "wired"
+    },
+    {
+      "symbol": "authLockoutRecords",
+      "table": "auth_lockout_records",
+      "references": 1,
+      "status": "schema-only"
+    },
+    {
+      "symbol": "betterAuthAccounts",
+      "table": "better_auth_account",
+      "references": 25,
+      "status": "wired"
+    },
+    {
+      "symbol": "betterAuthSessions",
+      "table": "better_auth_session",
+      "references": 17,
+      "status": "wired"
+    },
+    {
+      "symbol": "betterAuthVerifications",
+      "table": "better_auth_verification",
+      "references": 2,
+      "status": "schema-only"
+    },
+    {
+      "symbol": "billingAdjustments",
+      "table": "billing_adjustments",
+      "references": 67,
+      "status": "wired"
+    },
+    {
+      "symbol": "billingProfiles",
+      "table": "billing_profiles",
+      "references": 45,
+      "status": "wired"
+    },
+    {
+      "symbol": "blocks",
+      "table": "blocks",
+      "references": 65,
+      "status": "wired"
+    },
+    {
+      "symbol": "cancellationEvents",
+      "table": "cancellation_events",
+      "references": 10,
+      "status": "wired"
+    },
+    {
+      "symbol": "companies",
+      "table": "companies",
+      "references": 64,
+      "status": "wired"
+    },
+    {
+      "symbol": "complianceControls",
+      "table": "compliance_controls",
+      "references": 12,
+      "status": "wired"
+    },
+    {
+      "symbol": "complianceRequests",
+      "table": "compliance_requests",
+      "references": 29,
+      "status": "wired"
+    },
+    {
+      "symbol": "connectedIntegrations",
+      "table": "connected_integrations",
+      "references": 36,
+      "status": "wired"
+    },
+    {
+      "symbol": "consentRecords",
+      "table": "consent_records",
+      "references": 47,
+      "status": "wired"
+    },
+    {
+      "symbol": "consentRevocations",
+      "table": "consent_revocations",
+      "references": 8,
+      "status": "wired"
+    },
+    {
+      "symbol": "contactRequests",
+      "table": "contact_requests",
+      "references": 22,
+      "status": "wired"
+    },
+    {
+      "symbol": "costCenters",
+      "table": "cost_centers",
+      "references": 31,
+      "status": "wired"
+    },
+    {
+      "symbol": "creditAllocationUsages",
+      "table": "credit_allocation_usages",
+      "references": 18,
+      "status": "wired"
+    },
+    {
+      "symbol": "creditAllocations",
+      "table": "credit_allocations",
+      "references": 27,
+      "status": "wired"
+    },
+    {
+      "symbol": "creditAutoTopupAttempts",
+      "table": "credit_auto_topup_attempts",
+      "references": 40,
+      "status": "wired"
+    },
+    {
+      "symbol": "creditAutoTopupMandates",
+      "table": "credit_auto_topup_mandates",
+      "references": 15,
+      "status": "wired"
+    },
+    {
+      "symbol": "creditNotes",
+      "table": "credit_notes",
+      "references": 38,
+      "status": "wired"
+    },
+    {
+      "symbol": "creditPackages",
+      "table": "credit_packages",
+      "references": 30,
+      "status": "wired"
+    },
+    {
+      "symbol": "creditRecognitionSchedules",
+      "table": "credit_recognition_schedules",
+      "references": 15,
+      "status": "wired"
+    },
+    {
+      "symbol": "creditTransactions",
+      "table": "credit_transactions",
+      "references": 67,
+      "status": "wired"
+    },
+    {
+      "symbol": "creditWallets",
+      "table": "credit_wallets",
+      "references": 38,
+      "status": "wired"
+    },
+    {
+      "symbol": "currencyRates",
+      "table": "currency_rates",
+      "references": 9,
+      "status": "wired"
+    },
+    {
+      "symbol": "customerCohortSnapshots",
+      "table": "customer_cohort_snapshots",
+      "references": 8,
+      "status": "wired"
+    },
+    {
+      "symbol": "customerHealthScores",
+      "table": "customer_health_scores",
+      "references": 4,
+      "status": "wired"
+    },
+    {
+      "symbol": "discoveryRuns",
+      "table": "discovery_runs",
+      "references": 16,
+      "status": "wired"
+    },
+    {
+      "symbol": "dunningAttempts",
+      "table": "dunning_attempts",
+      "references": 16,
+      "status": "wired"
+    },
+    {
+      "symbol": "emailOutbox",
+      "table": "email_outbox",
+      "references": 7,
+      "status": "wired"
+    },
+    {
+      "symbol": "emailVerificationCodes",
+      "table": "email_verification_codes",
+      "references": 29,
+      "status": "wired"
+    },
+    {
+      "symbol": "endorsements",
+      "table": "endorsements",
+      "references": 35,
+      "status": "wired"
+    },
+    {
+      "symbol": "enterpriseContracts",
+      "table": "enterprise_contracts",
+      "references": 32,
+      "status": "wired"
+    },
+    {
+      "symbol": "entitlements",
+      "table": "entitlements",
+      "references": 156,
+      "status": "wired"
+    },
+    {
+      "symbol": "expertiseRecords",
+      "table": "expertise_records",
+      "references": 5,
+      "status": "wired"
+    },
+    {
+      "symbol": "featureFlags",
+      "table": "feature_flags",
+      "references": 16,
+      "status": "wired"
+    },
+    {
+      "symbol": "financeResolutionRequests",
+      "table": "finance_resolution_requests",
+      "references": 19,
+      "status": "wired"
+    },
+    {
+      "symbol": "financialLedgerEntries",
+      "table": "financial_ledger_entries",
+      "references": 19,
+      "status": "wired"
+    },
+    {
+      "symbol": "followUpTasks",
+      "table": "follow_up_tasks",
+      "references": 19,
+      "status": "wired"
+    },
+    {
+      "symbol": "integrationScopes",
+      "table": "integration_scopes",
+      "references": 8,
+      "status": "wired"
+    },
+    {
+      "symbol": "intentConstraints",
+      "table": "intent_constraints",
+      "references": 7,
+      "status": "wired"
+    },
+    {
+      "symbol": "intentExclusions",
+      "table": "intent_exclusions",
+      "references": 7,
+      "status": "wired"
+    },
+    {
+      "symbol": "intents",
+      "table": "intents",
+      "references": 188,
+      "status": "wired"
+    },
+    {
+      "symbol": "introTemplates",
+      "table": "intro_templates",
+      "references": 23,
+      "status": "wired"
+    },
+    {
+      "symbol": "introductionApprovals",
+      "table": "introduction_approvals",
+      "references": 7,
+      "status": "wired"
+    },
+    {
+      "symbol": "introductionEvents",
+      "table": "introduction_events",
+      "references": 13,
+      "status": "wired"
+    },
+    {
+      "symbol": "introductionMessages",
+      "table": "introduction_messages",
+      "references": 8,
+      "status": "wired"
+    },
+    {
+      "symbol": "introductionParticipants",
+      "table": "introduction_participants",
+      "references": 90,
+      "status": "wired"
+    },
+    {
+      "symbol": "introductionProposals",
+      "table": "introduction_proposals",
+      "references": 128,
+      "status": "wired"
+    },
+    {
+      "symbol": "introductionRooms",
+      "table": "introduction_rooms",
+      "references": 18,
+      "status": "wired"
+    },
+    {
+      "symbol": "invoiceItems",
+      "table": "invoice_items",
+      "references": 8,
+      "status": "wired"
+    },
+    {
+      "symbol": "invoices",
+      "table": "invoices",
+      "references": 179,
+      "status": "wired"
+    },
+    {
+      "symbol": "lifecycleCampaigns",
+      "table": "lifecycle_campaigns",
+      "references": 15,
+      "status": "wired"
+    },
+    {
+      "symbol": "marketplaceListings",
+      "table": "marketplace_listings",
+      "references": 36,
+      "status": "wired"
+    },
+    {
+      "symbol": "marketplacePurchases",
+      "table": "marketplace_purchases",
+      "references": 62,
+      "status": "wired"
+    },
+    {
+      "symbol": "matchCandidates",
+      "table": "match_candidates",
+      "references": 105,
+      "status": "wired"
+    },
+    {
+      "symbol": "matchExplanations",
+      "table": "match_explanations",
+      "references": 7,
+      "status": "wired"
+    },
+    {
+      "symbol": "matchFeedback",
+      "table": "match_feedback",
+      "references": 20,
+      "status": "wired"
+    },
+    {
+      "symbol": "meetings",
+      "table": "meetings",
+      "references": 49,
+      "status": "wired"
+    },
+    {
+      "symbol": "mfaChallengeConsumed",
+      "table": "mfa_challenge_consumed",
+      "references": 1,
+      "status": "schema-only"
+    },
+    {
+      "symbol": "notificationPreferences",
+      "table": "notification_preferences",
+      "references": 24,
+      "status": "wired"
+    },
+    {
+      "symbol": "notifications",
+      "table": "notifications",
+      "references": 97,
+      "status": "wired"
+    },
+    {
+      "symbol": "offers",
+      "table": "offers",
+      "references": 69,
+      "status": "wired"
+    },
+    {
+      "symbol": "opportunities",
+      "table": "opportunities",
+      "references": 86,
+      "status": "wired"
+    },
+    {
+      "symbol": "organizationMembers",
+      "table": "organization_members",
+      "references": 172,
+      "status": "wired"
+    },
+    {
+      "symbol": "organizations",
+      "table": "organizations",
+      "references": 335,
+      "status": "wired"
+    },
+    {
+      "symbol": "partnerAccounts",
+      "table": "partner_accounts",
+      "references": 26,
+      "status": "wired"
+    },
+    {
+      "symbol": "partnerCommissions",
+      "table": "partner_commissions",
+      "references": 34,
+      "status": "wired"
+    },
+    {
+      "symbol": "partnerPayouts",
+      "table": "partner_payouts",
+      "references": 18,
+      "status": "wired"
+    },
+    {
+      "symbol": "paymentMethods",
+      "table": "payment_methods",
+      "references": 93,
+      "status": "wired"
+    },
+    {
+      "symbol": "paystackTransactions",
+      "table": "paystack_transactions",
+      "references": 98,
+      "status": "wired"
+    },
+    {
+      "symbol": "people",
+      "table": "people",
+      "references": 164,
+      "status": "wired"
+    },
+    {
+      "symbol": "permissions",
+      "table": "permissions",
+      "references": 11,
+      "status": "wired"
+    },
+    {
+      "symbol": "planFeatures",
+      "table": "plan_features",
+      "references": 16,
+      "status": "wired"
+    },
+    {
+      "symbol": "planVersions",
+      "table": "plan_versions",
+      "references": 59,
+      "status": "wired"
+    },
+    {
+      "symbol": "plans",
+      "table": "plans",
+      "references": 116,
+      "status": "wired"
+    },
+    {
+      "symbol": "portfolioItems",
+      "table": "portfolio_items",
+      "references": 17,
+      "status": "wired"
+    },
+    {
+      "symbol": "portfolios",
+      "table": "portfolios",
+      "references": 70,
+      "status": "wired"
+    },
+    {
+      "symbol": "pricingRules",
+      "table": "pricing_rules",
+      "references": 22,
+      "status": "wired"
+    },
+    {
+      "symbol": "promoCodes",
+      "table": "promo_codes",
+      "references": 13,
+      "status": "wired"
+    },
+    {
+      "symbol": "promotionRedemptions",
+      "table": "promotion_redemptions",
+      "references": 9,
+      "status": "wired"
+    },
+    {
+      "symbol": "providerReconciliationRuns",
+      "table": "provider_reconciliation_runs",
+      "references": 32,
+      "status": "wired"
+    },
+    {
+      "symbol": "purchaseOrders",
+      "table": "purchase_orders",
+      "references": 27,
+      "status": "wired"
+    },
+    {
+      "symbol": "rateLimitBuckets",
+      "table": "rate_limit_buckets",
+      "references": 1,
+      "status": "schema-only"
+    },
+    {
+      "symbol": "referralEvents",
+      "table": "referral_events",
+      "references": 36,
+      "status": "wired"
+    },
+    {
+      "symbol": "referralLinks",
+      "table": "referral_links",
+      "references": 31,
+      "status": "wired"
+    },
+    {
+      "symbol": "relationshipEvidence",
+      "table": "relationship_evidence",
+      "references": 5,
+      "status": "wired"
+    },
+    {
+      "symbol": "relationshipNotes",
+      "table": "relationship_notes",
+      "references": 22,
+      "status": "wired"
+    },
+    {
+      "symbol": "relationshipPaths",
+      "table": "relationship_paths",
+      "references": 14,
+      "status": "wired"
+    },
+    {
+      "symbol": "relationships",
+      "table": "relationships",
+      "references": 103,
+      "status": "wired"
+    },
+    {
+      "symbol": "remoteAgents",
+      "table": "remote_agents",
+      "references": 23,
+      "status": "wired"
+    },
+    {
+      "symbol": "revenueRecognitionSchedules",
+      "table": "revenue_recognition_schedules",
+      "references": 26,
+      "status": "wired"
+    },
+    {
+      "symbol": "roles",
+      "table": "roles",
+      "references": 24,
+      "status": "wired"
+    },
+    {
+      "symbol": "salonEventRsvps",
+      "table": "salon_event_rsvps",
+      "references": 18,
+      "status": "wired"
+    },
+    {
+      "symbol": "salonEvents",
+      "table": "salon_events",
+      "references": 16,
+      "status": "wired"
+    },
+    {
+      "symbol": "savedViews",
+      "table": "saved_views",
+      "references": 20,
+      "status": "wired"
+    },
+    {
+      "symbol": "scimSyncLogs",
+      "table": "scim_sync_logs",
+      "references": 11,
+      "status": "wired"
+    },
+    {
+      "symbol": "scimTokens",
+      "table": "scim_tokens",
+      "references": 31,
+      "status": "wired"
+    },
+    {
+      "symbol": "securityEvents",
+      "table": "security_events",
+      "references": 68,
+      "status": "wired"
+    },
+    {
+      "symbol": "serviceHealthSamples",
+      "table": "service_health_samples",
+      "references": 3,
+      "status": "schema-only"
+    },
+    {
+      "symbol": "sessions",
+      "table": "sessions",
+      "references": 95,
+      "status": "wired"
+    },
+    {
+      "symbol": "skills",
+      "table": "skills",
+      "references": 4,
+      "status": "wired"
+    },
+    {
+      "symbol": "spendingApprovals",
+      "table": "spending_approvals",
+      "references": 31,
+      "status": "wired"
+    },
+    {
+      "symbol": "ssoConfigs",
+      "table": "sso_configs",
+      "references": 11,
+      "status": "wired"
+    },
+    {
+      "symbol": "subscriptionItems",
+      "table": "subscription_items",
+      "references": 9,
+      "status": "wired"
+    },
+    {
+      "symbol": "subscriptionMovements",
+      "table": "subscription_movements",
+      "references": 10,
+      "status": "wired"
+    },
+    {
+      "symbol": "subscriptions",
+      "table": "subscriptions",
+      "references": 253,
+      "status": "wired"
+    },
+    {
+      "symbol": "supportAccessGrants",
+      "table": "support_access_grants",
+      "references": 44,
+      "status": "wired"
+    },
+    {
+      "symbol": "supportCases",
+      "table": "support_cases",
+      "references": 47,
+      "status": "wired"
+    },
+    {
+      "symbol": "suppressionRules",
+      "table": "suppression_rules",
+      "references": 57,
+      "status": "wired"
+    },
+    {
+      "symbol": "syncRuns",
+      "table": "sync_runs",
+      "references": 7,
+      "status": "wired"
+    },
+    {
+      "symbol": "taxConfigurations",
+      "table": "tax_configurations",
+      "references": 17,
+      "status": "wired"
+    },
+    {
+      "symbol": "teams",
+      "table": "teams",
+      "references": 48,
+      "status": "wired"
+    },
+    {
+      "symbol": "totpStepWatermarks",
+      "table": "totp_step_watermarks",
+      "references": 1,
+      "status": "schema-only"
+    },
+    {
+      "symbol": "usageEvents",
+      "table": "usage_events",
+      "references": 23,
+      "status": "wired"
+    },
+    {
+      "symbol": "usageMeters",
+      "table": "usage_meters",
+      "references": 7,
+      "status": "wired"
+    },
+    {
+      "symbol": "usageRecords",
+      "table": "usage_records",
+      "references": 33,
+      "status": "wired"
+    },
+    {
+      "symbol": "userProfiles",
+      "table": "user_profiles",
+      "references": 26,
+      "status": "wired"
+    },
+    {
+      "symbol": "users",
+      "table": "users",
+      "references": 373,
+      "status": "wired"
+    },
+    {
+      "symbol": "webauthnChallenges",
+      "table": "webauthn_challenges",
+      "references": 14,
+      "status": "wired"
+    },
+    {
+      "symbol": "webauthnCredentials",
+      "table": "webauthn_credentials",
+      "references": 33,
+      "status": "wired"
+    },
+    {
+      "symbol": "webhookDeliveries",
+      "table": "webhook_deliveries",
+      "references": 7,
+      "status": "wired"
+    },
+    {
+      "symbol": "webhookEndpoints",
+      "table": "webhook_endpoints",
+      "references": 78,
+      "status": "wired"
+    },
+    {
+      "symbol": "webhookEvents",
+      "table": "webhook_events",
+      "references": 51,
+      "status": "wired"
+    },
+    {
+      "symbol": "webhookRetryQueue",
+      "table": "webhook_retry_queue",
+      "references": 5,
+      "status": "wired"
+    },
+    {
+      "symbol": "whiteLabelLicenses",
+      "table": "white_label_licenses",
+      "references": 24,
+      "status": "wired"
+    },
+    {
+      "symbol": "workspaceInvitations",
+      "table": "workspace_invitations",
+      "references": 34,
+      "status": "wired"
+    },
+    {
+      "symbol": "workspaceLicenses",
+      "table": "workspace_licenses",
+      "references": 23,
+      "status": "wired"
+    }
+  ],
+  "domainModules": [
+    "src/domain/agentTaskRetryPolicy.ts",
+    "src/domain/aiPricing.ts",
+    "src/domain/backoff.ts",
+    "src/domain/billingAndTools.ts",
+    "src/domain/discoveryModes.ts",
+    "src/domain/edgeFallbacks.ts",
+    "src/domain/entitlements.ts",
+    "src/domain/financeReconciliation.ts",
+    "src/domain/graphEngine.ts",
+    "src/domain/healthAlert.ts",
+    "src/domain/identifyUrl.ts",
+    "src/domain/intentValidator.ts",
+    "src/domain/introductionStateMachine.ts",
+    "src/domain/matchEngine.ts",
+    "src/domain/matchQuality.ts",
+    "src/domain/mfaTotp.ts",
+    "src/domain/policyEngine.ts",
+    "src/domain/rankingEngine.ts",
+    "src/domain/rankingStructures.ts",
+    "src/domain/refundPolicy.ts",
+    "src/domain/relationshipEngine.ts",
+    "src/domain/securityGuards.ts",
+    "src/domain/signupIntent.ts",
+    "src/domain/signupRoles.ts",
+    "src/domain/subscriptionAccess.ts",
+    "src/domain/supportSla.ts",
+    "src/domain/textSimilarity.ts"
+  ],
+  "serviceModules": [
+    "src/server/services/a2aGateway.ts",
+    "src/server/services/a2aOauth.ts",
+    "src/server/services/abuse.ts",
+    "src/server/services/adminBootstrap.ts",
+    "src/server/services/agentRegistry.ts",
+    "src/server/services/agentTaskRetry.ts",
+    "src/server/services/ai.ts",
+    "src/server/services/apiKeyOwner.ts",
+    "src/server/services/audit.ts",
+    "src/server/services/backgroundLeader.ts",
+    "src/server/services/betterAuthPassword.ts",
+    "src/server/services/betterAuthTokenProtection.ts",
+    "src/server/services/contactImport.ts",
+    "src/server/services/email.ts",
+    "src/server/services/emailOutbox.ts",
+    "src/server/services/emailTransport.ts",
+    "src/server/services/emailVerificationCodes.ts",
+    "src/server/services/entitlements.ts",
+    "src/server/services/fieldEncryption.ts",
+    "src/server/services/healthMonitor.ts",
+    "src/server/services/lifecycle.ts",
+    "src/server/services/localAuth.ts",
+    "src/server/services/lockout.ts",
+    "src/server/services/matchAnalytics.ts",
+    "src/server/services/mcpLayer.ts",
+    "src/server/services/mfaChallenge.ts",
+    "src/server/services/mfaSecrets.ts",
+    "src/server/services/mfaStepUp.ts",
+    "src/server/services/notifications.ts",
+    "src/server/services/openapi.ts",
+    "src/server/services/passkeyEnrollment.ts",
+    "src/server/services/passwordCredentials.ts",
+    "src/server/services/paystack.ts",
+    "src/server/services/piiFieldEncryption.ts",
+    "src/server/services/portfolios.ts",
+    "src/server/services/ranking.ts",
+    "src/server/services/referral.ts",
+    "src/server/services/relationshipGraph.ts",
+    "src/server/services/retry.ts",
+    "src/server/services/search.ts",
+    "src/server/services/secretReencryption.ts",
+    "src/server/services/securityStateMaintenance.ts",
+    "src/server/services/sessionJwt.ts",
+    "src/server/services/subscriptionGate.ts",
+    "src/server/services/supportAccess.ts",
+    "src/server/services/webhookDispatcher.ts",
+    "src/server/services/webhookSecrets.ts"
+  ],
+  "pages": [
+    "src/pages/app/AgentControlPage.tsx",
+    "src/pages/app/AnalyticsPage.tsx",
+    "src/pages/app/DiscoverPage.tsx",
+    "src/pages/app/ExtensionsPage.tsx",
+    "src/pages/app/HomeDashboard.tsx",
+    "src/pages/app/IntegrationsPage.tsx",
+    "src/pages/app/IntentionsPage.tsx",
+    "src/pages/app/IntroductionsPage.tsx",
+    "src/pages/app/MatchesPage.tsx",
+    "src/pages/app/NetworkPage.tsx",
+    "src/pages/app/NotificationsSettingsPage.tsx",
+    "src/pages/app/PortfoliosPage.tsx",
+    "src/pages/app/PrivacyPage.tsx",
+    "src/pages/app/ProfilePage.tsx",
+    "src/pages/app/RelationshipsPage.tsx",
+    "src/pages/app/WorkspaceHubsPage.tsx",
+    "src/pages/auth/AuthPages.tsx",
+    "src/pages/auth/OnboardingPage.tsx",
+    "src/pages/org/BillingSettingsPage.tsx",
+    "src/pages/org/CheckoutPage.tsx",
+    "src/pages/org/OrgEnterpriseTabs.tsx",
+    "src/pages/org/OrgWorkspacePage.tsx",
+    "src/pages/platform/CommercialAdminPage.tsx",
+    "src/pages/platform/PlatformOpsPage.tsx",
+    "src/pages/public/ContactPage.tsx",
+    "src/pages/public/HomePage.tsx",
+    "src/pages/public/PublicExtrasPage.tsx",
+    "src/pages/public/SubPages.tsx"
+  ],
+  "tests": [
+    "src/components/billing/CheckoutSession.test.ts",
+    "src/domain/adversarialPrivacy.test.ts",
+    "src/domain/agentTaskRetry.test.ts",
+    "src/domain/commercial/proration.test.ts",
+    "src/domain/commercial/subscriptionState.test.ts",
+    "src/domain/commercial/tax.test.ts",
+    "src/domain/commercialOps.test.ts",
+    "src/domain/domain.test.ts",
+    "src/domain/edgeFallbacks.test.ts",
+    "src/domain/entitlements.test.ts",
+    "src/domain/intelligenceEngines.test.ts",
+    "src/domain/mfaTotp.test.ts",
+    "src/domain/secretRotation.test.ts",
+    "src/domain/securityGuards.test.ts",
+    "src/domain/supportAccess.test.ts",
+    "src/lib/chunkLoadRecovery.test.ts",
+    "src/lib/firebase.test.ts",
+    "src/seo/site.test.ts",
+    "src/server/config.test.ts",
+    "src/server/cookies.test.ts",
+    "src/server/middleware/adminGate.test.ts",
+    "src/server/middleware/rateLimit.postgres.test.ts",
+    "src/server/middleware/rateLimit.store.test.ts",
+    "src/server/middleware/rateLimit.test.ts",
+    "src/server/middleware/safeRouter.test.ts",
+    "src/server/pagination.test.ts",
+    "src/server/routes/commercialAdmin.creditNotes.db.test.ts",
+    "src/server/routes/commercialAdmin.test.ts",
+    "src/server/routes/contactImport.suppression.db.test.ts",
+    "src/server/routes/intelligence.db.test.ts",
+    "src/server/routes/localAuth.signup.test.ts",
+    "src/server/routes/supportAccess.db.test.ts",
+    "src/server/services/a2aOauth.test.ts",
+    "src/server/services/adminBootstrap.test.ts",
+    "src/server/services/agentTaskRetry.consumer.test.ts",
+    "src/server/services/apiKeyOwner.test.ts",
+    "src/server/services/backgroundLeader.test.ts",
+    "src/server/services/betterAuthTokenProtection.test.ts",
+    "src/server/services/commercial/analyticsWindow.db.test.ts",
+    "src/server/services/commercial/autoTopup.db.test.ts",
+    "src/server/services/commercial/businessModules.db.test.ts",
+    "src/server/services/commercial/catalog.test.ts",
+    "src/server/services/commercial/cohortSnapshots.db.test.ts",
+    "src/server/services/commercial/cohortSnapshots.test.ts",
+    "src/server/services/commercial/commercialUniqueKeys.db.test.ts",
+    "src/server/services/commercial/creditBudgets.db.test.ts",
+    "src/server/services/commercial/creditRecognition.db.test.ts",
+    "src/server/services/commercial/creditsConsumption.db.test.ts",
+    "src/server/services/commercial/financialCorrections.db.test.ts",
+    "src/server/services/commercial/lifecycleDunning.db.test.ts",
+    "src/server/services/commercial/marketplaceConnector.db.test.ts",
+    "src/server/services/commercial/marketplaceConnector.test.ts",
+    "src/server/services/commercial/marketplaceFulfilment.db.test.ts",
+    "src/server/services/commercial/recognitionSettlement.db.test.ts",
+    "src/server/services/commercial/reconciliationOps.db.test.ts",
+    "src/server/services/commercial/reconciliationOps.test.ts",
+    "src/server/services/commercial/reconciliationRuns.db.test.ts",
+    "src/server/services/commercial/refundPolicy.test.ts",
+    "src/server/services/commercial/subscriptionFees.db.test.ts",
+    "src/server/services/commercial/subscriptionMovements.db.test.ts",
+    "src/server/services/commercial/usageLedger.db.test.ts",
+    "src/server/services/contactImport.test.ts",
+    "src/server/services/email.test.ts",
+    "src/server/services/emailOutbox.db.test.ts",
+    "src/server/services/emailOutbox.integration.test.ts",
+    "src/server/services/emailOutbox.test.ts",
+    "src/server/services/entitlements.seats.test.ts",
+    "src/server/services/localAuth.test.ts",
+    "src/server/services/lockout.test.ts",
+    "src/server/services/mcpLayer.budget.test.ts",
+    "src/server/services/mfaChallenge.store.test.ts",
+    "src/server/services/passkeyEnrollment.test.ts",
+    "src/server/services/piiFieldEncryption.test.ts",
+    "src/server/services/retry.test.ts",
+    "src/server/services/securityStateMaintenance.test.ts",
+    "src/server/staticAssets.test.ts"
+  ],
+  "migrations": [
+    "20261219_000000_baseline_schema.sql",
+    "20261222_billing_adjustments_health_samples.sql",
+    "20261222_local_password_auth.sql",
+    "20261222_webauthn_challenges.sql",
+    "20261226_password_reset_single_use.sql",
+    "20261226_users_email_unique.sql",
+    "20261226_webhook_secret_rotation_grace.sql",
+    "20261227_ai_cost_events.sql",
+    "20261227_audit_expected_count.sql",
+    "20261227_contact_requests_tenant_column.sql",
+    "20261227_trial_two_day_columns.sql",
+    "20261227_webhook_retry_queue.sql",
+    "20261231_commercial_core.sql",
+    "20261231_commercial_expansion.sql",
+    "20261231_commercial_ledger.sql",
+    "20261231_shared_runtime_state.sql",
+    "20261231_usage_unique_period.sql",
+    "20261231_z_commercial_catalog_seed.sql",
+    "20261231_zz_network_public_plan.sql",
+    "20270101_commercial_business_modules.sql",
+    "20270102_commercial_integrity.sql",
+    "20270103_financial_corrections.sql",
+    "20270104_invoice_payment_link.sql",
+    "20270105_credit_note_immutability.sql",
+    "20270106_billing_adjustment_provider_object.sql",
+    "20270107_finance_reconciliation.sql",
+    "20270108_credit_allocation_enforcement.sql",
+    "20270109_marketplace_fulfilment.sql",
+    "20270110_commercial_business_key_uniqueness.sql",
+    "20270111_credit_auto_topup.sql",
+    "20270112_auto_topup_resolution.sql",
+    "20270113_subscription_movements.sql",
+    "20270114_paystack_fee_evidence.sql",
+    "20270115_auto_topup_fee_evidence.sql",
+    "20270116_provider_reconciliation_runs.sql",
+    "20270117_revenue_recognition.sql",
+    "20270118_credit_note_recognition_allocation.sql",
+    "20270119_schedule_zero_after_full_refund.sql",
+    "20270120_credit_recognition_schedules.sql",
+    "20270121_customer_cohort_snapshots.sql",
+    "20270122_manual_invoice_service_periods.sql",
+    "20270123_credit_note_allocation_policy.sql",
+    "20270124_better_auth_core.sql",
+    "20270125_marketplace_connector_fulfilment.sql",
+    "20270126_at_rest_credentials.sql",
+    "20270127_email_verification_codes.sql",
+    "20270128_support_access_grants.sql",
+    "20270129_intelligence_engines.sql"
+  ]
+}

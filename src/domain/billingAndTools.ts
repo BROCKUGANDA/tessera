@@ -671,22 +671,6 @@ export function evaluatePasswordStrength(password: string): {
   return { score: 4, label: 'Very strong', checks };
 }
 
-export function computeRelationshipHealth(params: {
-  strength: number; // 0..1
-  daysSinceLastConfirmed: number;
-  recentNotesCount: number;
-  status: string;
-}): { score: number; band: 'warm' | 'steady' | 'cooling' | 'dormant' } {
-  if (params.status === 'archived') return { score: 20, band: 'dormant' };
-  const base = Math.max(0, Math.min(1, params.strength)) * 60;
-  const decay = Math.min(35, Math.max(0, params.daysSinceLastConfirmed) * 0.45);
-  const recencyBonus = Math.max(0, 30 - decay);
-  const notesBonus = Math.min(10, Math.max(0, params.recentNotesCount) * 3.5);
-  const score = Math.round(Math.max(5, Math.min(100, base + recencyBonus + notesBonus)));
-  const band = score >= 78 ? 'warm' : score >= 58 ? 'steady' : score >= 38 ? 'cooling' : 'dormant';
-  return { score, band };
-}
-
 // ---------------------------------------------------------------------------
 // SAML 2.0 SP Metadata XML Builder (escaped non-secret public metadata)
 // ---------------------------------------------------------------------------

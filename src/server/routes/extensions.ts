@@ -12,6 +12,7 @@ import { createSafeRouter } from '../middleware/safeRouter.ts';
 import { rateLimit } from '../middleware/rateLimit.ts';
 import { firstFieldMessage } from '../zodFriendly.ts';
 import { encryptPiiField } from '../services/piiFieldEncryption.ts';
+import { refreshRelationshipHealth } from '../services/relationshipGraph.ts';
 
 export function createExtensionsRouter(): Router {
   const r = createSafeRouter();
@@ -212,10 +213,11 @@ export function createExtensionsRouter(): Router {
   // 17. Relationship health summary
   r.get('/extensions/relationship-health', requireOrgAdmin, async (req: AuthedRequest, res) => {
     const orgId = req.actor!.organizationId;
+    await refreshRelationshipHealth(orgId);
     const rows = await db.select().from(s.relationships).where(eq(s.relationships.organizationId, orgId));
-    const strong = rows.filter((x: any) => (x.strengthScore ?? 0) >= 70).length;
-    const stale = rows.filter((x: any) => (x.freshnessDays ?? 0) > 90).length;
-    res.json({ total: rows.length, strong, stale });
+    const strong = rows.filter((x) => (x.healthScore ?? 0) >= 70).length;
+    const stale = rows.filter((x) => (x.freshnessDays ?? 0) > 90).length;
+    res.json({ total: rows.length, strong, stale, warm: rows.filter((x) => x.healthBand === 'warm').length, coolingOrDormant: rows.filter((x) => x.healthBand === 'cooling' || x.healthBand === 'dormant').length });
   });
 
   // 18. Onboarding checklist status

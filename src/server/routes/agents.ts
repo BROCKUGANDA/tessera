@@ -18,6 +18,7 @@ import { deletionGraceDays, scheduledDeletionAt } from '../services/lifecycle.ts
 import { encryptOauthClientSecret } from '../services/a2aOauth.ts';
 import { dispatchA2ADiscovery } from '../services/a2aGateway.ts';
 import { MCP_TOOL_CATALOG, executeMcpTool } from '../services/mcpLayer.ts';
+import { addAgentCapability, ensureAgentRegistry, publishAgentVersion, setCapabilityEnabled } from '../services/agentRegistry.ts';
 import {
   decryptAgentMemoryRow,
   decryptOpportunityRow,
@@ -89,9 +90,35 @@ export function createAgentsRouter(): Router {
         list.push(a);
         authByAgent.set(a.agentId, list);
       }
+      for (const agent of agentRows) {
+        await ensureAgentRegistry({ id: agent.id, agentType: agent.agentType, modelId: agent.modelId, isDemo: agent.isDemo });
+      }
+      const [capRows, verRows] = orgAgentIds.length > 0
+        ? await Promise.all([
+            db.select().from(s.agentCapabilities).where(inArray(s.agentCapabilities.agentId, orgAgentIds)),
+            db.select().from(s.agentVersions).where(inArray(s.agentVersions.agentId, orgAgentIds)),
+          ])
+        : [[], []];
+      const capsByAgent = new Map<string, typeof capRows>();
+      for (const c of capRows) {
+        const list = capsByAgent.get(c.agentId) ?? [];
+        list.push(c);
+        capsByAgent.set(c.agentId, list);
+      }
+      const versByAgent = new Map<string, typeof verRows>();
+      for (const v of verRows) {
+        const list = versByAgent.get(v.agentId) ?? [];
+        list.push(v);
+        versByAgent.set(v.agentId, list);
+      }
       const nameMap = new Map(agentRows.map((a) => [a.id, a.name]));
       res.json({
-        agents: agentRows.map((a) => ({ ...a, authorizations: authByAgent.get(a.id) ?? [] })),
+        agents: agentRows.map((a) => ({
+          ...a,
+          authorizations: authByAgent.get(a.id) ?? [],
+          capabilities: (capsByAgent.get(a.id) ?? []).slice().sort((x, y) => x.capabilityKey.localeCompare(y.capabilityKey)),
+          versions: (versByAgent.get(a.id) ?? []).slice().sort((x, y) => y.createdAt.getTime() - x.createdAt.getTime()),
+        })),
         tasks: taskRows.map((t) => ({ ...t, agentName: nameMap.get(t.agentId) || 'Agent' })),
         memories: memRows.map(decryptAgentMemoryRow),
         pagination: {
@@ -102,6 +129,145 @@ export function createAgentsRouter(): Router {
       });
     } catch {
       res.status(500).json({ error: 'Unable to load agent registry.' });
+    }
+  });
+
+  router.get('/agents/:id/versions', async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      const paramsParsed = z.object({ id: idField }).safeParse(req.params);
+      if (!paramsParsed.success) {
+        res.status(400).json({ error: firstFieldMessage(paramsParsed.error, 'Invalid agent.') });
+        return;
+      }
+      const [agent] = await db
+        .select({ id: s.agents.id })
+        .from(s.agents)
+        .where(and(eq(s.agents.id, paramsParsed.data.id), eq(s.agents.organizationId, actor.organizationId)))
+        .limit(1);
+      if (!agent) {
+        res.status(404).json({ error: 'Agent not found.' });
+        return;
+      }
+      const versions = await db
+        .select()
+        .from(s.agentVersions)
+        .where(eq(s.agentVersions.agentId, agent.id))
+        .orderBy(desc(s.agentVersions.createdAt));
+      res.json({ versions });
+    } catch {
+      res.status(500).json({ error: 'Unable to load agent versions.' });
+    }
+  });
+
+  router.post('/agents/:id/versions', requireRole('org_admin', 'platform_admin'), async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      const paramsParsed = z.object({ id: idField }).safeParse(req.params);
+      if (!paramsParsed.success) {
+        res.status(400).json({ error: firstFieldMessage(paramsParsed.error, 'Invalid agent.') });
+        return;
+      }
+      const schema = z.object({
+        version: z.string().regex(/^\d+\.\d+\.\d+$/, 'Use semantic version format x.y.z.'),
+        notes: z.string().max(500).optional().default(''),
+      });
+      const parsed = schema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: firstFieldMessage(parsed.error, 'Invalid agent version payload.') });
+        return;
+      }
+      const result = await publishAgentVersion(actor.organizationId, paramsParsed.data.id, parsed.data.version, parsed.data.notes);
+      if (!result.ok) {
+        if (result.code === 'AGENT_NOT_FOUND') {
+          res.status(404).json({ error: 'Agent not found.' });
+          return;
+        }
+        res.status(409).json({ error: 'Version already exists.' });
+        return;
+      }
+      await appendAuditEvent({
+        organizationId: actor.organizationId,
+        actorUserId: actor.userId,
+        actorLabel: actor.displayName,
+        action: 'agent.version_published',
+        resourceType: 'agent',
+        resourceId: paramsParsed.data.id,
+        summary: `Published agent version ${parsed.data.version}.`,
+        correlationId: req.correlationId,
+        isDemo: actor.isSandbox,
+      });
+      res.status(201).json({ version: result.version });
+    } catch {
+      res.status(500).json({ error: 'Unable to publish agent version.' });
+    }
+  });
+
+  router.post('/agents/:id/capabilities', requireRole('org_admin', 'platform_admin'), async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      const paramsParsed = z.object({ id: idField }).safeParse(req.params);
+      if (!paramsParsed.success) {
+        res.status(400).json({ error: firstFieldMessage(paramsParsed.error, 'Invalid agent.') });
+        return;
+      }
+      const schema = z.object({
+        capabilityKey: z.string().min(2).max(80).regex(/^[a-z0-9_]+$/),
+        description: z.string().min(4).max(300),
+      });
+      const parsed = schema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: firstFieldMessage(parsed.error, 'Invalid capability payload.') });
+        return;
+      }
+      const result = await addAgentCapability(actor.organizationId, paramsParsed.data.id, parsed.data.capabilityKey, parsed.data.description);
+      if (!result.ok) {
+        if (result.code === 'AGENT_NOT_FOUND') {
+          res.status(404).json({ error: 'Agent not found.' });
+          return;
+        }
+        res.status(409).json({ error: 'Capability already exists for this agent.' });
+        return;
+      }
+      res.status(201).json({ capability: result.capability });
+    } catch {
+      res.status(500).json({ error: 'Unable to add agent capability.' });
+    }
+  });
+
+  router.patch('/agents/capabilities/:capabilityId', requireRole('org_admin', 'platform_admin'), async (req: AuthedRequest, res) => {
+    try {
+      const actor = req.actor!;
+      const paramsParsed = z.object({ capabilityId: idField }).safeParse(req.params);
+      if (!paramsParsed.success) {
+        res.status(400).json({ error: firstFieldMessage(paramsParsed.error, 'Invalid capability.') });
+        return;
+      }
+      const schema = z.object({ enabled: z.boolean() });
+      const parsed = schema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: firstFieldMessage(parsed.error, 'Provide enabled true or false.') });
+        return;
+      }
+      const updated = await setCapabilityEnabled(actor.organizationId, paramsParsed.data.capabilityId, parsed.data.enabled);
+      if (!updated) {
+        res.status(404).json({ error: 'Capability not found.' });
+        return;
+      }
+      await appendAuditEvent({
+        organizationId: actor.organizationId,
+        actorUserId: actor.userId,
+        actorLabel: actor.displayName,
+        action: 'agent.capability_updated',
+        resourceType: 'agent_capability',
+        resourceId: updated.id,
+        summary: `Capability ${updated.capabilityKey} ${updated.enabled ? 'enabled' : 'disabled'}.`,
+        correlationId: req.correlationId,
+        isDemo: actor.isSandbox,
+      });
+      res.json({ capability: updated });
+    } catch {
+      res.status(500).json({ error: 'Unable to update agent capability.' });
     }
   });
 

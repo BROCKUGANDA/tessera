@@ -16,6 +16,7 @@ import { clampAutonomyLevel } from '../../domain/policyEngine.ts';
 import { subscriptionKeepsAccess, trialExpired, trialWindowEndsAt } from '../../domain/subscriptionAccess.ts';
 import { tenantSubscriptionRow } from '../services/subscriptionGate.ts';
 import { appendAuditEvent } from '../services/audit.ts';
+import { syncSelfPersonFromProfile } from '../services/relationshipGraph.ts';
 import { fireAndForget, sendVerificationEmail } from '../services/email.ts';
 import { mintEmailVerificationToken } from '../services/localAuth.ts';
 import { buildClearCsrfCookie, buildClearSessionCookie, parseCookies, SESSION_COOKIE_NAME } from '../cookies.ts';
@@ -33,6 +34,13 @@ import {
   AiUnavailableError,
   isAiConfigured,
 } from '../services/ai.ts';
+
+const intentConstraintSchema = z.object({
+  field: z.enum(['seniority', 'orgSize', 'industry', 'geography', 'availability', 'verificationStatus', 'expertiseCount']),
+  operator: z.enum(['equals', 'not_equals', 'in', 'gte', 'lte', 'contains_any']),
+  value: z.string().min(1).max(200),
+  required: z.boolean().default(true),
+});
 
 const createIntentSchema = z.object({
   title: z.string().min(4).max(160),
@@ -55,6 +63,7 @@ const createIntentSchema = z.object({
   isSharedWithOrg: z.boolean().default(false),
   expiresAt: z.string().nullable().optional(),
   exclusions: z.array(z.object({ type: z.string().default('industry'), value: z.string().min(1) })).default([]),
+  constraints: z.array(intentConstraintSchema).max(20).default([]),
 });
 
 const createOfferSchema = z.object({
@@ -320,6 +329,11 @@ export function createCoreRouter(): Router {
           .update(s.users)
           .set({ displayName: parsed.data.fullName, updatedAt: new Date() })
           .where(eq(s.users.id, actor.userId));
+      }
+      try {
+        await syncSelfPersonFromProfile(actor);
+      } catch (err) {
+        console.error('Self person sync failed:', err instanceof Error ? err.message : err);
       }
 
       await appendAuditEvent({
@@ -797,6 +811,24 @@ export function createCoreRouter(): Router {
           value: ex.value,
         });
       }
+      const constraintsToWrite = [...d.constraints];
+      if (d.seniority && !constraintsToWrite.some((c) => c.field === 'seniority')) {
+        constraintsToWrite.push({ field: 'seniority', operator: 'equals', value: d.seniority, required: true });
+      }
+      if (d.orgSize && d.orgSize !== 'Any' && !constraintsToWrite.some((c) => c.field === 'orgSize')) {
+        constraintsToWrite.push({ field: 'orgSize', operator: 'equals', value: d.orgSize, required: true });
+      }
+      for (const c of constraintsToWrite) {
+        await db.insert(s.intentConstraints).values({
+          id: `ic_${crypto.randomBytes(6).toString('hex')}`,
+          intentId: id,
+          field: c.field,
+          operator: c.operator,
+          value: c.value,
+          required: c.required,
+          isDemo: actor.isSandbox,
+        });
+      }
 
       await appendAuditEvent({
         organizationId: actor.organizationId,
@@ -834,6 +866,7 @@ export function createCoreRouter(): Router {
         autonomyLevel: z.number().int().min(0).max(3).optional(),
         title: z.string().min(4).max(160).optional(),
         description: z.string().min(10).max(2000).optional(),
+        constraints: z.array(intentConstraintSchema).max(20).optional(),
       });
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) {
@@ -850,14 +883,40 @@ export function createCoreRouter(): Router {
       if (beforeIntent && nextStatus === 'active' && cadence === 'standing') {
         if (!(await requireIntentRoom(res, actor.organizationId, id))) return;
       }
+      const { constraints: nextConstraints, ...intentFields } = parsed.data;
       const [updated] = await db
         .update(s.intents)
-        .set({ ...parsed.data, updatedAt: new Date() })
+        .set({ ...intentFields, updatedAt: new Date() })
         .where(and(eq(s.intents.id, id), eq(s.intents.organizationId, actor.organizationId)))
         .returning();
       if (!updated) {
         res.status(404).json({ error: 'Intention not found.' });
         return;
+      }
+      if (nextConstraints !== undefined) {
+        await db.delete(s.intentConstraints).where(eq(s.intentConstraints.intentId, id));
+        for (const c of nextConstraints) {
+          await db.insert(s.intentConstraints).values({
+            id: `ic_${crypto.randomBytes(6).toString('hex')}`,
+            intentId: id,
+            field: c.field,
+            operator: c.operator,
+            value: c.value,
+            required: c.required,
+            isDemo: actor.isSandbox,
+          });
+        }
+        await appendAuditEvent({
+          organizationId: actor.organizationId,
+          actorUserId: actor.userId,
+          actorLabel: actor.displayName,
+          action: 'intent.constraints_updated',
+          resourceType: 'intent',
+          resourceId: id,
+          summary: `Replaced ${nextConstraints.length} matching constraint(s) for "${updated.title}".`,
+          correlationId: req.correlationId,
+          isDemo: actor.isSandbox,
+        });
       }
       await appendAuditEvent({
         organizationId: actor.organizationId,

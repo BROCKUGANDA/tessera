@@ -113,6 +113,9 @@ export function ComplianceTab() {
   const [supportAccess, setSupportAccess] = useState<SupportAccessGrantRow[]>([]);
   const [supportAccessLoading, setSupportAccessLoading] = useState(false);
   const [supportAccessBusy, setSupportAccessBusy] = useState<string | null>(null);
+  const [abuseReports, setAbuseReports] = useState<Array<{ id: string; targetType: string; targetRef: string; category: string; severity: string; summary: string; status: string; resolution: string; createdAt: string }>>([]);
+  const [abuseForm, setAbuseForm] = useState({ targetType: 'person', targetRef: '', category: 'harassment', severity: 'medium', summary: '' });
+  const [abuseBusy, setAbuseBusy] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -139,10 +142,22 @@ export function ComplianceTab() {
     }
   }, [pushToast]);
 
+  const loadAbuseReports = useCallback(async () => {
+    try {
+      const res = await apiJson<{
+        reports: Array<{ id: string; targetType: string; targetRef: string; category: string; severity: string; summary: string; status: string; resolution: string; createdAt: string }>;
+      }>('/api/v1/org/abuse-reports');
+      setAbuseReports(res.reports || []);
+    } catch {
+      /* non-fatal for compliance workbench */
+    }
+  }, []);
+
   useEffect(() => {
     void load();
     void loadSupportAccess();
-  }, [load, loadSupportAccess]);
+    void loadAbuseReports();
+  }, [load, loadSupportAccess, loadAbuseReports]);
 
   const updateControl = async (id: string, patch: Partial<Pick<ComplianceControl, 'status' | 'evidenceNote'>>) => {
     try {
@@ -195,6 +210,33 @@ export function ComplianceTab() {
       pushToast(`Request marked ${status.replace(/_/g, ' ')}.`, 'ok');
     } catch {
       pushToast('Unable to update request status.', 'danger');
+    }
+  };
+
+  const submitAbuseReport = async () => {
+    if (abuseForm.targetRef.trim().length === 0 || abuseForm.summary.trim().length < 5) {
+      pushToast('Provide a target and a summary of at least 5 characters.', 'danger');
+      return;
+    }
+    setAbuseBusy(true);
+    try {
+      await apiJson('/api/v1/org/abuse-reports', {
+        method: 'POST',
+        body: JSON.stringify({
+          targetType: abuseForm.targetType,
+          targetRef: abuseForm.targetRef.trim(),
+          category: abuseForm.category.trim(),
+          severity: abuseForm.severity,
+          summary: abuseForm.summary.trim(),
+        }),
+      });
+      setAbuseForm({ targetType: 'person', targetRef: '', category: 'harassment', severity: 'medium', summary: '' });
+      pushToast('Abuse report submitted.', 'ok');
+      await loadAbuseReports();
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Unable to submit abuse report.', 'danger');
+    } finally {
+      setAbuseBusy(false);
     }
   };
 
@@ -412,6 +454,55 @@ export function ComplianceTab() {
                   <Button size="sm" variant="secondary" loading={supportAccessBusy === `approved:${g.id}`} disabled={g.status !== 'pending' && g.status !== 'active'} onClick={() => void decideSupportAccess(g.id, 'approved')}>Approve</Button>
                   <Button size="sm" variant="secondary" loading={supportAccessBusy === `denied:${g.id}`} disabled={g.status !== 'pending' && g.status !== 'active'} onClick={() => void decideSupportAccess(g.id, 'denied')}>Deny</Button>
                 </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </Surface>
+
+      <Surface className="space-y-3">
+        <div className="space-y-0.5">
+          <h2 className="text-sm font-semibold text-ink">Abuse reports</h2>
+          <p className="text-xs text-ink-muted">Report suspected abuse, harassment or policy violations. Platform operations triage reports; resolving a person report can add an organization-level suppression rule.</p>
+        </div>
+        <div className="flex flex-wrap items-end gap-3">
+          <Field label="Target type">
+            <Select value={abuseForm.targetType} onChange={(e) => setAbuseForm((f) => ({ ...f, targetType: e.target.value }))}>
+              <option value="person">Person</option>
+              <option value="organization">Organization</option>
+              <option value="message">Message</option>
+              <option value="agent">Agent</option>
+              <option value="other">Other</option>
+            </Select>
+          </Field>
+          <Field label="Target reference">
+            <Input value={abuseForm.targetRef} onChange={(e) => setAbuseForm((f) => ({ ...f, targetRef: e.target.value }))} placeholder="Person ID or description" />
+          </Field>
+          <Field label="Category">
+            <Input value={abuseForm.category} onChange={(e) => setAbuseForm((f) => ({ ...f, category: e.target.value }))} placeholder="harassment" />
+          </Field>
+          <Field label="Severity">
+            <Select value={abuseForm.severity} onChange={(e) => setAbuseForm((f) => ({ ...f, severity: e.target.value }))}>
+              <option value="low">Low</option>
+              <option value="medium">Medium</option>
+              <option value="high">High</option>
+              <option value="critical">Critical</option>
+            </Select>
+          </Field>
+          <Field label="Summary">
+            <Input value={abuseForm.summary} onChange={(e) => setAbuseForm((f) => ({ ...f, summary: e.target.value }))} placeholder="What happened?" />
+          </Field>
+          <Button size="sm" variant="primary" loading={abuseBusy} onClick={() => void submitAbuseReport()}>Submit report</Button>
+        </div>
+        {abuseReports.length === 0 ? (
+          <p className="text-xs text-ink-muted">No abuse reports recorded for this organization.</p>
+        ) : (
+          <div className="divide-y divide-line text-xs">
+            {abuseReports.map((report) => (
+              <div key={report.id} className="space-y-1 py-3">
+                <MetaLine items={[report.category, report.severity, report.status, formatDate(report.createdAt)]} />
+                <p className="text-ink">{report.targetType}: {report.targetRef}</p>
+                <p className="text-ink-secondary">{report.summary}</p>
               </div>
             ))}
           </div>

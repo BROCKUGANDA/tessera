@@ -53,6 +53,7 @@ const ROUTES: RouteItem[] = [
   { label: 'Introductions', section: 'Workspace', to: '/app/introductions', keywords: 'proposals rooms consent blind', shortcut: 'G B', icon: Handshake },
   { label: 'Relationships', section: 'Workspace', to: '/app/relationships', keywords: 'ledger notes health warm', icon: Users },
   { label: 'Opportunities', section: 'Workspace', to: '/app/opportunities', keywords: 'pipeline deals follow-through', icon: Briefcase },
+  { label: 'Portfolios & Coverage', section: 'Workspace', to: '/app/portfolios', keywords: 'portfolio coverage segments relationship manager gaps', icon: Briefcase },
   { label: 'Agent Control', section: 'Workspace', to: '/app/agent', keywords: 'agents memory autonomy a2a mcp', icon: Bot },
   { label: 'Integrations & Imports', section: 'Workspace', to: '/app/integrations', keywords: 'csv vcard oauth gmail slack crm', icon: Plug },
   { label: 'Analytics', section: 'Workspace', to: '/app/analytics', keywords: 'metrics conversion charts', icon: BarChart3 },

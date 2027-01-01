@@ -13,6 +13,7 @@ import {
 import { canManageBilling, evaluatePolicy, clampAutonomyLevel } from './policyEngine.ts';
 import { dashboardPathForRole, workspaceEntryLabel } from '../lib/dashboard.ts';
 import { evaluateMatch, sanitizeUntrustedText, deduplicateCandidates } from './matchEngine.ts';
+import { computeRelationshipHealth } from './relationshipEngine.ts';
 import { validateIntentDraft } from './intentValidator.ts';
 import {
   validateExternalUrl,
@@ -33,7 +34,6 @@ import {
   serializeCsvSafe,
   generateIcsCalendar,
   evaluatePasswordStrength,
-  computeRelationshipHealth,
   summarizeOpportunityPipeline,
   isOpenContactStatus,
   isOpenComplianceStatus,
@@ -313,7 +313,7 @@ test('match engine scores multiple signals, enforces exclusions, deduplicates, a
     visibilityScope: 'approved_network',
   });
   assert.equal(good.eligible, true);
-  assert.equal(good.signals.length, 7);
+  assert.equal(good.signals.length, 9);
   assert.ok(good.compositeScore >= 75);
   assert.equal(good.confidenceBand, 'high');
 
