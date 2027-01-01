@@ -43,14 +43,19 @@ function tryGit(gitArgs) {
 const packagePath = path.join(root, 'package.json');
 const lockPath = path.join(root, 'package-lock.json');
 const packageContent = fs.readFileSync(packagePath, 'utf8');
-const currentVersion = JSON.parse(packageContent).version;
+const packageVersion = JSON.parse(packageContent).version;
 const headSha = git(['rev-parse', 'HEAD']);
 
-let lastTag = '';
-try {
-  lastTag = git(['describe', '--tags', '--abbrev=0', '--match', 'v*']);
-} catch {
-  lastTag = '';
+// The highest version tag is the version source of truth once one exists. A
+// tag may live on a release-bump commit that was pushed tag-only (when main
+// had advanced past the tested commit), so the tag is not necessarily an
+// ancestor of HEAD; `git log <tag>..HEAD` still yields the new main commits
+// since its tested parent.
+const tagList = git(['tag', '--list', 'v*', '--sort=-v:refname']).split('\n').map((tag) => tag.trim()).filter(Boolean);
+const lastTag = tagList[0] || '';
+let currentVersion = packageVersion;
+if (lastTag) {
+  try { currentVersion = versionFromTag(lastTag); } catch { currentVersion = packageVersion; }
 }
 
 // Tags published for this exact commit (or a release-bump child of it).
