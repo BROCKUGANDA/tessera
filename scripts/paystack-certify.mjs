@@ -462,6 +462,7 @@ try {
       channel: 'card',
       legalName: 'Tessera WP2 Test Certification',
       idempotencyKey,
+      refundPolicyAcknowledged: true,
     });
     const initReference = typeof init.body?.reference === 'string' ? init.body.reference : '';
     const authorizationUrl = typeof init.body?.authorizationUrl === 'string' ? init.body.authorizationUrl : '';

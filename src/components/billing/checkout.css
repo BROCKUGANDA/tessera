@@ -3221,8 +3221,68 @@ button.co-stepper-control:hover {
   margin-top: 10px;
 }
 
+.co-refund-ack {
+  margin-top: 16px;
+  padding: 13px 14px;
+  border: 1px solid rgba(221, 192, 154, 0.32);
+  border-radius: 10px;
+  background: rgba(20, 11, 16, 0.32);
+}
+
+.co-refund-ack-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.co-refund-ack-input {
+  width: 20px;
+  height: 20px;
+  margin: 0;
+  flex: 0 0 auto;
+  accent-color: var(--co-gold);
+  cursor: pointer;
+}
+
+.co-refund-ack-input:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.co-refund-ack-label {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.55;
+  color: var(--co-ivory);
+  cursor: pointer;
+}
+
+.co-refund-ack-note {
+  margin: 7px 0 0 30px;
+  font-size: 10.5px;
+  line-height: 1.6;
+  color: rgba(247, 241, 234, 0.68);
+}
+
+.co-refund-ack-note .co-pay-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.co-refund-ack-note svg {
+  width: 11px;
+  height: 11px;
+  flex-shrink: 0;
+}
+
 .co-pay-cta {
   margin-top: 18px;
+}
+
+.co-refund-ack + .co-pay-cta {
+  margin-top: 12px;
 }
 
 .co-pay-legal {

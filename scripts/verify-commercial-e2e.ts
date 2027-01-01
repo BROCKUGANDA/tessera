@@ -180,7 +180,7 @@ async function verifyFeeCapture(token: string, db: PgClient | null): Promise<Rec
   const checkout = await call<{ mode: string; reference: string }>('/api/v1/billing/checkout/initialize', {
     method: 'POST',
     headers: { 'Idempotency-Key': idempotencyKey },
-    body: JSON.stringify({ planKey: 'professional', billingCycle: 'monthly', currency: 'USD', extraSeats: 0, addonKeys: [], channel: 'card', legalName: 'Fee Verification' }),
+    body: JSON.stringify({ planKey: 'professional', billingCycle: 'monthly', currency: 'USD', extraSeats: 0, addonKeys: [], channel: 'card', legalName: 'Fee Verification', refundPolicyAcknowledged: true }),
   }, token);
   assert.equal(checkout.status, 201, `fee checkout failed (${checkout.status}): ${JSON.stringify(checkout.body)}`);
   assert.equal(checkout.body.mode, 'sandbox');
@@ -425,7 +425,7 @@ async function main(): Promise<void> {
     assert.equal(quote.body.quote.totalSeats, 16);
 
     const idempotencyKey = `verify-commercial-${Date.now()}`;
-    const checkoutPayload = { planKey: 'team', billingCycle: 'annual', currency: 'USD', extraSeats: 0, addonKeys: [], channel: 'card', legalName: 'Verification Workspace' };
+    const checkoutPayload = { planKey: 'team', billingCycle: 'annual', currency: 'USD', extraSeats: 0, addonKeys: [], channel: 'card', legalName: 'Verification Workspace', refundPolicyAcknowledged: true };
     const checkout = await call<{ mode: string; reference: string; error?: string }>('/api/v1/billing/checkout/initialize', {
       method: 'POST',
       headers: { 'Idempotency-Key': idempotencyKey },

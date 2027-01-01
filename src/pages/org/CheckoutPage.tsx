@@ -19,6 +19,10 @@ import { apiJson } from '../../lib/firebase';
 import { useAuth } from '../../lib/auth';
 import { founderContactEmail } from '../../seo/site';
 import {
+  REFUND_POLICY_ACK_REQUIRED_MESSAGE,
+  REFUND_POLICY_PATH,
+} from '../../domain/refundPolicy';
+import {
   formatCurrencyMinor,
   type BillingCycle,
   type BillingQuote,
@@ -170,6 +174,9 @@ export function CheckoutPage() {
 
   const [submitting, setSubmitting] = useState(false);
   const [checkoutError, setCheckoutError] = useState<string | null>(null);
+  // Point-of-payment consent: never pre-checked, and kept checked across plan
+  // and quote updates while the buyer is still on this checkout.
+  const [refundPolicyAcknowledged, setRefundPolicyAcknowledged] = useState(false);
   const [sandboxModal, setSandboxModal] = useState<{
     reference: string;
     amountMinor: number;
@@ -417,6 +424,7 @@ export function CheckoutPage() {
             reference: res.transaction?.reference || reference,
             mode: res.transaction?.mode || 'live',
           });
+          setRefundPolicyAcknowledged(false);
           setLiveSession(null);
           setRedirecting(false);
           setMobileSummaryOpen(false);
@@ -615,6 +623,12 @@ export function CheckoutPage() {
 
   const handleInitialize = async () => {
     if (submittingRef.current) return;
+    // Defense in depth: the Pay button is disabled until the buyer ticks the
+    // acknowledgement, and no live or sandbox initialization may start without it.
+    if (!refundPolicyAcknowledged) {
+      setCheckoutError(REFUND_POLICY_ACK_REQUIRED_MESSAGE);
+      return;
+    }
     setCheckoutError(null);
     setPaymentNotice(null);
 
@@ -689,6 +703,7 @@ export function CheckoutPage() {
           billingEmail: email || undefined,
           legalName: name || undefined,
           idempotencyKey,
+          refundPolicyAcknowledged: true,
         }),
       });
 
@@ -800,6 +815,7 @@ export function CheckoutPage() {
         reference: res.transaction.reference,
         mode: res.transaction.mode,
       });
+      setRefundPolicyAcknowledged(false);
       clearSavedLiveSession();
       pushToast(`Sandbox invoice ${res.invoice.invoiceNumber} settled.`, 'ok');
       await loadOverview();
@@ -825,7 +841,9 @@ export function CheckoutPage() {
 
   let payDisabledReason: string | null = null;
   if (!paystackUnavailable) {
-    if (quoteError) {
+    if (!refundPolicyAcknowledged) {
+      payDisabledReason = REFUND_POLICY_ACK_REQUIRED_MESSAGE;
+    } else if (quoteError) {
       payDisabledReason =
         'Payment is disabled until the order total is recalculated. Retry the total before paying.';
     } else if (promoError) {
@@ -845,7 +863,8 @@ export function CheckoutPage() {
       !quoteError &&
       !promoError &&
       paystackAvailable &&
-      !verifying,
+      !verifying &&
+      refundPolicyAcknowledged,
   );
 
   const totalAnnouncement = quote
@@ -1320,6 +1339,8 @@ export function CheckoutPage() {
                             verifying={verifying}
                             canPay={canPay}
                             payDisabledReason={payDisabledReason}
+                            refundPolicyAcknowledged={refundPolicyAcknowledged}
+                            onRefundPolicyAcknowledgedChange={setRefundPolicyAcknowledged}
                             paystackUnavailable={paystackUnavailable}
                             supportEmail={supportEmail}
                             onEditPlan={() => goToStep(1)}
@@ -1358,7 +1379,7 @@ export function CheckoutPage() {
           <nav className="co-footer-links" aria-label="Checkout legal and support">
             <Link to="/privacy">Privacy Notice</Link>
             <Link to="/terms">Terms of Service</Link>
-            <Link to="/refund-policy">No-Refund Policy</Link>
+            <Link to={REFUND_POLICY_PATH}>No-Refund Policy</Link>
             <a href={supportMailto}>Support</a>
           </nav>
           <p className="co-footer-note">

@@ -17,6 +17,7 @@ import {
   type PaystackChannel,
   type PlanKey,
 } from '../../domain/billingAndTools';
+import { REFUND_POLICY_ACK_LABEL, REFUND_POLICY_PATH } from '../../domain/refundPolicy';
 import { channelLabel, type BillingOverview, type DetailsValues, type LiveSessionState, type SettlementInfo } from './CheckoutTypes';
 import { QuoteRecovery, Spinner } from './CheckoutPrimitives';
 import { CheckoutTrustPanel } from './CheckoutTrustPanel';
@@ -48,6 +49,8 @@ interface ReviewStepProps {
   verifying: boolean;
   canPay: boolean;
   payDisabledReason: string | null;
+  refundPolicyAcknowledged: boolean;
+  onRefundPolicyAcknowledgedChange: (acknowledged: boolean) => void;
   paystackUnavailable: boolean;
   supportEmail: string;
   onEditPlan: () => void;
@@ -79,6 +82,8 @@ export function CheckoutReviewStep({
   verifying,
   canPay,
   payDisabledReason,
+  refundPolicyAcknowledged,
+  onRefundPolicyAcknowledgedChange,
   paystackUnavailable,
   supportEmail,
   onEditPlan,
@@ -432,6 +437,37 @@ export function CheckoutReviewStep({
               </button>
             </div>
           ) : null}
+
+          <div className="co-refund-ack">
+            <div className="co-refund-ack-row">
+              <input
+                id="checkout-refund-policy-ack"
+                type="checkbox"
+                className="co-refund-ack-input"
+                checked={refundPolicyAcknowledged}
+                onChange={(event) => onRefundPolicyAcknowledgedChange(event.target.checked)}
+                disabled={submitting}
+                aria-required="true"
+                aria-describedby="co-refund-ack-note"
+              />
+              <label htmlFor="checkout-refund-policy-ack" className="co-refund-ack-label">
+                {REFUND_POLICY_ACK_LABEL}
+              </label>
+            </div>
+            <p id="co-refund-ack-note" className="co-refund-ack-note">
+              Required before paying.{' '}
+              <Link
+                to={REFUND_POLICY_PATH}
+                className="co-pay-link"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                <span>Read the No-Refund Policy</span>
+                <ExternalLink aria-hidden="true" />
+                <span className="sr-only"> (opens in a new tab)</span>
+              </Link>
+            </p>
+          </div>
 
           <button
             type="button"

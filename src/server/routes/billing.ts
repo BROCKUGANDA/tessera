@@ -39,7 +39,12 @@ import { generateInvoicePdf, getTaxConfiguration, issueCreditNote } from '../ser
 import { scheduleDunning } from '../services/commercial/dunning.ts';
 import { postLedgerEvent } from '../services/commercial/ledger.ts';
 import { verifyMfaStepUpCode } from '../services/mfaStepUp.ts';
-import { refundPolicyErrorBody } from '../../domain/refundPolicy.ts';
+import {
+  REFUND_POLICY_ACK_REQUIRED_CODE,
+  REFUND_POLICY_ACK_REQUIRED_MESSAGE,
+  refundPolicyAcknowledgementMetadata,
+  refundPolicyErrorBody,
+} from '../../domain/refundPolicy.ts';
 
 interface CheckoutLineItem {
   kind: string;
@@ -234,6 +239,22 @@ const quoteSchema = z.object({
   addonKeys: z.array(z.string().max(60)).max(10).default([]),
   promoCode: z.string().max(40).optional().nullable(),
   idempotencyKey: z.string().max(120).optional(),
+});
+
+/**
+ * Checkout initialization requires an explicit acknowledgement of the
+ * no-refund policy before either a live Paystack transaction or a sandbox
+ * transaction can be created. `z.literal(true)` rejects missing, false and
+ * non-boolean values; the route returns a dedicated error code before any
+ * database or provider work happens.
+ */
+export const checkoutInitializeSchema = quoteSchema.extend({
+  channel: z.enum(['card', 'bank_transfer', 'ussd', 'mobile_money', 'bank']).default('card'),
+  billingEmail: z.string().email().max(160).optional(),
+  legalName: z.string().max(160).optional(),
+  refundPolicyAcknowledged: z.literal(true, {
+    error: REFUND_POLICY_ACK_REQUIRED_MESSAGE,
+  }),
 });
 
 async function resolvePromo(code: string | null | undefined): Promise<{
@@ -1267,13 +1288,18 @@ export function createBillingRouter(): Router {
   router.post('/billing/checkout/initialize', requireBillingAccess, async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
-      const schema = quoteSchema.extend({
-        channel: z.enum(['card', 'bank_transfer', 'ussd', 'mobile_money', 'bank']).default('card'),
-        billingEmail: z.string().email().max(160).optional(),
-        legalName: z.string().max(160).optional(),
-      });
-      const parsed = schema.safeParse(req.body);
+      const parsed = checkoutInitializeSchema.safeParse(req.body);
       if (!parsed.success) {
+        // The no-refund acknowledgement is validated before anything else so a
+        // missing/false acknowledgement always returns the dedicated code and
+        // can never reach live Paystack initialization or sandbox creation.
+        if (parsed.error.issues.some((issue) => issue.path[0] === 'refundPolicyAcknowledged')) {
+          res.status(400).json({
+            error: REFUND_POLICY_ACK_REQUIRED_MESSAGE,
+            code: REFUND_POLICY_ACK_REQUIRED_CODE,
+          });
+          return;
+        }
         res.status(400).json({ error: firstFieldMessage(parsed.error, 'Invalid checkout payload.') });
         return;
       }
@@ -1348,7 +1374,11 @@ export function createBillingRouter(): Router {
 
       const settlementCurrency = curDef.paystackSupported ? quote.currency : 'USD';
       const settlementAmountMinor = curDef.paystackSupported ? quote.totalMinor : quote.totalUsd * 100;
-      const checkoutMetadata = buildCheckoutMetadata(quote, addonCatalog, settlementCurrency, curDef, version.annualDiscountPercent, taxConfig, minimumChargeUsd);
+      const refundAcknowledgement = refundPolicyAcknowledgementMetadata();
+      const checkoutMetadata = {
+        ...buildCheckoutMetadata(quote, addonCatalog, settlementCurrency, curDef, version.annualDiscountPercent, taxConfig, minimumChargeUsd),
+        ...refundAcknowledgement,
+      };
       const idempotencyKey = String(req.headers['idempotency-key'] || d.idempotencyKey || '').trim() || null;
       if (idempotencyKey) {
         const [existing] = await db.select().from(s.paystackTransactions).where(eq(s.paystackTransactions.idempotencyKey, idempotencyKey)).limit(1);
@@ -1535,6 +1565,9 @@ export function createBillingRouter(): Router {
           extra_seats: quote.extraSeats,
           addons: quote.addonKeys,
           promo_code: quote.promoCode,
+          refund_policy_acknowledged: true,
+          refund_policy_acknowledged_at: refundAcknowledgement.refundPolicyAcknowledgedAt,
+          refund_policy_version: refundAcknowledgement.refundPolicyVersion,
           custom_fields: [
             { display_name: 'Organization', variable_name: 'organization', value: d.legalName || profile?.legalName || actor.organizationId },
             { display_name: 'Plan', variable_name: 'plan', value: `${quote.planName} (${quote.billingCycle})` },
