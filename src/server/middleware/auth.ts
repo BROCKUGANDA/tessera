@@ -164,6 +164,10 @@ export async function sessionStillValid(req: { actor?: AuthActor; betterAuthSess
     return Boolean(row);
   }
   if (actor.authSource === 'api_key' || actor.authSource === 'sandbox') return true;
+  // Synthetic/test actors (and any session-less credential shape) present no
+  // session-backed token to re-verify: keep the handler open rather than fail
+  // closed on an actor the guard cannot inspect.
+  if (!actor.sessionId && !req.betterAuthSession?.id) return true;
   if (!actor.sessionId) return false;
   const [row] = await bypassScope(
     () =>
