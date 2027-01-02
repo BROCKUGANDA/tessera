@@ -21,7 +21,7 @@ function tenantPolicyUsing(table) {
   const tenantArm = "organization_id = current_setting('app.tenant_id', true)::text";
   const platformArm = "(current_user = 'platform_admin' AND current_setting('app.tenant_id', true) IS NULL)";
   const arms = [platformArm, tenantArm];
-  if (LOOKUP_BYPASS_TABLES.has(table) && table !== 'subscriptions') arms.push("current_user = 'app_bypass'");
+  if (LOOKUP_BYPASS_TABLES.has(table) && table !== 'subscriptions') arms.push("(current_user = 'app_bypass' AND current_setting('app.bypass_lookup', true) = 'on')");
   if (table === 'subscriptions') arms.push("(current_user = 'app_bypass' AND (organization_id = current_setting('app.tenant_id', true)::text OR current_setting('app.webhook_resolve', true) = 'on' OR current_setting('app.platform_scope', true) = 'on'))");
   if (BOOKKEEPING_BYPASS_TABLES.has(table)) arms.push("(current_user = 'app_bypass' AND (organization_id IS NULL OR organization_id = current_setting('app.tenant_id', true)::text OR current_setting('app.webhook_resolve', true) = 'on' OR current_setting('app.platform_scope', true) = 'on'))");
   if (table === 'audit_events') arms.push("(current_user = 'app_bypass' AND current_setting('app.platform_scope', true) = 'on')");
@@ -68,12 +68,38 @@ async function main() {
   for (const { table_name: table } of tenantTables) {
     await client.query(`ALTER TABLE public."${table}" ENABLE ROW LEVEL SECURITY`);
     await client.query(`DROP POLICY IF EXISTS tenant_isolation ON public."${table}"`);
+    if (table === 'sessions') {
+      // Legacy sessions carry organization_id only informationally (the login org at
+      // mint). Tenant-scoping them by organization_id hides a user's other-org session
+      // rows after a workspace switch, so logout/revoke/list/delete silently miss
+      // cross-org sessions. Scope sessions by user instead: the row's user_id must
+      // match the request's app.user_id GUC (set by applyTenant), the narrow
+      // app_bypass lookup window (pre-actor auth reads) keeps hash/id lookups, and
+      // platform console reads keep the platform arm.
+      const sessionsArms = [
+        "(current_user = 'platform_admin' AND current_setting('app.tenant_id', true) IS NULL)",
+        "(current_user = 'app_bypass' AND current_setting('app.bypass_lookup', true) = 'on')",
+        "user_id = current_setting('app.user_id', true)::text",
+      ].join(' OR ');
+      await client.query(`DROP POLICY IF EXISTS sessions_user_scope ON public."sessions"`);
+      await client.query(`CREATE POLICY sessions_user_scope ON public."sessions" USING (${sessionsArms}) WITH CHECK (${sessionsArms})`);
+      continue;
+    }
     await client.query(`CREATE POLICY tenant_isolation ON public."${table}" USING (${tenantPolicyUsing(table)}) WITH CHECK (${tenantPolicyUsing(table)})`);
   }
   for (const { table_name: table } of globalTables) {
     await client.query(`ALTER TABLE public."${table}" ENABLE ROW LEVEL SECURITY`);
     await client.query(`DROP POLICY IF EXISTS public_access ON public."${table}"`);
-    await client.query(`CREATE POLICY public_access ON public."${table}" USING (true) WITH CHECK (true)`);
+    // Global catalog tables stay publicly readable (USING true) but only platform
+    // console writes may mutate them: any tenant member role reaching a catalog write
+    // without the platform bypass fails closed instead of rewriting global pricing.
+    // promo_codes is exempt: checkout settlement increments redemption_count from a
+    // tenant-scoped app-role connection, so its write arm stays open (route guards +
+    // step-up own that surface) rather than breaking paid checkout.
+    const catalogWriteArm = table === 'promo_codes'
+      ? 'true'
+      : "(current_user = 'platform_admin') OR (current_user = 'app_bypass' AND current_setting('app.platform_scope', true) = 'on')";
+    await client.query(`CREATE POLICY public_access ON public."${table}" USING (true) WITH CHECK (${catalogWriteArm})`);
   }
   // contact_requests carries inbound PII (fullName/email/message) with no single
   // tenant owner until assigned: tenant-scoped app sessions must never read or
@@ -89,6 +115,16 @@ async function main() {
     await client.query(`CREATE POLICY tenant_isolation ON public."contact_requests" USING (${contactArms}) WITH CHECK (${contactArms})`);
     await client.query(`DROP POLICY IF EXISTS contact_requests_inbound_insert ON public."contact_requests"`);
     await client.query(`CREATE POLICY contact_requests_inbound_insert ON public."contact_requests" FOR INSERT WITH CHECK (organization_id IS NULL OR ${contactArms})`);
+  }
+  {
+    // Financial reconciliation runs have no organization_id and no tenant owner;
+    // give them an RLS floor so only platform console reads/writes reach them and
+    // any org-scoped route that ever joins them fails closed instead of leaking.
+    const platformArms = "(current_user = 'platform_admin' AND current_setting('app.tenant_id', true) IS NULL) OR (current_user = 'app_bypass' AND current_setting('app.platform_scope', true) = 'on')";
+    await client.query(`ALTER TABLE public."provider_reconciliation_runs" ENABLE ROW LEVEL SECURITY`);
+    await client.query(`ALTER TABLE public."provider_reconciliation_runs" FORCE ROW LEVEL SECURITY`);
+    await client.query(`DROP POLICY IF EXISTS provider_reconciliation_platform ON public."provider_reconciliation_runs"`);
+    await client.query(`CREATE POLICY provider_reconciliation_platform ON public."provider_reconciliation_runs" USING (${platformArms}) WITH CHECK (${platformArms})`);
   }
   let childPolicies = 0;
   for (const [table, { parent, fk }] of Object.entries(CHILD_TENANT_TABLES)) {

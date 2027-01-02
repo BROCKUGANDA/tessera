@@ -648,6 +648,9 @@ const EXTERNAL_PARTICIPANT_GET = [
 const EXTERNAL_PARTICIPANT_WRITE = [
   /^\/api\/v1\/privacy(?:\/|$)/,
   /^\/api\/v1\/auth\/logout$/,
+  // F6: guests finish onboarding with their own profile fields only; the
+  // handler ignores intent/autonomy writes for guests (no inviting-org rows).
+  /^\/api\/v1\/me\/onboarding$/,
   /^\/api\/v1\/introductions\/[^/]+\/(?:approve|decline|withdraw|cancel|block|fail|contact-share|messages|schedule|feedback|brief)$/,
 ];
 

@@ -34,6 +34,22 @@ export interface Entitlement {
 
 export type JsonRes = { status: (code: number) => { json: (body: unknown) => void } };
 
+/** A seat-room write failed after partial writes: roll the locked transaction back. */
+export class SeatRoomWriteFailed extends Error {}
+
+/**
+ * The invitation accept compare-and-set lost inside the locked seat room; carries
+ * the HTTP status/message the accept handler should answer with.
+ */
+export class SeatRoomClaimError extends Error {
+  constructor(
+    public statusCode: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
 /**
  * Loads the org's subscription entitlement. Falls back to the organization's
  * planTier when no subscription row exists yet (defensive; provisioned
@@ -141,7 +157,7 @@ export async function seatRoom(
   res: JsonRes,
   organizationId: string,
   seatsNeeded = 1,
-  writeInside?: (tx: typeof db) => Promise<void>,
+  writeInside?: (tx: typeof db) => Promise<unknown>,
 ): Promise<boolean> {
   const ent = await loadEntitlement(organizationId);
   const [subRow] = await bypassScope(() =>
@@ -161,13 +177,26 @@ export async function seatRoom(
   try {
     room = await db.transaction(async (tx) => {
       await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${organizationId}))`);
+      // B3: the subscription precondition is re-validated inside the lock; a
+      // disable/payment-failed webhook that commits between the pre-check above
+      // and this transaction must fail the room instead of granting seats.
+      const [freshSub] = await tx
+        .select()
+        .from(s.subscriptions)
+        .where(eq(s.subscriptions.organizationId, organizationId))
+        .limit(1);
+      if (!subscriptionKeepsAccess(freshSub ?? null)) return false;
       const usage = await seatUsageOn(tx, organizationId);
       if (usage.available < seatsNeeded) return false;
-      if (writeInside) await writeInside(tx);
+      if (writeInside) {
+        const writeOk = await writeInside(tx);
+        if (writeOk === false) throw new SeatRoomWriteFailed();
+      }
       return true;
     });
   } catch (err) {
     room = false;
+    if (err instanceof SeatRoomWriteFailed) return false;
     throw err;
   }
   if (!room) {

@@ -1,7 +1,7 @@
 import type { Router } from 'express';
 import { z } from 'zod';
 import { and, desc, eq, ilike, sql } from 'drizzle-orm';
-import { db } from '../../db/index.ts';
+import { db, platformQuery } from '../../db/index.ts';
 import * as s from '../../db/schema.ts';
 import crypto from 'node:crypto';
 import { verifyOrgAuditChain } from '../services/audit.ts';
@@ -141,7 +141,7 @@ export function createExtensionsRouter(): Router {
   });
 
   // 10. Batch actions
-  r.post('/extensions/batch', rateLimit({ capacity: 30, refillPerSecond: 1 }), async (req: AuthedRequest, res) => {
+  r.post('/extensions/batch', rateLimit({ name: 'extensions.batch', capacity: 30, refillPerSecond: 1 }), async (req: AuthedRequest, res) => {
     const schema = z.object({ action: z.enum(['archive', 'tag', 'export']), entityIds: z.array(z.string()).min(1).max(100) });
     const parsed = schema.safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: firstFieldMessage(parsed.error, 'Invalid payload') });
@@ -299,6 +299,7 @@ export function createExtensionsRouter(): Router {
 
   // 24. Feature flag toggle (platform admin only; flags are global)
   r.post('/extensions/feature-flag', requirePlatformAdmin, async (req: AuthedRequest, res) => {
+    return await platformQuery(async () => {
     if (req.actor!.platformRole !== 'platform_admin') {
       res.status(403).json({ error: 'Platform administrator access required.' });
       return;
@@ -316,6 +317,7 @@ export function createExtensionsRouter(): Router {
       return;
     }
     res.json({ ok: true, flag });
+    });
   });
 
   // 25. Subscription summary

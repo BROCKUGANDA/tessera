@@ -22,6 +22,9 @@ async function send(limiter: ReturnType<typeof rateLimit>, overrides: Partial<Re
     socket: { remoteAddress: '203.0.113.10' },
     ...overrides,
   } as Request;
+  if (typeof overrides.ip === 'string' && !overrides.socket) {
+    (req as { socket?: { remoteAddress?: string } }).socket = { remoteAddress: overrides.ip };
+  }
   const res = {
     setHeader(name: string, value: string) {
       result.headers.set(name.toLowerCase(), value);

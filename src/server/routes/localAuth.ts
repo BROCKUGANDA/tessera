@@ -9,6 +9,7 @@ import { localDevOrigin } from '../devOrigin.ts';
 import { db, scopeRequestTenant, withSystemDb } from '../../db/index.ts';
 import * as s from '../../db/schema.ts';
 import { provisionRealUserWorkspace } from '../../db/seed.ts';
+import { dashboardPathForRole } from '../../lib/dashboard.ts';
 import { shouldBootstrapPlatformAdmin } from '../services/adminBootstrap.ts';
 import { appendAuditEvent, recordSecurityEvent } from '../services/audit.ts';
 import { fireAndForget, sendAccountExistsEmail, sendFounderAccountEventEmail, sendOpsNotificationEmail, sendPasswordChangedEmail, sendPasswordResetEmail, sendVerificationEmail, sendWelcomeEmail, supportOpsEmail } from '../services/email.ts';
@@ -39,6 +40,7 @@ const GENERIC_EMAIL_RATE_LIMIT = 'Too many attempts. Please wait a moment and tr
 const SIGNUP_EMAIL_RATE_LIMIT = { capacity: 3, refillPerSecond: 0.05 };
 const VERIFY_CODE_EMAIL_RATE_LIMIT = { capacity: 10, refillPerSecond: 0.1 };
 const RESEND_EMAIL_RATE_LIMIT = { capacity: 3, refillPerSecond: 1 / 30 };
+const FORGOT_PASSWORD_EMAIL_RATE_LIMIT = { capacity: 3, refillPerSecond: 1 / 60 };
 
 async function enforceEmailRateLimit(
   res: Response,
@@ -106,12 +108,6 @@ function verificationLink(userId: string, email: string, req?: { headers?: unkno
   return `${base}/auth/verify?token=${encodeURIComponent(token)}`;
 }
 
-function dashboardForRole(role: string, platformRole: string): string {
-  if (platformRole === 'platform_admin' || role === 'platform_admin') return '/platform/tenants';
-  if (role === 'org_admin') return '/org/overview';
-  return '/app/home';
-}
-
 async function findUserByEmail(email: string) {
   // Deterministic across duplicate rows (defence in depth behind the unique
   // users.email index): oldest account first, never an arbitrary first match.
@@ -129,22 +125,41 @@ async function findUserByEmail(email: string) {
  * the signed fallback link. Never throws into the caller: a code-issue failure
  * still lets the link fallback go out, and delivery is fire-and-forget.
  */
+const signupVerificationInFlight = new Map<string, Promise<void>>();
+
 async function sendSignupVerificationEmail(params: {
   userId: string;
   email: string;
   req: { headers?: unknown; protocol?: unknown };
   checkoutNext: string | null;
 }): Promise<void> {
-  let verificationCode: string | undefined;
-  try {
-    const issued = await emailVerificationCodeService.issue(params.userId, params.email);
-    verificationCode = issued?.code;
-  } catch (err) {
-    console.error('Email verification code issue failed:', err instanceof Error ? err.message : err);
+  // A5: a resend racing the original sign-up email (or another resend) must not
+  // replace the outstanding code mid-flight; concurrent duplicates share one
+  // issue so exactly one redeemable code exists and every email carries it.
+  const flightKey = `${params.userId}:${String(params.email).toLowerCase()}`;
+  const inFlight = signupVerificationInFlight.get(flightKey);
+  if (inFlight) {
+    await inFlight.catch(() => undefined);
+    return;
   }
-  const link = verificationLink(params.userId, params.email, params.req, params.checkoutNext);
-  if (!verificationCode && !link) return;
-  fireAndForget('verify-email', () => sendVerificationEmail(params.email, link, verificationCode));
+  const run = (async () => {
+    let verificationCode: string | undefined;
+    try {
+      const issued = await emailVerificationCodeService.issue(params.userId, params.email);
+      verificationCode = issued?.code;
+    } catch (err) {
+      console.error('Email verification code issue failed:', err instanceof Error ? err.message : err);
+    }
+    const link = verificationLink(params.userId, params.email, params.req, params.checkoutNext);
+    if (!verificationCode && !link) return;
+    fireAndForget('verify-email', () => sendVerificationEmail(params.email, link, verificationCode));
+  })();
+  signupVerificationInFlight.set(flightKey, run);
+  try {
+    await run;
+  } finally {
+    signupVerificationInFlight.delete(flightKey);
+  }
 }
 
 /**
@@ -157,33 +172,57 @@ async function markEmailVerified(
   req: unknown,
   source: 'link' | 'code',
 ): Promise<{ promoted: boolean; alreadyVerified: boolean }> {
-  if (userRow.emailVerified) {
-    await emailVerificationCodeService.invalidate(userRow.id).catch(() => undefined);
-    return { promoted: false, alreadyVerified: true };
-  }
   const auditOrgId = userRow.activeOrganizationId ?? `org_${userRow.id}`;
   // Public verification requests have no actor yet, so no tenant GUC is set on
   // the request client. The audit append and code invalidation hit RLS-covered
   // tables and must be scoped to the account's organization first, otherwise
   // the insert is rejected and silently dropped by the best-effort catch.
   await scopeRequestTenant(auditOrgId);
-  await db.update(s.users).set({ emailVerified: true, updatedAt: new Date() }).where(eq(s.users.id, userRow.id));
-  // Verified email granted platform-admin only when creating the first admin
-  // account; once any platform admin exists, a matching email is never
-  // silently promoted (R3-B-09).
-  const [existingAdmin] = await db
-    .select({ id: s.users.id })
-    .from(s.users)
-    .where(eq(s.users.platformRole, 'platform_admin'))
-    .limit(1);
-  const promoted =
-    shouldBootstrapPlatformAdmin(userRow.email, true, process.env['PLATFORM_ADMIN_EMAIL'], !existingAdmin) &&
-    userRow.platformRole === 'user';
-  if (promoted) {
-    await db.update(s.users).set({ platformRole: 'platform_admin' }).where(eq(s.users.id, userRow.id));
-  }
-  // The address is now verified; no outstanding code may remain redeemable.
-  await emailVerificationCodeService.invalidate(userRow.id).catch(() => undefined);
+  // A3/A4: the verify+mark step is single-flight per user and atomic inside one
+  // transaction: the emailVerified flip is conditional (email_verified=false
+  // returning) and the platform-admin bootstrap is a conditional UPDATE with a
+  // NOT EXISTS first-admin guard returning its row, so two simultaneous verifies
+  // cannot double-bootstrap or duplicate the bootstrap audit/emails.
+  const outcome = await db.transaction(async (tx) => {
+    const [fresh] = await tx.select().from(s.users).where(eq(s.users.id, userRow.id)).limit(1).for('update');
+    if (!fresh) throw new Error('Email verification lost the account row.');
+    if (fresh.emailVerified) {
+      await emailVerificationCodeService.invalidate(userRow.id).catch(() => undefined);
+      return { promoted: false, alreadyVerified: true };
+    }
+    const [flipped] = await tx
+      .update(s.users)
+      .set({ emailVerified: true, updatedAt: new Date() })
+      .where(and(eq(s.users.id, userRow.id), eq(s.users.emailVerified, false)))
+      .returning({ id: s.users.id });
+    if (!flipped) {
+      await emailVerificationCodeService.invalidate(userRow.id).catch(() => undefined);
+      return { promoted: false, alreadyVerified: true };
+    }
+    // Verified email granted platform-admin only when creating the first admin
+    // account; once any platform admin exists, a matching email is never
+    // silently promoted (R3-B-09). The conditional UPDATE with NOT EXISTS is
+    // atomic: exactly one concurrent verifier can claim the bootstrap.
+    const [bootstrapped] = await tx
+      .update(s.users)
+      .set({ platformRole: 'platform_admin' })
+      .where(
+        and(
+          eq(s.users.id, userRow.id),
+          eq(s.users.platformRole, 'user'),
+          sql`not exists (select 1 from users u where u.platform_role = 'platform_admin' and u.id <> ${s.users.id})`,
+        ),
+      )
+      .returning({ id: s.users.id });
+    const promoted =
+      Boolean(bootstrapped) &&
+      shouldBootstrapPlatformAdmin(fresh.email, true, process.env['PLATFORM_ADMIN_EMAIL'], true);
+    // The address is now verified; no outstanding code may remain redeemable.
+    await emailVerificationCodeService.invalidate(userRow.id).catch(() => undefined);
+    return { promoted, alreadyVerified: false };
+  });
+  if (outcome.alreadyVerified) return { promoted: false, alreadyVerified: true };
+  const promoted = outcome.promoted;
   await appendAuditEvent({
     organizationId: auditOrgId,
     actorUserId: userRow.id,
@@ -201,6 +240,21 @@ async function markEmailVerified(
     isDemo: Boolean(userRow.isDemo),
   }).catch(() => undefined);
   return { promoted: Boolean(promoted), alreadyVerified: false };
+}
+
+/**
+ * A4: single-flight per user around verify+mark so two concurrent verifications
+ * (link tab + inline code, double-click) serialize: the second observes the
+ * first's conditional flips instead of racing consume-then-mark.
+ */
+async function withEmailVerificationLock<T>(userId: string, fn: () => Promise<T>): Promise<T> {
+  const lockKey = `email_verification:${userId}`;
+  await db.execute(sql`SELECT pg_advisory_lock(hashtext(${lockKey}))`);
+  try {
+    return await fn();
+  } finally {
+    await db.execute(sql`SELECT pg_advisory_unlock(hashtext(${lockKey}))`).catch(() => undefined);
+  }
 }
 
 export function createLocalAuthRouter(): Router {
@@ -255,6 +309,23 @@ export function createLocalAuthRouter(): Router {
           fireAndForget('account-exists', () => sendAccountExistsEmail(email));
         } else {
           await sendSignupVerificationEmail({ userId: existing.id, email: existing.email, req, checkoutNext });
+          // F10: a returning unverified account honors the picked sign-up role by
+          // re-provisioning the personal workspace membership so the radio choice
+          // is applied, not silently ignored. Response stays the identical 202.
+          const picked = parsed.data.role;
+          if (picked === 'org_admin' || picked === 'relationship_manager' || picked === 'member') {
+            await scopeRequestTenant(`org_${existing.id}`).catch(() => undefined);
+            await db
+              .update(s.organizationMembers)
+              .set({ roleKey: picked })
+              .where(
+                and(
+                  eq(s.organizationMembers.organizationId, `org_${existing.id}`),
+                  eq(s.organizationMembers.userId, existing.id),
+                ),
+              )
+              .catch(() => undefined);
+          }
         }
         res.status(202).json(GENERIC_SIGNUP_ACCEPTED);
         return;
@@ -333,12 +404,34 @@ export function createLocalAuthRouter(): Router {
       res.status(202).json(GENERIC_SIGNUP_ACCEPTED);
     } catch (err) {
       console.error('Local sign-up failed:', err instanceof Error ? err.message : err);
+      // A1: two concurrent sign-ups for the same normalized email race the
+      // check-then-insert; the loser's insert hits the unique users.email index
+      // inside the sign-up transaction. Answer the existing-address branch
+      // (B-11 identical 202) instead of a 500, mirroring the sequential retry.
+      if ((err as { code?: string })?.code === '23505') {
+        const rawEmail =
+          typeof (req.body as { email?: unknown })?.email === 'string'
+            ? String((req.body as { email?: unknown }).email).trim().toLowerCase()
+            : '';
+        if (rawEmail) {
+          const duplicateExisting = await findUserByEmail(rawEmail);
+          if (duplicateExisting) {
+            if (duplicateExisting.emailVerified || duplicateExisting.status !== 'active') {
+              fireAndForget('account-exists', () => sendAccountExistsEmail(rawEmail));
+            } else {
+              await sendSignupVerificationEmail({ userId: duplicateExisting.id, email: duplicateExisting.email, req, checkoutNext: buildSignupCheckoutNext() });
+            }
+            res.status(202).json(GENERIC_SIGNUP_ACCEPTED);
+            return;
+          }
+        }
+      }
       res.status(500).json({ error: 'Unable to create your account right now.' });
     }
   });
 
   // POST /api/public/auth/sign-in
-  router.post('/sign-in', rateLimit({ name: 'auth.signin', capacity: 20, refillPerSecond: 0.4 }), async (req, res) => {
+  router.post('/sign-in', rateLimit({ name: 'auth.signin', capacity: 5, refillPerSecond: 0.4 }), async (req, res) => {
     try {
       const schema = z.object({
         email: z.string().max(160).regex(EMAIL_RE, 'Enter a valid email address.'),
@@ -398,7 +491,20 @@ export function createLocalAuthRouter(): Router {
       await scopeRequestTenant(user.activeOrganizationId ?? `org_${user.id}`);
       let orgId = user.activeOrganizationId;
       if (!orgId) {
-        orgId = await provisionRealUserWorkspace(user.id, user.email, user.displayName, 'member');
+        const [personal] = await db
+          .select({ roleKey: s.organizationMembers.roleKey })
+          .from(s.organizationMembers)
+          .where(
+            and(
+              eq(s.organizationMembers.organizationId, `org_${user.id}`),
+              eq(s.organizationMembers.userId, user.id),
+            ),
+          )
+          .limit(1);
+        const stored = String(personal?.roleKey ?? '');
+        const workspaceRole =
+          stored === 'org_admin' || stored === 'relationship_manager' || stored === 'member' ? stored : 'member';
+        orgId = await provisionRealUserWorkspace(user.id, user.email, user.displayName, workspaceRole as 'org_admin' | 'member' | 'relationship_manager');
         await db.update(s.users).set({ activeOrganizationId: orgId, updatedAt: new Date() }).where(eq(s.users.id, user.id));
       }
       const isPlatformAdmin = user.platformRole === 'platform_admin';
@@ -484,7 +590,7 @@ export function createLocalAuthRouter(): Router {
       res.json({
         token,
         user: { id: user.id, email: user.email, displayName: user.displayName, organizationId: orgId, role, platformRole },
-        redirectTo: dashboardForRole(role, platformRole),
+        redirectTo: dashboardPathForRole(role, platformRole),
       });
     } catch (err) {
       console.error('Local sign-in failed:', err instanceof Error ? err.message : err);
@@ -516,11 +622,11 @@ export function createLocalAuthRouter(): Router {
         return;
       }
       if (userRow.emailVerified) {
-        await markEmailVerified(userRow, req, 'link');
+        await withEmailVerificationLock(userRow.id, () => markEmailVerified(userRow, req, 'link'));
         res.json({ ok: true, alreadyVerified: true, ...(claims.next ? { next: claims.next } : {}) });
         return;
       }
-      const verified = await markEmailVerified(userRow, req, 'link');
+      const verified = await withEmailVerificationLock(userRow.id, () => markEmailVerified(userRow, req, 'link'));
       res.json({ ok: true, promoted: verified.promoted, ...(claims.next ? { next: claims.next } : {}) });
     } catch (err) {
       console.error('Email verification failed:', err instanceof Error ? err.message : err);
@@ -556,7 +662,12 @@ export function createLocalAuthRouter(): Router {
         res.status(400).json(GENERIC_VERIFY_CODE_FAILURE);
         return;
       }
-      const result: VerifyEmailVerificationCodeResult = await emailVerificationCodeService.verify(user.id, user.email, parsed.data.code);
+      const result: VerifyEmailVerificationCodeResult = await withEmailVerificationLock(user.id, async () => {
+        const inner = await emailVerificationCodeService.verify(user.id, user.email, parsed.data.code);
+        if (!inner.ok) return inner;
+        await markEmailVerified(user, req, 'code');
+        return inner;
+      });
       if (!result.ok) {
         if (result.reason === 'unavailable') {
           res.status(503).json({ error: 'Email verification is temporarily unavailable. Request a new code shortly.' });
@@ -565,7 +676,6 @@ export function createLocalAuthRouter(): Router {
         res.status(400).json(GENERIC_VERIFY_CODE_FAILURE);
         return;
       }
-      await markEmailVerified(user, req, 'code');
       res.json({ ok: true, verified: true });
     } catch (err) {
       console.error('Email code verification failed:', err instanceof Error ? err.message : err);
@@ -633,6 +743,7 @@ export function createLocalAuthRouter(): Router {
         return;
       }
       const email = parsed.data.email.trim().toLowerCase();
+      if (!(await enforceEmailRateLimit(res, emailRateLimitStore, 'auth.forgot_password.email', email, FORGOT_PASSWORD_EMAIL_RATE_LIMIT))) return;
       const user = await findUserByEmail(email);
       if (user && user.status === 'active' && user.passwordHash) {
         // Rotate the user's reset-token version first: every previously minted
@@ -737,13 +848,33 @@ export function createLocalAuthRouter(): Router {
         res.status(400).json({ error: 'This password reset link is invalid or has expired. Request a new one.' });
         return;
       }
-      await withSystemDb(async (sys) => {
-        await sys.update(s.sessions).set({ revoked: true }).where(eq(s.sessions.userId, claims.sub));
-        await sys.delete(s.betterAuthSessions).where(eq(s.betterAuthSessions.userId, claims.sub));
-        // B-02: a password reset is account recovery; any passkey enrolled before
-        // it (possibly by a session thief) must not survive the reset.
-        await sys.delete(s.webauthnCredentials).where(eq(s.webauthnCredentials.userId, claims.sub));
-      }).catch((err) => console.error('Password reset session/passkey revocation failed:', err instanceof Error ? err.message : err));
+      const orgIdReset = userRow.orgId ?? `org_${claims.sub}`;
+      let revocationFailed = false;
+      try {
+        await withSystemDb(async (sys) => {
+          await sys.update(s.sessions).set({ revoked: true }).where(eq(s.sessions.userId, claims.sub));
+          await sys.delete(s.betterAuthSessions).where(eq(s.betterAuthSessions.userId, claims.sub));
+          // B-02: a password reset is account recovery; any passkey enrolled before
+          // it (possibly by a session thief) must not survive the reset.
+          await sys.delete(s.webauthnCredentials).where(eq(s.webauthnCredentials.userId, claims.sub));
+        });
+      } catch (err) {
+        revocationFailed = true;
+        console.error('Password reset session/passkey revocation failed:', err instanceof Error ? err.message : err);
+        // D1: fail closed - the reset already committed, but old sessions/passkeys
+        // may have survived, so surface a security event and refuse the ok.
+        await scopeRequestTenant(orgIdReset);
+        await recordSecurityEvent({
+          organizationId: orgIdReset,
+          severity: 'high',
+          eventType: 'auth.password_reset_revocation_failed',
+          summary: `Password reset completed for user ${claims.sub} but session/passkey revocation failed; old credentials may still be valid.`,
+        }).catch(() => undefined);
+      }
+      if (revocationFailed) {
+        res.status(500).json({ error: 'Password updated, but old sessions could not be revoked; sign out everywhere manually.' });
+        return;
+      }
       // Post-change notifications: user confirmation, founder security notice,
       // audit chain entry and security event so a takeover cannot pass silently.
       const orgId = userRow.orgId ?? `org_${claims.sub}`;

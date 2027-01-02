@@ -177,7 +177,7 @@ export function createPasskeysRouter(): Router {
     });
   };
 
-  router.get('/me/passkeys', registerAuth, async (req: AuthedRequest, res) => {
+  router.get('/me/passkeys', rateLimit({ name: 'passkeys.list', capacity: 20, refillPerSecond: 0.5 }), registerAuth, async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
       const rows = await db
@@ -191,7 +191,7 @@ export function createPasskeysRouter(): Router {
     }
   });
 
-  router.delete('/me/passkeys/:id', registerAuth, async (req: AuthedRequest, res) => {
+  router.delete('/me/passkeys/:id', rateLimit({ name: 'passkeys.delete', capacity: 10, refillPerSecond: 0.2 }), registerAuth, async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
       const paramsParsed = z.object({ id: z.string().min(1).max(256).regex(/^[^\x00-\x1F\x7F]+$/) }).safeParse(req.params);
@@ -284,7 +284,11 @@ export function createPasskeysRouter(): Router {
     }
   });
 
-  router.post('/me/passkeys/register/verify', rateLimit({ capacity: 20, refillPerSecond: 0.5 }), registerAuth, async (req: AuthedRequest, res) => {
+  router.post(
+    '/me/passkeys/register/verify',
+    rateLimit({ name: 'passkeys.register_verify', capacity: 20, refillPerSecond: 0.5 }),
+    registerAuth,
+    async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
       const ceremonySchema = z.object({
@@ -387,7 +391,10 @@ export function createPasskeysRouter(): Router {
   });
 
   // ── Login (public, before requireAuth; tenant-scoped credential lookup per resolved org) ──
-  router.post('/auth/passkeys/options', rateLimit({ capacity: 30, refillPerSecond: 0.5 }), async (req: AuthedRequest, res) => {
+  router.post(
+    '/auth/passkeys/options',
+    rateLimit({ name: 'passkeys.login_options', capacity: 30, refillPerSecond: 0.5 }),
+    async (req: AuthedRequest, res) => {
     try {
       const emailParsed = z.object({ email: z.preprocess((v) => (v == null ? undefined : v), z.string().optional()) }).safeParse(req.body);
       if (!emailParsed.success) {
@@ -426,7 +433,10 @@ export function createPasskeysRouter(): Router {
     }
   });
 
-  router.post('/auth/passkeys/verify', rateLimit({ capacity: 30, refillPerSecond: 0.5 }), async (req: AuthedRequest, res) => {
+  router.post(
+    '/auth/passkeys/verify',
+    rateLimit({ name: 'passkeys.login_verify', capacity: 30, refillPerSecond: 0.5 }),
+    async (req: AuthedRequest, res) => {
     try {
       const assertionSchema = z.object({
         id: z.string().base64url(),

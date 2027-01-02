@@ -6,6 +6,7 @@ import type { AuthActor } from '../middleware/auth.ts';
 import { bestPaths, buildGraph, type GraphPath, type GraphEdge, type WeightedAdjacency } from '../../domain/graphEngine.ts';
 import { aggregateEvidenceConfidence, computeRelationshipHealth } from '../../domain/relationshipEngine.ts';
 import { sanitizeUntrustedText } from '../../domain/matchEngine.ts';
+import { confidentialEnterpriseAuthorized } from '../../domain/policyEngine.ts';
 
 export interface ActorGraph {
   graph: WeightedAdjacency;
@@ -116,15 +117,20 @@ export async function loadActorGraph(actor: AuthActor): Promise<ActorGraph> {
     db.select().from(s.companies).where(eq(s.companies.organizationId, actor.organizationId)),
     db.select().from(s.relationships).where(eq(s.relationships.organizationId, actor.organizationId)),
   ]);
+  const confidentialOk = confidentialEnterpriseAuthorized(actor);
   const visiblePeople = ppl.filter(
-    (p) => p.visibilityScope !== 'never_match' && (p.visibilityScope !== 'private_agent' || p.ownerUserId === actor.userId),
+    (p) =>
+      p.visibilityScope !== 'never_match' &&
+      (p.visibilityScope !== 'private_agent' || p.ownerUserId === actor.userId) &&
+      (p.visibilityScope !== 'confidential_enterprise' || confidentialOk),
   );
   const visibleIds = new Set(visiblePeople.map((p) => p.id));
   const visibleEdges = rels.filter(
     (r) =>
       visibleIds.has(r.fromPersonId) &&
       visibleIds.has(r.toPersonId) &&
-      (r.visibilityScope !== 'private_agent' || r.ownerUserId === actor.userId),
+      (r.visibilityScope !== 'private_agent' || r.ownerUserId === actor.userId) &&
+      (r.visibilityScope !== 'confidential_enterprise' || confidentialOk),
   );
   const edges: GraphEdge[] = visibleEdges.map((r) => ({
     id: r.id,

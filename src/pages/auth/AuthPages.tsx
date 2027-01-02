@@ -104,6 +104,18 @@ function sanitizeNext(raw: string | null): string | null {
   return raw;
 }
 
+/** Exact auth-area path match: '/auth' or a '/auth/<segment>' path, never a
+ * prefix look-alike such as /auth-evil. */
+function isAuthPath(p: string | null | undefined): boolean {
+  return Boolean(p && (p === '/auth' || p.startsWith('/auth/')));
+}
+
+/** Exact invitation continuation match: the invitation page or its query form,
+ * never a prefix look-alike such as /auth/invitation-evil. */
+function isInvitationPath(p: string | null | undefined): boolean {
+  return Boolean(p && (p === '/auth/invitation' || p.startsWith('/auth/invitation?')));
+}
+
 function signupIntentFromNext(next: string | null): { plan: string | null; cycle: string | null; currency: string | null } {
   if (!isCheckoutNext(next)) return { plan: null, cycle: null, currency: null };
   try {
@@ -220,7 +232,7 @@ export function AuthPage({ variant }: { variant: AuthVariant }) {
   const [otpNeedsSignIn, setOtpNeedsSignIn] = useState(false);
   const [resendCooldown, setResendCooldown] = useState(0);
 
-  const invitationFlow = variant === 'sign-up' && Boolean(explicitNext && explicitNext.startsWith('/auth/invitation'));
+  const invitationFlow = variant === 'sign-up' && isInvitationPath(explicitNext);
   const selectedIntent: SignupIntent = normalizeSignupIntent(
     invitationFlow ? {} : { plan: selectedPlan, cycle: selectedCycle, currency: selectedCurrency },
   );
@@ -228,7 +240,7 @@ export function AuthPage({ variant }: { variant: AuthVariant }) {
   // An invitation continuation must never be lost to the onboarding redirect:
   // once the invitation is accepted the invitee can finish onboarding from the
   // workspace, but a dropped invitation token cannot be recovered.
-  const invitationNextFromUrl = explicitNext && explicitNext.startsWith('/auth/invitation') ? explicitNext : null;
+  const invitationNextFromUrl = isInvitationPath(explicitNext) ? explicitNext : null;
   // Paid continuation wins over the onboarding redirect; Free sign-ups keep
   // the existing onboarding/dashboard path.
   const paidNext =
@@ -396,7 +408,16 @@ export function AuthPage({ variant }: { variant: AuthVariant }) {
     // Free sign-ups never include a checkout next.
     if (paidNext) return paidNext;
     if (invitationNextFromUrl) return invitationNextFromUrl;
-    if (loaded.user && !loaded.user.onboardingCompleted && !loaded.actor.isSandbox) return '/auth/complete-profile';
+    // Onboarding-first applies to normal users only: platform operators skip the
+    // 5-step flow (platform ops dashboard), guests are confined to their
+    // proposal room and never loop /auth/complete-profile.
+    const onboardingUser =
+      loaded.user &&
+      !loaded.user.onboardingCompleted &&
+      !loaded.actor.isSandbox &&
+      loaded.actor.platformRole !== 'platform_admin' &&
+      loaded.actor.role !== 'external_participant';
+    if (onboardingUser) return '/auth/complete-profile';
     return explicitNext || (loaded.actor.isSandbox ? '/app/home' : dashboardPathForRole(loaded.actor.role, loaded.actor.platformRole));
   };
 
@@ -405,7 +426,13 @@ export function AuthPage({ variant }: { variant: AuthVariant }) {
       const continuationNext = paidNext || invitationNextFromUrl;
       if (continuationNext) {
         navigate(continuationNext, { replace: true });
-      } else if (me.user && !me.user.onboardingCompleted && !me.actor.isSandbox) {
+      } else if (
+        me.user &&
+        !me.user.onboardingCompleted &&
+        !me.actor.isSandbox &&
+        me.actor.platformRole !== 'platform_admin' &&
+        me.actor.role !== 'external_participant'
+      ) {
         navigate('/auth/complete-profile', { replace: true });
       } else {
         navigate(explicitNext || dashboardPathForRole(me.actor.role, me.actor.platformRole), { replace: true });
@@ -428,7 +455,11 @@ export function AuthPage({ variant }: { variant: AuthVariant }) {
       }
       setPendingAction('email');
       try {
-        const loaded = await signUpEmail(fullName, email, password, refCode || undefined, signupRole, signupIntentPayload);
+        // F4: an invitation-flow sign-up never posts a picked workspace role -
+        // the invitation sets the workspace role, so the personal workspace
+        // provision falls back to member.
+        const postedRole = invitationFlow ? 'member' : signupRole;
+        const loaded = await signUpEmail(fullName, email, password, refCode || undefined, postedRole, signupIntentPayload);
         if (loaded === 'verification_sent') {
           // The same verification-code step is shown for every outcome (new
           // address, unverified existing account, verified existing account).
@@ -580,7 +611,22 @@ export function AuthPage({ variant }: { variant: AuthVariant }) {
     try {
       await apiJson(`/api/v1/invitations/${encodeURIComponent(inviteToken)}/accept`, { method: 'POST' });
       const updated = await refreshMe();
-      const next = explicitNext && !explicitNext.startsWith('/auth/') ? explicitNext : dashboardPathForRole(updated?.actor.role, updated?.actor.platformRole);
+      // F6b: invitation accept honors onboarding-first like landingFor, so an
+      // invitee lands /auth/complete-profile before the dashboard instead of
+      // skipping the 5-step onboarding entirely. Platform operators skip the
+      // flow; guests go straight to their proposal room.
+      const actor = updated?.actor;
+      if (
+        updated?.user &&
+        !updated.user.onboardingCompleted &&
+        !actor?.isSandbox &&
+        actor?.platformRole !== 'platform_admin' &&
+        actor?.role !== 'external_participant'
+      ) {
+        navigate('/auth/complete-profile', { replace: true });
+        return;
+      }
+      const next = explicitNext && !isAuthPath(explicitNext) ? explicitNext : dashboardPathForRole(updated?.actor.role, updated?.actor.platformRole);
       navigate(next);
     } catch (err) {
       setInviteError(err instanceof Error ? err.message : 'Unable to accept invitation.');
@@ -967,7 +1013,7 @@ export function AuthPage({ variant }: { variant: AuthVariant }) {
                     </p>
                   </div>
                 )}
-                {variant === 'sign-up' && (
+                {variant === 'sign-up' && !invitationFlow && (
                   <div className="space-y-2">
                     <p className="text-xs font-medium text-[#433438]">How will you enter the room?</p>
                     <div className="grid gap-2 sm:grid-cols-3" role="radiogroup" aria-label="Workspace role">
@@ -1006,7 +1052,7 @@ export function AuthPage({ variant }: { variant: AuthVariant }) {
                       })}
                     </div>
                     <p className="text-[11px] leading-relaxed text-[#614E53]">
-                      {explicitNext?.startsWith('/auth/invitation')
+                      {isInvitationPath(explicitNext)
                         ? 'You are accepting a workspace invitation: your role in that workspace is set by the invitation.'
                         : 'Joining an existing team? Use your invitation link — your role is set by the workspace invitation.'}
                     </p>

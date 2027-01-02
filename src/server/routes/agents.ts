@@ -112,10 +112,17 @@ export function createAgentsRouter(): Router {
         versByAgent.set(v.agentId, list);
       }
       const nameMap = new Map(agentRows.map((a) => [a.id, a.name]));
+      // Authorizations are administration data: org administrators (or platform
+      // operators, users.platform_role === 'platform_admin') may read them;
+      // every other member gets an empty list so admin-ish surfaces stay
+      // fail-closed in the UI. A membership roleKey of platform_admin never
+      // grants the read.
+      const canReadAuthorizations =
+        actor.role === 'org_admin' || actor.platformRole === 'platform_admin';
       res.json({
         agents: agentRows.map((a) => ({
           ...a,
-          authorizations: authByAgent.get(a.id) ?? [],
+          authorizations: canReadAuthorizations ? authByAgent.get(a.id) ?? [] : [],
           capabilities: (capsByAgent.get(a.id) ?? []).slice().sort((x, y) => x.capabilityKey.localeCompare(y.capabilityKey)),
           versions: (versByAgent.get(a.id) ?? []).slice().sort((x, y) => y.createdAt.getTime() - x.createdAt.getTime()),
         })),

@@ -36,6 +36,17 @@ BEGIN
    WHERE b.bucket_key = p_bucket_key
    FOR UPDATE;
 
+  -- Adopt the caller's policy on every consume so a deploy that tunes a limiter
+  -- takes effect immediately instead of first-writer-wins until bucket expiry.
+  v_capacity := p_capacity;
+  v_refill := p_refill_per_second;
+
+  -- Defensive pruning: expired buckets cannot accumulate even when the
+  -- lifecycle job that normally prunes them is disabled.
+  IF random() < 0.01 THEN
+    DELETE FROM rate_limit_buckets WHERE expires_at < now();
+  END IF;
+
   v_available := LEAST(v_capacity, v_tokens + EXTRACT(EPOCH FROM (v_now - v_last_refill)) * v_refill);
   IF v_available >= 1 THEN
     UPDATE rate_limit_buckets

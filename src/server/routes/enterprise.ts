@@ -7,7 +7,8 @@ import { and, asc, desc, eq, gte, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { firstFieldMessage } from '../zodFriendly.ts';
 import { localDevOrigin } from '../devOrigin.ts';
-import { db, scopeRequestTenant, bypassScope } from '../../db/index.ts';
+import { db, scopeRequestTenant, bypassScope, bypassLookup } from '../../db/index.ts';
+import { buildOauthState } from './oauthCallback.ts';
 import * as s from '../../db/schema.ts';
 import { seedComplianceControlsForOrg } from '../../db/seedExpansion.ts';
 import {
@@ -24,16 +25,17 @@ import {
   assertSafeOutboundUrl,
   safeOutboundFetch,
 } from '../../domain/securityGuards.ts';
+import { confidentialEnterpriseAuthorized } from '../../domain/policyEngine.ts';
 import { encryptWebhookSecret } from '../services/webhookSecrets.ts';
 import { secretRotationGraceMs, signingSecretFor } from '../services/webhookDispatcher.ts';
 import type { WebhookEndpointLike } from '../services/webhookDispatcher.ts';
 import { contactImportRequestSchema } from '../services/contactImport.ts';
 import { decryptComplianceRequestRow, encryptPiiField } from '../services/piiFieldEncryption.ts';
 import { mintEmailVerificationToken } from '../services/localAuth.ts';
-import { requireRole, type AuthedRequest } from '../middleware/auth.ts';
+import { requireRole, sessionStillValid, type AuthedRequest } from '../middleware/auth.ts';
 import { appendAuditEvent } from '../services/audit.ts';
 import { fireAndForget, sendComplianceRequestConfirmationEmail, sendInvitationAcceptedEmail, sendInvitationEmail, sendOpsNotificationEmail, sendVerificationEmail, supportOpsEmail } from '../services/email.ts';
-import { featureGate, seatRoom, syncSeatsUsed } from '../services/entitlements.ts';
+import { featureGate, seatRoom, syncSeatsUsed, SeatRoomClaimError, SeatRoomWriteFailed } from '../services/entitlements.ts';
 import { roleConsumesSeat } from '../../domain/entitlements.ts';
 
 const idParam = z
@@ -254,11 +256,13 @@ export function createScimRouter(): Router {
     const hash = hashSecretToken(raw);
     // The token row's organization is unknown until the hash lookup returns, so the
     // lookup runs bypass-scoped; its org scopes every following query.
-    const tokRows = await bypassScope(() =>
-      db
-        .select()
-        .from(s.scimTokens)
-        .where(and(eq(s.scimTokens.tokenHash, hash), eq(s.scimTokens.revoked, false))),
+    const tokRows = await bypassScope(
+      () =>
+        db
+          .select()
+          .from(s.scimTokens)
+          .where(and(eq(s.scimTokens.tokenHash, hash), eq(s.scimTokens.revoked, false))),
+      { strictOrg: true },
     );
     const [tok] = tokRows;
     if (!tok) {
@@ -982,11 +986,14 @@ export function createEnterpriseRouter(): Router {
           and(
             eq(s.workspaceInvitations.id, parsedParams.data.id),
             eq(s.workspaceInvitations.organizationId, actor.organizationId),
+            // B1: only a still-pending invitation can be revoked; an accepted or
+            // expired one must never flip backwards.
+            eq(s.workspaceInvitations.status, 'pending'),
           ),
         )
         .returning();
       if (!updated) {
-        res.status(404).json({ error: 'Invitation not found.' });
+        res.status(404).json({ error: 'Invitation not found or no longer pending.' });
         return;
       }
       res.json({ invitation: updated });
@@ -1188,34 +1195,56 @@ export function createEnterpriseRouter(): Router {
         return;
       }
       const hash = hashSecretToken(parsedParams.data.token);
-      const [inv] = await bypassScope(() =>
+      // B2: single-flight per invitation token - two devices accepting the same
+      // token serialize here so the second accept observes the first's terminal
+      // compare-and-set instead of racing it.
+      const flightKey = `inv-accept:${hash}`;
+      await db.execute(sql`SELECT pg_advisory_lock(hashtext(${flightKey}))`);
+      try {
+      const [invRow] = await bypassLookup(() =>
         db
           .select()
           .from(s.workspaceInvitations)
           .where(eq(s.workspaceInvitations.tokenHash, hash)),
       );
-      if (!inv || inv.status !== 'pending' || inv.isDemo) {
+      if (!invRow) {
         res.status(404).json({ error: 'Invitation is invalid or no longer pending.' });
         return;
       }
-      if (inv.expiresAt.getTime() < Date.now()) {
-        await bypassScope(() =>
-          db.update(s.workspaceInvitations).set({ status: 'expired' }).where(eq(s.workspaceInvitations.id, inv.id)),
-        );
+      // Re-scope to the inviting tenant before any membership/seat write; the hash
+      // lookup itself ran org-blind inside the bypassLookup tenant-less window.
+      await scopeRequestTenant(invRow.organizationId);
+      // Re-read the invitation under the inviting tenant's scope instead of trusting
+      // the org-blind snapshot: fails closed on stale rows (concurrent accept, admin
+      // revoke, expiry sweep) and re-validates status/expiry/email re-scoped.
+      const [fresh] = await db
+        .select()
+        .from(s.workspaceInvitations)
+        .where(eq(s.workspaceInvitations.tokenHash, hash))
+        .limit(1);
+      if (!fresh || fresh.status !== 'pending' || fresh.isDemo) {
+        res.status(404).json({ error: 'Invitation is invalid or no longer pending.' });
+        return;
+      }
+      if (fresh.expiresAt.getTime() < Date.now()) {
+        // B1: the sweep only expires a still-pending invitation.
+        await db
+          .update(s.workspaceInvitations)
+          .set({ status: 'expired' })
+          .where(and(eq(s.workspaceInvitations.id, fresh.id), eq(s.workspaceInvitations.status, 'pending')));
         res.status(410).json({ error: 'Invitation has expired.' });
         return;
       }
-      if (actor.email.toLowerCase() !== inv.email.toLowerCase()) {
+      if (actor.email.toLowerCase() !== fresh.email.toLowerCase()) {
         res.status(403).json({
-          error: `This invitation was issued for ${inv.email}. Sign in with that email address to accept it.`,
+          error: `This invitation was issued for ${fresh.email}. Sign in with that email address to accept it.`,
         });
         return;
       }
+      const inv = fresh;
       // Entitlement: accepting a seat-consuming invitation must fit the plan's seats.
-      // Re-scope the request client to the inviting tenant before seat/membership writes.
-      await scopeRequestTenant(inv.organizationId);
       if (roleConsumesSeat(inv.roleKey)) {
-        const [already] = await bypassScope(() =>
+        const [alreadyOutside] = await bypassScope(() =>
           db
             .select({ id: s.organizationMembers.id })
             .from(s.organizationMembers)
@@ -1227,8 +1256,113 @@ export function createEnterpriseRouter(): Router {
             )
             .limit(1),
         );
-        if (!already) {
-          const room = await seatRoom(res, inv.organizationId, 1, async (tx) => {
+        const acceptWrites = async (tx: typeof db): Promise<unknown> => {
+            // B1: the terminal accept is the compare-and-set INSIDE the locked seat
+            // room and BEFORE any membership write, so a concurrent revoke/expiry can
+            // never flip the invitation after seats were granted.
+            const [claimed] = await tx
+              .update(s.workspaceInvitations)
+              .set({ status: 'accepted', acceptedAt: new Date() })
+              .where(
+                and(
+                  eq(s.workspaceInvitations.id, inv.id),
+                  eq(s.workspaceInvitations.status, 'pending'),
+                  sql`${s.workspaceInvitations.expiresAt} > now()`,
+                ),
+              )
+              .returning({ id: s.workspaceInvitations.id });
+            if (!claimed) {
+              const [stale] = await tx
+                .select({ status: s.workspaceInvitations.status, expiresAt: s.workspaceInvitations.expiresAt })
+                .from(s.workspaceInvitations)
+                .where(eq(s.workspaceInvitations.id, inv.id))
+                .limit(1);
+              const expired = !stale || stale.expiresAt.getTime() <= Date.now();
+              throw new SeatRoomClaimError(
+                expired ? 410 : 409,
+                expired ? 'Invitation has expired.' : 'Invitation was already accepted or is no longer pending.',
+              );
+            }
+            // B2: membership re-check lives inside the locked room tx; a member who
+            // accepts again needs no new seat and no duplicate membership row.
+            const [already] = await tx
+              .select({ id: s.organizationMembers.id })
+              .from(s.organizationMembers)
+              .where(
+                and(
+                  eq(s.organizationMembers.organizationId, inv.organizationId),
+                  eq(s.organizationMembers.userId, actor.userId),
+                ),
+              )
+              .limit(1);
+            if (already) return true;
+            const [inserted] = await tx
+              .insert(s.organizationMembers)
+              .values({
+                id: `om_${crypto.randomBytes(6).toString('hex')}`,
+                organizationId: inv.organizationId,
+                userId: actor.userId,
+                teamId: inv.teamId,
+                roleKey: inv.roleKey === 'platform_admin' ? 'member' : inv.roleKey,
+                status: 'active',
+              })
+              .onConflictDoNothing()
+              .returning({ id: s.organizationMembers.id });
+            // B2: an unexpected conflict means the seat was not reserved by this accept.
+            if (!inserted) return false;
+            return true;
+          };
+        let room: boolean;
+        try {
+          room = alreadyOutside
+            ? await db.transaction(async (tx) => {
+                await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${inv.organizationId}))`);
+                const w = await acceptWrites(tx);
+                if (w === false) throw new SeatRoomWriteFailed();
+                return true;
+              })
+            : await seatRoom(res, inv.organizationId, 1, acceptWrites);
+        } catch (err) {
+          if (err instanceof SeatRoomClaimError) {
+            res.status(err.statusCode).json({ error: err.message });
+            return;
+          }
+          if (err instanceof SeatRoomWriteFailed) {
+            room = false;
+          } else {
+            throw err;
+          }
+        }
+        if (!room) return;
+      }
+      if (!roleConsumesSeat(inv.roleKey)) {
+        try {
+          await db.transaction(async (tx) => {
+            await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${inv.organizationId}))`);
+            // B1: the compare-and-set flip precedes any membership write here too.
+            const [c] = await tx
+              .update(s.workspaceInvitations)
+              .set({ status: 'accepted', acceptedAt: new Date() })
+              .where(
+                and(
+                  eq(s.workspaceInvitations.id, inv.id),
+                  eq(s.workspaceInvitations.status, 'pending'),
+                  sql`${s.workspaceInvitations.expiresAt} > now()`,
+                ),
+              )
+              .returning({ id: s.workspaceInvitations.id });
+            if (!c) {
+              const [stale] = await tx
+                .select({ status: s.workspaceInvitations.status, expiresAt: s.workspaceInvitations.expiresAt })
+                .from(s.workspaceInvitations)
+                .where(eq(s.workspaceInvitations.id, inv.id))
+                .limit(1);
+              const expired = !stale || stale.expiresAt.getTime() <= Date.now();
+              throw new SeatRoomClaimError(
+                expired ? 410 : 409,
+                expired ? 'Invitation has expired.' : 'Invitation was already accepted or is no longer pending.',
+              );
+            }
             await tx
               .insert(s.organizationMembers)
               .values({
@@ -1241,30 +1375,18 @@ export function createEnterpriseRouter(): Router {
               })
               .onConflictDoNothing();
           });
-          if (!room) return;
+        } catch (err) {
+          if (err instanceof SeatRoomClaimError) {
+            res.status(err.statusCode).json({ error: err.message });
+            return;
+          }
+          throw err;
         }
-      }
-      if (!roleConsumesSeat(inv.roleKey)) {
-        await db
-          .insert(s.organizationMembers)
-          .values({
-            id: `om_${crypto.randomBytes(6).toString('hex')}`,
-            organizationId: inv.organizationId,
-            userId: actor.userId,
-            teamId: inv.teamId,
-            roleKey: inv.roleKey === 'platform_admin' ? 'member' : inv.roleKey,
-            status: 'active',
-          })
-          .onConflictDoNothing();
       }
       await db
         .update(s.users)
         .set({ activeOrganizationId: inv.organizationId, updatedAt: new Date() })
         .where(eq(s.users.id, actor.userId));
-      await db
-        .update(s.workspaceInvitations)
-        .set({ status: 'accepted', acceptedAt: new Date() })
-        .where(eq(s.workspaceInvitations.id, inv.id));
       await appendAuditEvent({
         organizationId: inv.organizationId,
         actorUserId: actor.userId,
@@ -1302,6 +1424,9 @@ export function createEnterpriseRouter(): Router {
       }
 
       res.json({ ok: true, organizationId: inv.organizationId, roleKey: inv.roleKey });
+      } finally {
+        await db.execute(sql`SELECT pg_advisory_unlock(hashtext(${flightKey}))`).catch(() => undefined);
+      }
     } catch {
       res.status(500).json({ error: 'Unable to accept invitation.' });
     }
@@ -2336,7 +2461,14 @@ export function createEnterpriseRouter(): Router {
       });
       return;
     }
-    const state = crypto.randomBytes(16).toString('base64url');
+    // State is HMAC-signed and binds the org + issuing session so the callback can
+    // refuse unsigned or replayed states before any provider exchange or write.
+    const actorForState = req.actor;
+    if (!actorForState || !actorForState.organizationId) {
+      res.status(400).json({ error: 'A workspace is required to connect integrations.' });
+      return;
+    }
+    const state = buildOauthState(actorForState.organizationId, actorForState.userId);
     const url = new URL(def.authUrl);
     url.searchParams.set('client_id', (process.env[def.clientIdEnv] || '').trim());
     url.searchParams.set('redirect_uri', redirectUri);
@@ -2462,6 +2594,12 @@ export function createEnterpriseRouter(): Router {
         return;
       }
 
+      // D4: the auth-time session re-check can be minutes stale on this long
+      // handler; re-verify the presenting session cheaply before any write.
+      if (!(await sessionStillValid(req))) {
+        res.status(401).json({ error: 'Your session is no longer valid; sign in again.' });
+        return;
+      }
       let imported = 0;
       await db.transaction(async (tx) => {
         for (const r of toImport) {
@@ -2538,7 +2676,9 @@ export function createEnterpriseRouter(): Router {
         .from(s.people)
         .where(eq(s.people.organizationId, actor.organizationId));
       const visible = rows.filter(
-        (p) => (p.visibilityScope !== 'private_agent' && p.visibilityScope !== 'never_match') || p.ownerUserId === actor.userId,
+        (p) =>
+          ((p.visibilityScope !== 'private_agent' && p.visibilityScope !== 'never_match') || p.ownerUserId === actor.userId) &&
+          (p.visibilityScope !== 'confidential_enterprise' || confidentialEnterpriseAuthorized(actor)),
       );
       const csv = serializeCsvSafe(
         ['Full Name', 'Title', 'Email', 'Industry', 'Region', 'Visibility', 'Source'],

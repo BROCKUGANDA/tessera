@@ -341,6 +341,37 @@ async function withWebhookResolve<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
+/**
+ * C2: subscription.* webhook handlers serialize per subscription_code (org id
+ * fallback) so duplicate/late deliveries of different event ids cannot interleave
+ * last-write-wins on the same subscription row.
+ */
+function subscriptionWebhookLockKey(data: Record<string, unknown>, organizationId: string | null): string {
+  const sub = (data['subscription'] && typeof data['subscription'] === 'object' ? data['subscription'] : {}) as Record<string, unknown>;
+  const code = webhookString(data['subscription_code']) || webhookString(sub['subscription_code']) || '';
+  if (code) return `paystack-sub:${code}`;
+  return `paystack-sub-org:${organizationId || 'unknown'}`;
+}
+
+/** Paystack webhook payload createdAt, ISO-8601 when parseable, else null. */
+function webhookEventCreatedAt(data: Record<string, unknown>): Date | null {
+  const raw = webhookString(data['created_at']) || webhookString((data as Record<string, unknown>)['createdAt']);
+  if (!raw) return null;
+  const d = new Date(raw);
+  return Number.isFinite(d.getTime()) ? d : null;
+}
+
+/**
+ * C2 ordering guard: a stale provider event (older than the row's last write)
+ * must not clobber newer state. Returns true when the event is stale and should
+ * be skipped.
+ */
+function webhookEventStale(subUpdatedAt: Date | null | undefined, eventAt: Date | null): boolean {
+  if (!eventAt) return false;
+  if (!subUpdatedAt) return false;
+  return eventAt.getTime() < subUpdatedAt.getTime();
+}
+
 const recentInvalidSignatures = new Map<string, number>();
 function recentInvalidSignatureSeen(clientIp: string): boolean {
   const now = Date.now();
@@ -455,23 +486,31 @@ async function settleCreditPurchaseTransaction(
       currency: tx.currency,
     }));
   }
-  await db.update(s.paystackTransactions).set({ status: 'success', paidAt: new Date(), gatewayResponse: 'Credit purchase settled via Paystack', ...(providerFeeMinor !== null ? { providerFeeMinor } : {}) }).where(and(eq(s.paystackTransactions.id, tx.id), ne(s.paystackTransactions.status, 'success')));
+  // G: ledger posting happens before the transaction is marked success and a
+  // failure fails the settlement retryable, so the webhook event stays
+  // unprocessed and Paystack retries instead of acked-processed-with-missing-ledger.
   if (!tx.isDemo) {
-    await postLedgerEvent({
-      organizationId: tx.organizationId,
-      referenceType: 'payment',
-      referenceId: tx.reference,
-      currency: tx.currency,
-      idempotencyKey: `credit-purchase:${tx.reference}`,
-      entries: [
-        { account: 'cash', debitMinor: Number(tx.amountMinor), description: `Credit package payment ${tx.reference}` },
-        { account: 'deferred_revenue', creditMinor: Number(tx.amountMinor), description: `Credit package ${packageName}` },
-      ],
-    }).catch((e) => console.error('Credit purchase ledger posting failed:', e instanceof Error ? e.message : e));
-    if (providerFeeMinor && providerFeeMinor > 0) {
-      await postProviderFeeJournal({ organizationId: tx.organizationId, reference: tx.reference, currency: tx.currency, feeMinor: providerFeeMinor }).catch((e) => console.error('Credit purchase fee ledger posting failed:', e instanceof Error ? e.message : e));
+    try {
+      await postLedgerEvent({
+        organizationId: tx.organizationId,
+        referenceType: 'payment',
+        referenceId: tx.reference,
+        currency: tx.currency,
+        idempotencyKey: `credit-purchase:${tx.reference}`,
+        entries: [
+          { account: 'cash', debitMinor: Number(tx.amountMinor), description: `Credit package payment ${tx.reference}` },
+          { account: 'deferred_revenue', creditMinor: Number(tx.amountMinor), description: `Credit package ${packageName}` },
+        ],
+      });
+      if (providerFeeMinor && providerFeeMinor > 0) {
+        await postProviderFeeJournal({ organizationId: tx.organizationId, reference: tx.reference, currency: tx.currency, feeMinor: providerFeeMinor });
+      }
+    } catch (e) {
+      console.error('Credit purchase ledger posting failed:', e instanceof Error ? e.message : e);
+      return { ok: false, organizationId: tx.organizationId, status: 502, error: 'Credit purchase ledger posting failed; retryable.' };
     }
   }
+  await db.update(s.paystackTransactions).set({ status: 'success', paidAt: new Date(), gatewayResponse: 'Credit purchase settled via Paystack', ...(providerFeeMinor !== null ? { providerFeeMinor } : {}) }).where(and(eq(s.paystackTransactions.id, tx.id), ne(s.paystackTransactions.status, 'success')));
   return { ok: true, organizationId: tx.organizationId, alreadySettled: false };
 }
 
@@ -525,13 +564,16 @@ async function settleMarketplacePurchaseTransaction(
       [purchase] = await txDb.insert(s.marketplacePurchases).values({ id: `mp_${crypto.randomBytes(6).toString('hex')}`, organizationId: tx.organizationId, listingId: listing.id, status: 'active', providerReference: tx.reference }).returning();
     }
     if (purchase) await fulfilMarketplacePurchaseInTransaction(txDb, purchase.id, actor?.userId);
-  });
-  if (!tx.isDemo) {
-    await postLedgerEvent({ organizationId: tx.organizationId, referenceType: 'payment', referenceId: tx.reference, currency: tx.currency, idempotencyKey: `marketplace-purchase:${tx.reference}`, entries: [{ account: 'cash', debitMinor: Number(tx.amountMinor), description: `Marketplace purchase ${tx.reference}` }, { account: 'marketplace_revenue', creditMinor: Number(tx.amountMinor), description: listing.name }] }).catch((e) => console.error('Marketplace ledger posting failed:', e instanceof Error ? e.message : e));
-    if (providerFeeMinor && providerFeeMinor > 0) {
-      await postProviderFeeJournal({ organizationId: tx.organizationId, reference: tx.reference, currency: tx.currency, feeMinor: providerFeeMinor }).catch((e) => console.error('Marketplace fee ledger posting failed:', e instanceof Error ? e.message : e));
+    // G: ledger entries post inside the settlement transaction; a failure rolls
+    // the whole settlement back so the webhook stays retryable instead of
+    // acked-processed with a missing cash entry.
+    if (!tx.isDemo) {
+      await postLedgerEvent({ organizationId: tx.organizationId, referenceType: 'payment', referenceId: tx.reference, currency: tx.currency, idempotencyKey: `marketplace-purchase:${tx.reference}`, entries: [{ account: 'cash', debitMinor: Number(tx.amountMinor), description: `Marketplace purchase ${tx.reference}` }, { account: 'marketplace_revenue', creditMinor: Number(tx.amountMinor), description: listing.name }] }, txDb);
+      if (providerFeeMinor && providerFeeMinor > 0) {
+        await postProviderFeeJournal({ organizationId: tx.organizationId, reference: tx.reference, currency: tx.currency, feeMinor: providerFeeMinor }, txDb);
+      }
     }
-  }
+  });
   await appendAuditEvent({ organizationId: tx.organizationId, actorUserId: actor?.userId ?? null, actorLabel: actor?.displayName ?? 'Paystack Webhook', action: 'billing.marketplace_purchase_settled', resourceType: 'marketplace_purchase', resourceId: tx.reference, summary: `Marketplace purchase ${listing.name} settled.`, isDemo: tx.isDemo });
   return { ok: true, organizationId: tx.organizationId, alreadySettled: false };
 }
@@ -646,7 +688,7 @@ export function createPaystackWebhookHandler() {
             await scopeCandidate(null);
           }
           if (reference) {
-            const [tx] = await bypassScope(() => db.select().from(s.paystackTransactions).where(eq(s.paystackTransactions.reference, reference)));
+            const [tx] = await bypassScope(() => db.select().from(s.paystackTransactions).where(eq(s.paystackTransactions.reference, reference)), { strictOrg: true });
             if (tx) {
               await scopeCandidate(tx.organizationId);
               const [sub] = await db.select().from(s.subscriptions).where(eq(s.subscriptions.organizationId, tx.organizationId));
@@ -743,29 +785,111 @@ export function createPaystackWebhookHandler() {
             return { status: 200, body: { received: true, unmatched: true } };
           }
         } else if (eventType === 'subscription.create' && resolved.organizationId) {
-          const subCode = webhookString(data['subscription_code']); const token = webhookString(data['email_token']); const next = webhookString(data['next_payment_date']); const nextDate = next && !Number.isNaN(new Date(next).getTime()) ? new Date(next) : null;
-          if (subCode) await db.update(s.subscriptions).set({ ...(token ? protectSubscriptionCredentials(subCode, token) : { paystackSubscriptionCode: subCode }), ...(webhookString(customer['customer_code']) ? { paystackCustomerCode: webhookString(customer['customer_code']) } : {}), ...(nextDate ? { renewsAt: nextDate } : {}), updatedAt: new Date() }).where(eq(s.subscriptions.organizationId, resolved.organizationId));
-        } else if (eventType === 'subscription.not_renew' && resolved.organizationId) await db.update(s.subscriptions).set({ cancelAtPeriodEnd: true, updatedAt: new Date() }).where(eq(s.subscriptions.organizationId, resolved.organizationId));
-        else if (eventType === 'subscription.enable' && resolved.organizationId) {
           await db.transaction(async (tx) => {
-            const [previous] = await tx.select().from(s.subscriptions).where(eq(s.subscriptions.organizationId, resolved.organizationId!)).limit(1).for('update');
-            if (!previous) return;
-            const now = new Date();
-            const [next] = await tx.update(s.subscriptions).set({ status: 'active', cancelAtPeriodEnd: false, cancelledReason: null, trialStartAt: null, trialEndsAt: null, updatedAt: now }).where(eq(s.subscriptions.organizationId, resolved.organizationId!)).returning();
-            if (next) await recordSubscriptionMovement(tx, { previous, next, sourceReference: `paystack:${eventType}:${eventId}`, occurredAt: now });
+            await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${subscriptionWebhookLockKey(data, resolved.organizationId)}))`);
+            const [sub] = await tx.select().from(s.subscriptions).where(eq(s.subscriptions.organizationId, resolved.organizationId!)).limit(1).for('update');
+            if (!sub) return;
+            const eventAt = webhookEventCreatedAt(data);
+            if (webhookEventStale(sub.updatedAt, eventAt)) return;
+            const subCode = webhookString(data['subscription_code']); const token = webhookString(data['email_token']); const next = webhookString(data['next_payment_date']); const nextDate = next && !Number.isNaN(new Date(next).getTime()) ? new Date(next) : null;
+            // C2: never resurrect a different (older) subscription code over the
+            // stored one; codes/customer/renewal only move forward.
+            const storedCode = webhookString(sub.paystackSubscriptionCode);
+            if (subCode && storedCode && storedCode !== subCode) return;
+            const custCode = webhookString(customer['customer_code']);
+            const storedCust = webhookString(sub.paystackCustomerCode);
+            const renewsNewer = !nextDate || !sub.renewsAt || nextDate.getTime() > sub.renewsAt.getTime();
+            if (subCode || custCode || (nextDate && renewsNewer)) {
+              await tx
+                .update(s.subscriptions)
+                .set({
+                  ...(token ? protectSubscriptionCredentials(subCode, token) : subCode ? { paystackSubscriptionCode: subCode } : {}),
+                  ...(custCode && (!storedCust || storedCust === custCode) ? { paystackCustomerCode: custCode } : {}),
+                  ...(nextDate && renewsNewer ? { renewsAt: nextDate } : {}),
+                  updatedAt: new Date(),
+                })
+                .where(eq(s.subscriptions.organizationId, resolved.organizationId!));
+            }
           });
+        } else if (eventType === 'subscription.not_renew' && resolved.organizationId) {
+          await db.transaction(async (tx) => {
+            await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${subscriptionWebhookLockKey(data, resolved.organizationId)}))`);
+            const [sub] = await tx.select().from(s.subscriptions).where(eq(s.subscriptions.organizationId, resolved.organizationId!)).limit(1).for('update');
+            if (!sub) return;
+            const eventAt = webhookEventCreatedAt(data);
+            if (webhookEventStale(sub.updatedAt, eventAt)) return;
+            // C2: conditional write - only a subscription that still renews can be
+            // told to stop renewing; enable's cancelAtPeriodEnd=false cannot be
+            // resurrected by a stale not_renew.
+            await tx
+              .update(s.subscriptions)
+              .set({ cancelAtPeriodEnd: true, updatedAt: new Date() })
+              .where(
+                and(
+                  eq(s.subscriptions.organizationId, resolved.organizationId!),
+                  eq(s.subscriptions.cancelAtPeriodEnd, false),
+                  ne(s.subscriptions.status, 'cancelled'),
+                ),
+              );
+          });
+        }
+        else if (eventType === 'subscription.enable' && resolved.organizationId) {
+          const enableLock = subscriptionWebhookLockKey(data, resolved.organizationId);
+          await db.execute(sql`SELECT pg_advisory_lock(hashtext(${enableLock}))`);
+          try {
+            await db.transaction(async (tx) => {
+              const [previous] = await tx.select().from(s.subscriptions).where(eq(s.subscriptions.organizationId, resolved.organizationId!)).limit(1).for('update');
+              if (!previous) return;
+              const eventAt = webhookEventCreatedAt(data);
+              if (webhookEventStale(previous.updatedAt, eventAt)) return;
+              const now = new Date();
+              const [next] = await tx.update(s.subscriptions).set({ status: 'active', cancelAtPeriodEnd: false, cancelledReason: null, trialStartAt: null, trialEndsAt: null, updatedAt: now }).where(eq(s.subscriptions.organizationId, resolved.organizationId!)).returning();
+              if (next) await recordSubscriptionMovement(tx, { previous, next, sourceReference: `paystack:${eventType}:${eventId}`, occurredAt: now });
+            });
+          } finally {
+            await db.execute(sql`SELECT pg_advisory_unlock(hashtext(${enableLock}))`).catch(() => undefined);
+          }
         }
         else if (eventType === 'subscription.disable' && resolved.organizationId) {
-          await db.transaction(async (tx) => {
-            const [previous] = await tx.select().from(s.subscriptions).where(eq(s.subscriptions.organizationId, resolved.organizationId!)).limit(1).for('update');
-            if (!previous) return;
-            const now = new Date();
-            const [next] = await tx.update(s.subscriptions).set({ status: 'cancelled', cancelAtPeriodEnd: true, cancelledReason: 'Paystack subscription disabled', updatedAt: now }).where(eq(s.subscriptions.organizationId, resolved.organizationId!)).returning();
-            if (next) await recordSubscriptionMovement(tx, { previous, next, sourceReference: `paystack:${eventType}:${eventId}`, occurredAt: now });
-          });
+          const disableLock = subscriptionWebhookLockKey(data, resolved.organizationId);
+          await db.execute(sql`SELECT pg_advisory_lock(hashtext(${disableLock}))`);
+          try {
+            await db.transaction(async (tx) => {
+              const [previous] = await tx.select().from(s.subscriptions).where(eq(s.subscriptions.organizationId, resolved.organizationId!)).limit(1).for('update');
+              if (!previous) return;
+              const eventAt = webhookEventCreatedAt(data);
+              if (webhookEventStale(previous.updatedAt, eventAt)) return;
+              const now = new Date();
+              const [next] = await tx.update(s.subscriptions).set({ status: 'cancelled', cancelAtPeriodEnd: true, cancelledReason: 'Paystack subscription disabled', updatedAt: now }).where(eq(s.subscriptions.organizationId, resolved.organizationId!)).returning();
+              if (next) await recordSubscriptionMovement(tx, { previous, next, sourceReference: `paystack:${eventType}:${eventId}`, occurredAt: now });
+            });
+          } finally {
+            await db.execute(sql`SELECT pg_advisory_unlock(hashtext(${disableLock}))`).catch(() => undefined);
+          }
         }
         else if (eventType === 'invoice.payment_failed' && resolved.organizationId) {
-          await db.update(s.subscriptions).set({ status: 'past_due', updatedAt: new Date() }).where(eq(s.subscriptions.organizationId, resolved.organizationId));
+          const failedLock = subscriptionWebhookLockKey(data, resolved.organizationId);
+          await db.execute(sql`SELECT pg_advisory_lock(hashtext(${failedLock}))`);
+          try {
+            await db.transaction(async (tx) => {
+              const [subRow] = await tx.select().from(s.subscriptions).where(eq(s.subscriptions.organizationId, resolved.organizationId!)).limit(1).for('update');
+              if (!subRow) return;
+              const eventAt = webhookEventCreatedAt(data);
+              if (webhookEventStale(subRow.updatedAt, eventAt)) return;
+              await tx
+                .update(s.subscriptions)
+                .set({ status: 'past_due', updatedAt: new Date() })
+                .where(
+                  and(
+                    eq(s.subscriptions.organizationId, resolved.organizationId!),
+                    ne(s.subscriptions.status, 'cancelled'),
+                    ne(s.subscriptions.status, 'past_due'),
+                  ),
+                );
+            });
+          } finally {
+            await db.execute(sql`SELECT pg_advisory_unlock(hashtext(${failedLock}))`).catch(() => undefined);
+          }
           if (resolved.subscription?.id) {
             await scheduleDunning({
               organizationId: resolved.organizationId,

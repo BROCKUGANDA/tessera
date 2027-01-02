@@ -6,6 +6,7 @@ import type { AuthActor } from '../middleware/auth.ts';
 import { canonicalTokens } from '../../domain/textSimilarity.ts';
 import { bestPaths } from '../../domain/graphEngine.ts';
 import { loadActorGraph } from './relationshipGraph.ts';
+import { confidentialEnterpriseAuthorized } from '../../domain/policyEngine.ts';
 
 export type PortfolioItemType = 'person' | 'company' | 'opportunity' | 'relationship';
 
@@ -88,7 +89,9 @@ async function portfolioItemExists(actor: AuthActor, itemType: PortfolioItemType
       .limit(1);
     if (!person) return false;
     if (person.visibilityScope === 'never_match') return false;
-    return person.visibilityScope !== 'private_agent' || person.ownerUserId === actor.userId;
+    if (person.visibilityScope === 'private_agent' && person.ownerUserId !== actor.userId) return false;
+    if (person.visibilityScope === 'confidential_enterprise' && !confidentialEnterpriseAuthorized(actor)) return false;
+    return true;
   }
   if (itemType === 'company') {
     const [row] = await db
@@ -365,7 +368,7 @@ export interface PortfolioOptions {
 }
 
 /** Candidate records a portfolio can reference, scoped to the tenant. */
-export async function listPortfolioOptions(organizationId: string): Promise<PortfolioOptions> {
+export async function listPortfolioOptions(organizationId: string, actor?: AuthActor | null): Promise<PortfolioOptions> {
   const [peopleRows, companies, opportunities, relationships] = await Promise.all([
     db
       .select({ id: s.people.id, fullName: s.people.fullName, visibilityScope: s.people.visibilityScope })
@@ -390,7 +393,12 @@ export async function listPortfolioOptions(organizationId: string): Promise<Port
   return {
     // Never offer records that cannot be added (agent-private or hard-blocked).
     people: peopleRows
-      .filter((p) => p.visibilityScope !== 'private_agent' && p.visibilityScope !== 'never_match')
+      .filter(
+        (p) =>
+          p.visibilityScope !== 'private_agent' &&
+          p.visibilityScope !== 'never_match' &&
+          (p.visibilityScope !== 'confidential_enterprise' || confidentialEnterpriseAuthorized(actor)),
+      )
       .map((p) => ({ id: p.id, label: p.fullName })),
     companies: companies.map((c) => ({ id: c.id, label: c.name })),
     opportunities: opportunities.map((o) => ({ id: o.id, label: o.title })),

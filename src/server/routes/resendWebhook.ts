@@ -1,5 +1,8 @@
 import type { Request, Response } from 'express';
+import crypto from 'node:crypto';
 import { z } from 'zod';
+import { db, bypassScope } from '../../db/index.ts';
+import * as s from '../../db/schema.ts';
 import { firstFieldMessage } from '../zodFriendly.ts';
 import { verifyResendWebhookRequest } from '../../domain/securityGuards.ts';
 import { recordSecurityEvent } from '../services/audit.ts';
@@ -77,6 +80,32 @@ export function createResendWebhookHandler() {
     if (!type.startsWith('email.')) {
       res.status(200).json({ received: true });
       return;
+    }
+    // C1: Svix retries the same delivery with the same svix-id; dedupe on it so a
+    // retry neither re-records securityEvents nor re-sends founder emails.
+    const svixId = headerValue(req, 'svix-id');
+    if (svixId) {
+      const deduped = await bypassScope(() =>
+        db
+          .insert(s.webhookEvents)
+          .values({
+            id: `wev_${crypto.randomBytes(6).toString('hex')}`,
+            organizationId: null,
+            providerKey: 'resend-webhook',
+            eventType: type,
+            signatureVerified: true,
+            status: 'received',
+            payloadSummary: `Resend webhook ${type} (svix-id ${svixId})`,
+            provider: 'resend',
+            providerEventId: svixId,
+          })
+          .onConflictDoNothing()
+          .returning({ id: s.webhookEvents.id }),
+      );
+      if (!deduped.length) {
+        res.status(200).json({ received: true, duplicate: true });
+        return;
+      }
     }
     const alertsFounder = RESEND_ALERT_EVENTS[type] === true;
     let recorded = true;

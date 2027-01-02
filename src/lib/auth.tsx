@@ -147,6 +147,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     try {
       const data = await apiJson<MeResponse>('/api/v1/me', headers ? { headers } : undefined);
       lastRefreshRef.current = Date.now();
+      // A cookie-authenticated real account must never keep riding a stale sandbox
+      // persona bearer (explored the demo, then used the real account directly).
+      if (data?.actor?.isSandbox === false) setSandboxToken(null);
       if (mountedRef.current) dispatch({ type: 'success', me: data });
       return data;
     } catch (err) {

@@ -933,14 +933,23 @@ export function createWorkspaceRouter(): Router {
         res.status(400).json({ error: firstFieldMessage(parsedParams.error, 'Invalid session.') });
         return;
       }
-      await db
+      const [legacyRow] = await db
         .update(s.sessions)
         .set({ revoked: true })
-        .where(and(eq(s.sessions.id, parsedParams.data.id), eq(s.sessions.userId, req.actor!.userId)));
-      await db
+        .where(and(eq(s.sessions.id, parsedParams.data.id), eq(s.sessions.userId, req.actor!.userId)))
+        .returning({ id: s.sessions.id });
+      const [betterAuthRow] = await db
         .delete(s.betterAuthSessions)
-        .where(and(eq(s.betterAuthSessions.id, parsedParams.data.id), eq(s.betterAuthSessions.userId, req.actor!.userId)));
-      res.json({ ok: true });
+        .where(and(eq(s.betterAuthSessions.id, parsedParams.data.id), eq(s.betterAuthSessions.userId, req.actor!.userId)))
+        .returning({ id: s.betterAuthSessions.id });
+      // D3: namespaces differ between s.sessions and betterAuthSessions; a revoke
+      // that matches neither (wrong namespace id) fails closed with 404 instead of
+      // a silent ok while the session stays alive.
+      if (!legacyRow && !betterAuthRow) {
+        res.status(404).json({ error: 'Session not found.' });
+        return;
+      }
+      res.json({ ok: true, revoked: Boolean(legacyRow || betterAuthRow) });
     } catch {
       res.status(500).json({ error: 'Unable to revoke session.' });
     }

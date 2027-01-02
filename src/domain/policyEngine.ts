@@ -10,6 +10,17 @@ export interface BillingActor {
   organizationId?: string | null;
   role?: string | null;
   platformRole?: string | null;
+  isSandbox?: boolean | null;
+}
+
+/**
+ * Platform billing privilege is users.platform_role === 'platform_admin' only:
+ * a membership roleKey of platform_admin never satisfies the platform arm.
+ */
+export function platformBillingAdmin(actor: BillingActor | null | undefined): boolean {
+  if (!actor) return false;
+  if (actor.isSandbox) return false;
+  return actor.platformRole === 'platform_admin';
 }
 
 /**
@@ -18,12 +29,23 @@ export interface BillingActor {
  */
 export function canManageBilling(actor: BillingActor | null | undefined): boolean {
   if (!actor) return false;
-  if (actor.platformRole === 'platform_admin' || actor.role === 'platform_admin' || actor.role === 'org_admin') {
+  if (platformBillingAdmin(actor) || actor.role === 'org_admin') {
     return true;
   }
   if (!actor.userId || !actor.organizationId) return false;
   if (actor.organizationId !== `org_${actor.userId}`) return false;
   return actor.role === 'member' || actor.role === 'relationship_manager';
+}
+
+/**
+ * confidential_enterprise records are restricted to authorized tenant
+ * workflows: the tenant's org administrators, or platform operators
+ * (users.platform_role === 'platform_admin'). A membership roleKey of
+ * platform_admin never authorizes the tier.
+ */
+export function confidentialEnterpriseAuthorized(actor: { role?: string | null; platformRole?: string | null } | null | undefined): boolean {
+  if (!actor) return false;
+  return actor.role === 'org_admin' || actor.platformRole === 'platform_admin';
 }
 
 export type VisibilityTier =
@@ -75,6 +97,7 @@ export interface PolicyDecision {
     | 'SUPPRESSED'
     | 'NEVER_MATCH'
     | 'PRIVATE_RESOURCE'
+    | 'CONFIDENTIAL_ENTERPRISE'
     | 'AUTONOMY_INSUFFICIENT'
     | 'TOOL_NOT_AUTHORIZED'
     | 'CONSENT_REQUIRED';
@@ -92,7 +115,7 @@ export function evaluatePolicy(ctx: PolicyContext): PolicyDecision {
 
   // 2. Platform admin explicitly allowed only for aggregate platform ops (never private memory)
   if (ctx.action === 'platform_admin_action') {
-    if (ctx.actorRole === 'platform_admin' || ctx.actorPlatformRole === 'platform_admin') {
+    if (ctx.actorPlatformRole === 'platform_admin') {
       return { allowed: true, code: 'ALLOWED', reason: 'Platform operations role verified.' };
     }
     return {
@@ -125,7 +148,7 @@ export function evaluatePolicy(ctx: PolicyContext): PolicyDecision {
 
   // 5. Org admin operations
   if (ctx.action === 'org_admin_action') {
-    if (ctx.actorRole === 'org_admin' || ctx.actorRole === 'platform_admin') {
+    if (ctx.actorRole === 'org_admin' || ctx.actorPlatformRole === 'platform_admin') {
       return { allowed: true, code: 'ALLOWED', reason: 'Organization administrator role verified.' };
     }
     return {
@@ -171,6 +194,22 @@ export function evaluatePolicy(ctx: PolicyContext): PolicyDecision {
       code: 'PRIVATE_RESOURCE',
       reason: 'Private colleague records cannot be exposed without explicit opt-in permission.',
     };
+  }
+
+  // confidential_enterprise is restricted to authorized tenant workflows: org
+  // administrators of the owning tenant (or platform operators). Membership role
+  // platform_admin never satisfies the authorization - platform privilege is
+  // users.platform_role === 'platform_admin' only.
+  if (ctx.visibilityScope === 'confidential_enterprise') {
+    const authorized =
+      ctx.actorRole === 'org_admin' || ctx.actorPlatformRole === 'platform_admin';
+    if (!authorized) {
+      return {
+        allowed: false,
+        code: 'CONFIDENTIAL_ENTERPRISE',
+        reason: 'Confidential enterprise records are restricted to authorized tenant workflows.',
+      };
+    }
   }
 
   // 8. Autonomy gate for outbound A2A negotiation

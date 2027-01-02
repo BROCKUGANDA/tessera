@@ -16,7 +16,6 @@ import {
 } from '../../db/seed.ts';
 import { canManageBilling, type RoleKey } from '../../domain/policyEngine.ts';
 import { externalParticipantAllowed, hashSecretToken } from '../../domain/securityGuards.ts';
-import { shouldBootstrapPlatformAdmin } from '../services/adminBootstrap.ts';
 import { resolveActiveApiKeyOwner } from '../services/apiKeyOwner.ts';
 import { verifySessionJwt } from '../services/sessionJwt.ts';
 import { auth as betterAuth } from '../betterAuth.ts';
@@ -150,6 +149,40 @@ async function revokeBetterAuthSessionRow(sessionId: string): Promise<void> {
 }
 
 /**
+ * D4: cheap per-handler re-verification of the presenting session row for long
+ * or sensitive mutating handlers (the auth-time re-check can be minutes stale).
+ * Returns true when no session-backed credential is presented (API key/sandbox)
+ * or the session row is still live; false when it was revoked/expired meanwhile.
+ */
+export async function sessionStillValid(req: { actor?: AuthActor; betterAuthSession?: BetterAuthSessionInfo }): Promise<boolean> {
+  const actor = req.actor;
+  if (!actor) return false;
+  if (actor.authSource === 'better_auth') {
+    const ba = req.betterAuthSession;
+    if (!ba?.id) return false;
+    const [row] = await bypassScope(() => db.select({ id: s.betterAuthSessions.id }).from(s.betterAuthSessions).where(eq(s.betterAuthSessions.id, ba.id)).limit(1));
+    return Boolean(row);
+  }
+  if (actor.authSource === 'api_key' || actor.authSource === 'sandbox') return true;
+  // Synthetic/test actors (and any session-less credential shape) present no
+  // session-backed token to re-verify: keep the handler open rather than fail
+  // closed on an actor the guard cannot inspect.
+  if (!actor.sessionId && !req.betterAuthSession?.id) return true;
+  if (!actor.sessionId) return false;
+  const [row] = await bypassScope(
+    () =>
+      db
+        .select({ revoked: s.sessions.revoked, expiresAt: s.sessions.expiresAt })
+        .from(s.sessions)
+        .where(and(eq(s.sessions.id, actor.sessionId as string), eq(s.sessions.userId, actor.userId)))
+        .limit(1),
+    { userScoped: true },
+  );
+  if (!row || row.revoked) return false;
+  return row.expiresAt.getTime() > Date.now();
+}
+
+/**
  * Persist activity for idle-timeout bookkeeping, throttled so active users cost
  * one write per interval. An explicit extend (x-session-extend) bypasses the
  * throttle so "stay signed in" always slides the clock. Returns true when a
@@ -249,11 +282,13 @@ export async function requireAuth(
       const hash = hashSecretToken(apiKeyHeader.trim());
       // The key row's organization is unknown until the hash lookup returns, so the
       // lookup runs bypass-scoped; its org scopes every following query.
-      const keyRows = await bypassScope(() =>
-        db
-          .select()
-          .from(s.apiKeys)
-          .where(and(eq(s.apiKeys.keyHash, hash), eq(s.apiKeys.revoked, false))),
+      const keyRows = await bypassScope(
+        () =>
+          db
+            .select()
+            .from(s.apiKeys)
+            .where(and(eq(s.apiKeys.keyHash, hash), eq(s.apiKeys.revoked, false))),
+        { strictOrg: true },
       );
       const [keyRow] = keyRows;
       if (!keyRow || (keyRow.expiresAt && keyRow.expiresAt.getTime() < Date.now())) {
@@ -545,17 +580,20 @@ export async function requireAuth(
           res.status(401).json({ error: 'Session token is invalid or expired.' });
           return;
         }
-        const [sessionRow] = await bypassScope(() =>
-          db
-            .select({
-              revoked: s.sessions.revoked,
-              expiresAt: s.sessions.expiresAt,
-              authMethod: s.sessions.authMethod,
-              lastSeenAt: s.sessions.lastSeenAt,
-            })
-            .from(s.sessions)
-            .where(and(eq(s.sessions.id, sessionClaims.sid as string), eq(s.sessions.userId, sessionClaims.sub)))
-            .limit(1),
+        const [sessionRow] = await bypassScope(
+          () =>
+            db
+              .select({
+                revoked: s.sessions.revoked,
+                expiresAt: s.sessions.expiresAt,
+                authMethod: s.sessions.authMethod,
+                lastSeenAt: s.sessions.lastSeenAt,
+                userId: s.sessions.userId,
+              })
+              .from(s.sessions)
+              .where(and(eq(s.sessions.id, sessionClaims.sid as string), eq(s.sessions.userId, sessionClaims.sub)))
+              .limit(1),
+          { userScoped: true },
         );
         if (!sessionRow || sessionRow.revoked || sessionRow.expiresAt.getTime() <= Date.now()) {
           res.status(401).json({ error: 'Session token is invalid or expired.' });
@@ -684,7 +722,16 @@ export function hasRoleAccess(req: AuthedRequest, allowed: RoleKey[]): boolean {
   }
   const platformAdminOk =
     allowed.includes('platform_admin') && actor.platformRole === 'platform_admin' && !actor.isSandbox;
-  return allowed.includes(actor.role) || platformAdminOk;
+  // Platform privilege is users.platform_role === 'platform_admin' only: a
+  // membership roleKey of platform_admin (legacy rows or future migration
+  // paths) must never satisfy the platform_admin key. The one exception is the
+  // sandbox persona preview itself, which stays demo-only and preview-route
+  // scoped exactly like the guard above.
+  const membershipPlatformOk =
+    actor.isSandbox && allowed.includes('platform_admin') && actor.role === 'platform_admin';
+  const roleOk =
+    allowed.includes(actor.role) && actor.role !== 'platform_admin';
+  return roleOk || platformAdminOk || membershipPlatformOk;
 }
 
 export function requireRole(...allowed: RoleKey[]) {
@@ -718,6 +765,20 @@ export function requireBillingAccess(req: AuthedRequest, res: Response, next: Ne
   const actor = req.actor;
   if (!actor) {
     res.status(401).json({ error: 'Authentication required.' });
+    return;
+  }
+  // Sandbox platform_admin personas may preview the platform console routes
+  // only (/api/v1/platform/*); billing outside the preview stays off-limits for
+  // personas exactly like hasRoleAccess enforces for requireRole guards.
+  if (
+    actor.isSandbox &&
+    actor.role === 'platform_admin' &&
+    !isSandboxPlatformPreviewRoute(req)
+  ) {
+    res.status(403).json({
+      error: 'Sandbox preview is read-only for platform administration.',
+      code: 'SANDBOX_READ_ONLY',
+    });
     return;
   }
   if (canManageBilling(actor)) {

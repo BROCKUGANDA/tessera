@@ -12,7 +12,7 @@ import type { AuthedRequest } from '../middleware/auth.ts';
 import { auth as betterAuth } from '../betterAuth.ts';
 import { verifySessionJwt } from '../services/sessionJwt.ts';
 import { validateIntentDraft } from '../../domain/intentValidator.ts';
-import { clampAutonomyLevel } from '../../domain/policyEngine.ts';
+import { clampAutonomyLevel, confidentialEnterpriseAuthorized } from '../../domain/policyEngine.ts';
 import { subscriptionKeepsAccess, trialExpired, trialWindowEndsAt } from '../../domain/subscriptionAccess.ts';
 import { tenantSubscriptionRow } from '../services/subscriptionGate.ts';
 import { appendAuditEvent } from '../services/audit.ts';
@@ -106,6 +106,9 @@ export function createCoreRouter(): Router {
   router.post('/auth/logout', async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
+      let betterAuthSignOutOk = actor.authSource !== 'better_auth';
+      let legacyRevoked = false;
+      let sessionRevoked = false;
       if (actor.authSource === 'better_auth') {
         try {
           const result = await betterAuth.api.signOut({
@@ -115,6 +118,7 @@ export function createCoreRouter(): Router {
           const headers = (result as unknown as { headers?: Headers }).headers;
           const setCookies = (headers as (Headers & { getSetCookie?: () => string[] }) | undefined)?.getSetCookie?.() || [];
           for (const cookie of setCookies) res.append('Set-Cookie', cookie);
+          betterAuthSignOutOk = true;
         } catch (err) {
           console.error('Better Auth sign-out failed:', err instanceof Error ? err.message : 'unknown error');
         }
@@ -126,20 +130,30 @@ export function createCoreRouter(): Router {
         if (legacyToken) {
           const claims = verifySessionJwt(legacyToken);
           if (claims && claims.sub === actor.userId && typeof claims.sid === 'string') {
-            await db
+            const [legacyRow] = await db
               .update(s.sessions)
               .set({ revoked: true })
-              .where(and(eq(s.sessions.id, claims.sid), eq(s.sessions.userId, actor.userId)));
+              .where(and(eq(s.sessions.id, claims.sid), eq(s.sessions.userId, actor.userId)))
+              .returning({ id: s.sessions.id });
+            if (legacyRow) legacyRevoked = true;
           }
         }
       } catch (err) {
         console.error('Legacy session cleanup during sign-out failed:', err instanceof Error ? err.message : 'unknown error');
       }
       if (actor.sessionId) {
-        await db
+        const [sessionRow] = await db
           .update(s.sessions)
           .set({ revoked: true })
-          .where(and(eq(s.sessions.id, actor.sessionId), eq(s.sessions.userId, actor.userId)));
+          .where(and(eq(s.sessions.id, actor.sessionId), eq(s.sessions.userId, actor.userId)))
+          .returning({ id: s.sessions.id });
+        if (sessionRow) sessionRevoked = true;
+      }
+      // D2: ok only when at least one revocation path is confirmed; a swallowed
+      // Better Auth sign-out failure must not report success while sessions live.
+      if (!betterAuthSignOutOk && !legacyRevoked && !sessionRevoked) {
+        res.status(500).json({ error: 'Unable to sign out right now; revocation could not be confirmed.' });
+        return;
       }
       res.append('Set-Cookie', buildClearSessionCookie());
       res.append('Set-Cookie', buildClearCsrfCookie());
@@ -185,18 +199,21 @@ export function createCoreRouter(): Router {
         .from(s.notificationPreferences)
         .where(eq(s.notificationPreferences.userId, actor.userId));
       const [sessionRow] = actor.sessionId
-        ? await bypassScope(() =>
-            db
-              .select({
-                id: s.sessions.id,
-                authMethod: s.sessions.authMethod,
-                deviceLabel: s.sessions.deviceLabel,
-                expiresAt: s.sessions.expiresAt,
-                lastSeenAt: s.sessions.lastSeenAt,
-              })
-              .from(s.sessions)
-              .where(and(eq(s.sessions.id, actor.sessionId as string), eq(s.sessions.userId, actor.userId)))
-              .limit(1),
+        ? await bypassScope(
+            () =>
+              db
+                .select({
+                  id: s.sessions.id,
+                  authMethod: s.sessions.authMethod,
+                  deviceLabel: s.sessions.deviceLabel,
+                  expiresAt: s.sessions.expiresAt,
+                  lastSeenAt: s.sessions.lastSeenAt,
+                  userId: s.sessions.userId,
+                })
+                .from(s.sessions)
+                .where(and(eq(s.sessions.id, actor.sessionId as string), eq(s.sessions.userId, actor.userId)))
+                .limit(1),
+            { userScoped: true },
           )
         : [];
       const betterAuthSession = actor.authSource === 'better_auth' && req.betterAuthSession
@@ -399,6 +416,11 @@ export function createCoreRouter(): Router {
         return;
       }
       const body = parsed.data;
+      // F6: an external_participant guest may finish onboarding with their own
+      // profile fields only - no agent autonomy write and no intent row in the
+      // inviting organization - so the onboarding deadlock resolves without
+      // guest-scoped org writes.
+      const isGuest = actor.role === 'external_participant';
 
       if (body.fullName || body.title || body.currentOrganization || body.industries || body.regions) {
         await db
@@ -414,14 +436,14 @@ export function createCoreRouter(): Router {
           .where(eq(s.userProfiles.userId, actor.userId));
       }
 
-      if (typeof body.autonomyLevel === 'number') {
+      if (!isGuest && typeof body.autonomyLevel === 'number') {
         await db
           .update(s.agents)
           .set({ autonomyLevel: clampAutonomyLevel(body.autonomyLevel), updatedAt: new Date() })
           .where(and(eq(s.agents.ownerUserId, actor.userId), eq(s.agents.organizationId, actor.organizationId)));
       }
 
-      if (body.firstIntentTitle && body.firstIntentTitle.trim().length >= 4) {
+      if (!isGuest && body.firstIntentTitle && body.firstIntentTitle.trim().length >= 4) {
         await db.insert(s.intents).values({
           id: `int_${crypto.randomBytes(6).toString('hex')}`,
           organizationId: actor.organizationId,
@@ -584,7 +606,13 @@ export function createCoreRouter(): Router {
           db
             .select({ industry: s.people.industry, count: sql<number>`count(*)` })
             .from(s.people)
-            .where(and(eq(s.people.organizationId, orgId), ne(s.people.visibilityScope, 'never_match')))
+            .where(
+              and(
+                eq(s.people.organizationId, orgId),
+                ne(s.people.visibilityScope, 'never_match'),
+                or(ne(s.people.visibilityScope, 'confidential_enterprise'), sql`${confidentialEnterpriseAuthorized(actor)}`),
+              ),
+            )
             .groupBy(s.people.industry)
             .orderBy(desc(sql`count(*)`))
             .limit(5),
@@ -1178,6 +1206,7 @@ export function createCoreRouter(): Router {
       const visibleWhere = and(
         eq(s.relationships.organizationId, actor.organizationId),
         or(ne(s.relationships.visibilityScope, 'private_agent'), eq(s.relationships.ownerUserId, actor.userId)),
+        or(ne(s.relationships.visibilityScope, 'confidential_enterprise'), sql`${confidentialEnterpriseAuthorized(actor)}`),
       );
       const [totalRow] = await db
         .select({ total: sql<number>`count(*)` })
@@ -1362,8 +1391,10 @@ export function createCoreRouter(): Router {
           : 100;
 
       const bySector = new Map<string, number>();
+      const confidentialOk = confidentialEnterpriseAuthorized(actor);
       for (const p of people) {
         if (p.visibilityScope === 'never_match' || p.visibilityScope === 'private_agent') continue;
+        if (p.visibilityScope === 'confidential_enterprise' && !confidentialOk) continue;
         bySector.set(p.industry, (bySector.get(p.industry) ?? 0) + 1);
       }
 
