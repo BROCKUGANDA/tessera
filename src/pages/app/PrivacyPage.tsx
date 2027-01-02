@@ -36,6 +36,30 @@ interface PrivacyOverview {
   }>;
 }
 
+
+function formatCountdown(seconds: number): string {
+  const minutes = Math.floor(Math.max(0, seconds) / 60);
+  const rest = Math.max(0, seconds) % 60;
+  return `${minutes}:${rest < 10 ? '0' : ''}${rest}`;
+}
+
+function SessionIdleCountdown({ lastSeenAt, idleSeconds }: { lastSeenAt: string; idleSeconds: number }) {
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+  const seconds = Math.max(0, idleSeconds);
+  const deadlineMs = new Date(lastSeenAt).getTime() + seconds * 1000;
+  if (!Number.isFinite(deadlineMs)) return null;
+  const remaining = Math.max(0, Math.floor((deadlineMs - now) / 1000));
+  return (
+    <span className="ml-2 font-mono text-[10px] text-ink-muted" title="Idle session timeout">
+      idle in {formatCountdown(remaining)}
+    </span>
+  );
+}
+
 export function PrivacyPage() {
   const { me } = useAuth();
   const { pushToast } = useToast();
@@ -319,13 +343,13 @@ export function PrivacyPage() {
                       sess.authMethod.replace(/_/g, ' '),
                       `Seen ${formatDateTime(sess.lastSeenAt)}`,
                       ...(sess.expiresAt ? [`Expires ${formatDateTime(sess.expiresAt)}`] : []),
-                      ...(!me?.actor.isSandbox
-                        ? [`Idle timeout ${Math.round((me?.sessionPolicy?.idleTimeoutSeconds ?? 1800) / 60)}m`]
-                        : []),
                     ]}
                   />
                 </div>
                 <StatusLine tone={sess.revoked ? 'danger' : 'ok'} label={sess.revoked ? 'Revoked' : 'Active'} />
+                {!sess.revoked && !me?.actor.isSandbox ? (
+                  <SessionIdleCountdown lastSeenAt={sess.lastSeenAt} idleSeconds={me?.sessionPolicy?.idleTimeoutSeconds ?? 1800} />
+                ) : null}
               </div>
             ))}
           </Surface>
