@@ -1,7 +1,7 @@
 import type { Router } from 'express';
 import { z } from 'zod';
 import { and, desc, eq, ilike, sql } from 'drizzle-orm';
-import { db } from '../../db/index.ts';
+import { db, platformQuery } from '../../db/index.ts';
 import * as s from '../../db/schema.ts';
 import crypto from 'node:crypto';
 import { verifyOrgAuditChain } from '../services/audit.ts';
@@ -299,6 +299,7 @@ export function createExtensionsRouter(): Router {
 
   // 24. Feature flag toggle (platform admin only; flags are global)
   r.post('/extensions/feature-flag', requirePlatformAdmin, async (req: AuthedRequest, res) => {
+    return await platformQuery(async () => {
     if (req.actor!.platformRole !== 'platform_admin') {
       res.status(403).json({ error: 'Platform administrator access required.' });
       return;
@@ -316,6 +317,7 @@ export function createExtensionsRouter(): Router {
       return;
     }
     res.json({ ok: true, flag });
+    });
   });
 
   // 25. Subscription summary
