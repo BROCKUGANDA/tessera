@@ -7,7 +7,7 @@ import { useAuth } from '../../lib/auth';
 import { apiJson } from '../../lib/firebase';
 import { parseCsvList } from '../../lib/format';
 import { AUTONOMY_LEVEL_INFO, type AutonomyLevel } from '../../domain/policyEngine';
-import { dashboardPathForRole } from '../../lib/dashboard';
+import { dashboardPathForRole, roleLabel } from '../../lib/dashboard';
 
 const STEPS = ['Profile', 'First intention', 'Agent autonomy', 'Integrations', 'Confirm'];
 
@@ -217,6 +217,16 @@ export function OnboardingPage() {
                   <dd className="font-medium text-ink">{fullName || 'Unset'} {org ? `· ${org}` : ''}</dd>
                 </div>
                 <div className="flex justify-between py-3">
+                  <dt className="text-ink-muted">Role</dt>
+                  <dd className="font-medium text-ink">
+                    {me?.actor.role ? roleLabel(me.actor.role) : 'Unset'} ({String(me?.actor.role ?? '')})
+                  </dd>
+                </div>
+                <div className="flex justify-between py-3">
+                  <dt className="text-ink-muted">Workspace</dt>
+                  <dd className="font-medium text-ink">{me?.organization?.name ?? me?.actor.organizationId ?? 'Unset'}</dd>
+                </div>
+                <div className="flex justify-between py-3">
                   <dt className="text-ink-muted">First intention</dt>
                   <dd className="font-medium text-ink">{intentTitle.trim() || 'None yet (add anytime)'}</dd>
                 </div>
@@ -233,6 +243,11 @@ export function OnboardingPage() {
                   <dd className="font-medium text-ink">Not connected</dd>
                 </div>
               </dl>
+              {me?.actor.role === 'external_participant' && (
+                <p className="mt-3 text-sm text-ink-muted">
+                  Guest access is limited to your introduction proposals and privacy settings.
+                </p>
+              )}
             </>
           )}
 

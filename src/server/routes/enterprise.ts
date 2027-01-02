@@ -25,6 +25,7 @@ import {
   assertSafeOutboundUrl,
   safeOutboundFetch,
 } from '../../domain/securityGuards.ts';
+import { confidentialEnterpriseAuthorized } from '../../domain/policyEngine.ts';
 import { encryptWebhookSecret } from '../services/webhookSecrets.ts';
 import { secretRotationGraceMs, signingSecretFor } from '../services/webhookDispatcher.ts';
 import type { WebhookEndpointLike } from '../services/webhookDispatcher.ts';
@@ -2675,7 +2676,9 @@ export function createEnterpriseRouter(): Router {
         .from(s.people)
         .where(eq(s.people.organizationId, actor.organizationId));
       const visible = rows.filter(
-        (p) => (p.visibilityScope !== 'private_agent' && p.visibilityScope !== 'never_match') || p.ownerUserId === actor.userId,
+        (p) =>
+          ((p.visibilityScope !== 'private_agent' && p.visibilityScope !== 'never_match') || p.ownerUserId === actor.userId) &&
+          (p.visibilityScope !== 'confidential_enterprise' || confidentialEnterpriseAuthorized(actor)),
       );
       const csv = serializeCsvSafe(
         ['Full Name', 'Title', 'Email', 'Industry', 'Region', 'Visibility', 'Source'],

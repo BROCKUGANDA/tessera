@@ -12,7 +12,7 @@ import type { AuthedRequest } from '../middleware/auth.ts';
 import { auth as betterAuth } from '../betterAuth.ts';
 import { verifySessionJwt } from '../services/sessionJwt.ts';
 import { validateIntentDraft } from '../../domain/intentValidator.ts';
-import { clampAutonomyLevel } from '../../domain/policyEngine.ts';
+import { clampAutonomyLevel, confidentialEnterpriseAuthorized } from '../../domain/policyEngine.ts';
 import { subscriptionKeepsAccess, trialExpired, trialWindowEndsAt } from '../../domain/subscriptionAccess.ts';
 import { tenantSubscriptionRow } from '../services/subscriptionGate.ts';
 import { appendAuditEvent } from '../services/audit.ts';
@@ -416,6 +416,11 @@ export function createCoreRouter(): Router {
         return;
       }
       const body = parsed.data;
+      // F6: an external_participant guest may finish onboarding with their own
+      // profile fields only - no agent autonomy write and no intent row in the
+      // inviting organization - so the onboarding deadlock resolves without
+      // guest-scoped org writes.
+      const isGuest = actor.role === 'external_participant';
 
       if (body.fullName || body.title || body.currentOrganization || body.industries || body.regions) {
         await db
@@ -431,14 +436,14 @@ export function createCoreRouter(): Router {
           .where(eq(s.userProfiles.userId, actor.userId));
       }
 
-      if (typeof body.autonomyLevel === 'number') {
+      if (!isGuest && typeof body.autonomyLevel === 'number') {
         await db
           .update(s.agents)
           .set({ autonomyLevel: clampAutonomyLevel(body.autonomyLevel), updatedAt: new Date() })
           .where(and(eq(s.agents.ownerUserId, actor.userId), eq(s.agents.organizationId, actor.organizationId)));
       }
 
-      if (body.firstIntentTitle && body.firstIntentTitle.trim().length >= 4) {
+      if (!isGuest && body.firstIntentTitle && body.firstIntentTitle.trim().length >= 4) {
         await db.insert(s.intents).values({
           id: `int_${crypto.randomBytes(6).toString('hex')}`,
           organizationId: actor.organizationId,
@@ -601,7 +606,13 @@ export function createCoreRouter(): Router {
           db
             .select({ industry: s.people.industry, count: sql<number>`count(*)` })
             .from(s.people)
-            .where(and(eq(s.people.organizationId, orgId), ne(s.people.visibilityScope, 'never_match')))
+            .where(
+              and(
+                eq(s.people.organizationId, orgId),
+                ne(s.people.visibilityScope, 'never_match'),
+                or(ne(s.people.visibilityScope, 'confidential_enterprise'), sql`${confidentialEnterpriseAuthorized(actor)}`),
+              ),
+            )
             .groupBy(s.people.industry)
             .orderBy(desc(sql`count(*)`))
             .limit(5),
@@ -1195,6 +1206,7 @@ export function createCoreRouter(): Router {
       const visibleWhere = and(
         eq(s.relationships.organizationId, actor.organizationId),
         or(ne(s.relationships.visibilityScope, 'private_agent'), eq(s.relationships.ownerUserId, actor.userId)),
+        or(ne(s.relationships.visibilityScope, 'confidential_enterprise'), sql`${confidentialEnterpriseAuthorized(actor)}`),
       );
       const [totalRow] = await db
         .select({ total: sql<number>`count(*)` })
@@ -1379,8 +1391,10 @@ export function createCoreRouter(): Router {
           : 100;
 
       const bySector = new Map<string, number>();
+      const confidentialOk = confidentialEnterpriseAuthorized(actor);
       for (const p of people) {
         if (p.visibilityScope === 'never_match' || p.visibilityScope === 'private_agent') continue;
+        if (p.visibilityScope === 'confidential_enterprise' && !confidentialOk) continue;
         bySector.set(p.industry, (bySector.get(p.industry) ?? 0) + 1);
       }
 

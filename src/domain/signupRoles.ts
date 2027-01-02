@@ -9,7 +9,6 @@ export interface SignupRoleDef {
   tagline: string;
   description: string;
   planNote: string;
-  destination: string;
 }
 
 export const SIGNUP_ROLES: SignupRoleDef[] = [
@@ -20,7 +19,6 @@ export const SIGNUP_ROLES: SignupRoleDef[] = [
     tagline: 'Meet the right people.',
     description: 'A private personal workspace for intentions, discovery, matches, and blind introductions.',
     planNote: '2-day Pro trial · 1 seat · continues on Free.',
-    destination: '/app/home',
   },
   {
     key: 'relationship_manager',
@@ -29,7 +27,6 @@ export const SIGNUP_ROLES: SignupRoleDef[] = [
     tagline: 'Make introductions.',
     description: 'A private desk for relationship managers and hosts running link-ups, meetings, and curated rooms.',
     planNote: '2-day Pro trial · 1 seat · continues on Free.',
-    destination: '/app/introductions',
   },
   {
     key: 'org_admin',
@@ -38,7 +35,6 @@ export const SIGNUP_ROLES: SignupRoleDef[] = [
     tagline: 'Run a team or salon.',
     description: 'An organization workspace with members, policies, audit, and the Host administration console.',
     planNote: '2-day Pro trial · upgrade to Business for 15 seats.',
-    destination: '/org/overview',
   },
 ];
 

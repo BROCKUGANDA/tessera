@@ -225,11 +225,22 @@ function RequireRole({
   children: ReactNode;
 }) {
   const { me } = useAuth();
+  const { pathname } = useLocation();
   const role = me?.actor.role;
   const plat = me?.actor.platformRole;
-  const allowed = Boolean(
-    (role && roles.includes(role)) || (plat === 'platform_admin' && roles.includes('platform_admin')),
+  const isSandbox = Boolean(me?.actor.isSandbox);
+  // Mirrors the server hasRoleAccess gate: platform privilege is
+  // platformRole === 'platform_admin' only (a membership roleKey of
+  // platform_admin never satisfies the platform_admin key), and a sandbox
+  // persona platform_admin may preview /platform/* only.
+  const wantsPlatform = roles.includes('platform_admin');
+  const previewPath = pathname === '/platform' || pathname.startsWith('/platform/');
+  const personaPreviewOk = Boolean(
+    isSandbox && wantsPlatform && role === 'platform_admin' && previewPath,
   );
+  const platformAdminOk = Boolean(wantsPlatform && plat === 'platform_admin' && !isSandbox);
+  const roleOk = Boolean(role && roles.includes(role) && role !== 'platform_admin');
+  const allowed = roleOk || platformAdminOk || personaPreviewOk;
   if (!allowed) {
     return (
       <Surface className="mx-auto my-12 max-w-md space-y-3">
@@ -366,7 +377,16 @@ export function AppRoutes() {
                 <Route path="/app/opportunities/:id" element={<RequireAuth><RelationshipsPage mode="opportunities" /></RequireAuth>} />
                 <Route path="/app/agent" element={<RequireAuth><AgentControlPage /></RequireAuth>} />
                 <Route path="/app/agent/activity" element={<RequireAuth><AgentControlPage /></RequireAuth>} />
-                <Route path="/app/agent/permissions" element={<RequireAuth><AgentControlPage /></RequireAuth>} />
+                <Route
+                  path="/app/agent/permissions"
+                  element={
+                    <RequireAuth>
+                      <RequireRole roles={['org_admin', 'platform_admin']}>
+                        <AgentControlPage />
+                      </RequireRole>
+                    </RequireAuth>
+                  }
+                />
                 <Route path="/app/integrations" element={<RequireAuth><IntegrationsPage /></RequireAuth>} />
                 <Route path="/app/analytics" element={<RequireAuth><AnalyticsPage /></RequireAuth>} />
                 <Route path="/app/extensions" element={<RequireAuth><ExtensionsPage /></RequireAuth>} />

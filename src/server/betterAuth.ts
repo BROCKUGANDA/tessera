@@ -188,7 +188,24 @@ export const auth = betterAuth({
             let orgId = userRow.activeOrganizationId;
             if (!orgId) {
               await scopeRequestTenant(`org_${userRow.id}`);
-              orgId = await provisionRealUserWorkspace(userRow.id, userRow.email, userRow.displayName, "member");
+              // Re-provisioning a missing personal workspace reuses the stored
+              // membership roleKey of org_<userId> when present so the account's
+              // signup role is never silently dropped to member; a stored
+              // platform_admin membership never re-provisions as platform_admin.
+              const [personal] = await db
+                .select({ roleKey: s.organizationMembers.roleKey })
+                .from(s.organizationMembers)
+                .where(
+                  and(
+                    eq(s.organizationMembers.organizationId, `org_${userRow.id}`),
+                    eq(s.organizationMembers.userId, userRow.id),
+                  ),
+                )
+                .limit(1);
+              const stored = String(personal?.roleKey ?? "");
+              const workspaceRole =
+                stored === "org_admin" || stored === "relationship_manager" || stored === "member" ? stored : "member";
+              orgId = await provisionRealUserWorkspace(userRow.id, userRow.email, userRow.displayName, workspaceRole as "org_admin" | "member" | "relationship_manager");
               await db
                 .update(s.users)
                 .set({ activeOrganizationId: orgId, updatedAt: new Date() })

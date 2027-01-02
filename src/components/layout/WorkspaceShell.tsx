@@ -162,11 +162,15 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
     window.addEventListener('tessera:billing-error', onBillingError);
     return () => window.removeEventListener('tessera:billing-error', onBillingError);
   }, [pushToast]);
-  const isOrgAdmin = role === 'org_admin' || role === 'platform_admin';
-  const isPlatformAdmin = role === 'platform_admin' || actor?.platformRole === 'platform_admin';
+  // Platform privilege is platformRole === 'platform_admin' only; a membership
+  // roleKey of platform_admin never satisfies admin nav surfaces (H2 family).
+  // Sandbox personas keep demo personas working: persona org_admin is the demo
+  // admin, persona platform_admin previews /platform/* only.
+  const isOrgAdmin = role === 'org_admin' || actor?.platformRole === 'platform_admin';
+  const isPlatformAdmin = actor?.platformRole === 'platform_admin' || (role === 'platform_admin' && actor?.isSandbox);
   const isExternal = role === 'external_participant';
-  const showPersonalNav = !isExternal && !isPlatformAdmin;
-  const showOrgNav = role === 'org_admin';
+  const showPersonalNav = !isExternal;
+  const showOrgNav = isOrgAdmin;
   const showPlatformNav = isPlatformAdmin;
   const planTier = billingAccess?.effectivePlanKey ?? me?.organization?.planTier;
   const canBill = canManageBilling(actor);

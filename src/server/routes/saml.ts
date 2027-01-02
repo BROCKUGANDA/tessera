@@ -149,7 +149,10 @@ export function createSamlRouter(): Router {
             emailVerified: true,
             platformRole: 'user',
             status: 'active',
-            onboardingCompleted: true,
+            // F7: non-platform-admin SSO JIT users land on the 5-step onboarding
+            // like password sign-ups (emailVerified stays true so SSO works);
+            // platform operators skip onboarding and go straight to platform ops.
+            onboardingCompleted: false,
             activeOrganizationId: orgId,
             isDemo: false,
           }),

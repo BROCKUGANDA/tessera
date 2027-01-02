@@ -9,6 +9,7 @@ import { localDevOrigin } from '../devOrigin.ts';
 import { db, scopeRequestTenant, withSystemDb } from '../../db/index.ts';
 import * as s from '../../db/schema.ts';
 import { provisionRealUserWorkspace } from '../../db/seed.ts';
+import { dashboardPathForRole } from '../../lib/dashboard.ts';
 import { shouldBootstrapPlatformAdmin } from '../services/adminBootstrap.ts';
 import { appendAuditEvent, recordSecurityEvent } from '../services/audit.ts';
 import { fireAndForget, sendAccountExistsEmail, sendFounderAccountEventEmail, sendOpsNotificationEmail, sendPasswordChangedEmail, sendPasswordResetEmail, sendVerificationEmail, sendWelcomeEmail, supportOpsEmail } from '../services/email.ts';
@@ -105,12 +106,6 @@ function verificationLink(userId: string, email: string, req?: { headers?: unkno
   const configured = (process.env['APP_URL'] || 'https://tessera.aiazimara.com').replace(/\/$/, '');
   const base = req ? localDevOrigin(req) ?? configured : configured;
   return `${base}/auth/verify?token=${encodeURIComponent(token)}`;
-}
-
-function dashboardForRole(role: string, platformRole: string): string {
-  if (platformRole === 'platform_admin' || role === 'platform_admin') return '/platform/tenants';
-  if (role === 'org_admin') return '/org/overview';
-  return '/app/home';
 }
 
 async function findUserByEmail(email: string) {
@@ -314,6 +309,23 @@ export function createLocalAuthRouter(): Router {
           fireAndForget('account-exists', () => sendAccountExistsEmail(email));
         } else {
           await sendSignupVerificationEmail({ userId: existing.id, email: existing.email, req, checkoutNext });
+          // F10: a returning unverified account honors the picked sign-up role by
+          // re-provisioning the personal workspace membership so the radio choice
+          // is applied, not silently ignored. Response stays the identical 202.
+          const picked = parsed.data.role;
+          if (picked === 'org_admin' || picked === 'relationship_manager' || picked === 'member') {
+            await scopeRequestTenant(`org_${existing.id}`).catch(() => undefined);
+            await db
+              .update(s.organizationMembers)
+              .set({ roleKey: picked })
+              .where(
+                and(
+                  eq(s.organizationMembers.organizationId, `org_${existing.id}`),
+                  eq(s.organizationMembers.userId, existing.id),
+                ),
+              )
+              .catch(() => undefined);
+          }
         }
         res.status(202).json(GENERIC_SIGNUP_ACCEPTED);
         return;
@@ -479,7 +491,20 @@ export function createLocalAuthRouter(): Router {
       await scopeRequestTenant(user.activeOrganizationId ?? `org_${user.id}`);
       let orgId = user.activeOrganizationId;
       if (!orgId) {
-        orgId = await provisionRealUserWorkspace(user.id, user.email, user.displayName, 'member');
+        const [personal] = await db
+          .select({ roleKey: s.organizationMembers.roleKey })
+          .from(s.organizationMembers)
+          .where(
+            and(
+              eq(s.organizationMembers.organizationId, `org_${user.id}`),
+              eq(s.organizationMembers.userId, user.id),
+            ),
+          )
+          .limit(1);
+        const stored = String(personal?.roleKey ?? '');
+        const workspaceRole =
+          stored === 'org_admin' || stored === 'relationship_manager' || stored === 'member' ? stored : 'member';
+        orgId = await provisionRealUserWorkspace(user.id, user.email, user.displayName, workspaceRole as 'org_admin' | 'member' | 'relationship_manager');
         await db.update(s.users).set({ activeOrganizationId: orgId, updatedAt: new Date() }).where(eq(s.users.id, user.id));
       }
       const isPlatformAdmin = user.platformRole === 'platform_admin';
@@ -565,7 +590,7 @@ export function createLocalAuthRouter(): Router {
       res.json({
         token,
         user: { id: user.id, email: user.email, displayName: user.displayName, organizationId: orgId, role, platformRole },
-        redirectTo: dashboardForRole(role, platformRole),
+        redirectTo: dashboardPathForRole(role, platformRole),
       });
     } catch (err) {
       console.error('Local sign-in failed:', err instanceof Error ? err.message : err);

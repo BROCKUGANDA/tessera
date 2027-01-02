@@ -44,7 +44,7 @@ export function createBusinessRouter(): Router {
   // Reference data for the "add item" picker across all four supported types.
   router.get('/portfolios/options', async (req: AuthedRequest, res) => {
     try {
-      const options = await listPortfolioOptions(req.actor!.organizationId);
+      const options = await listPortfolioOptions(req.actor!.organizationId, req.actor);
       res.json({ options });
     } catch (err) {
       console.error('[business] GET /portfolios/options failed:', err instanceof Error ? err.message : err);

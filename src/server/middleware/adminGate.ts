@@ -24,9 +24,10 @@ export function adminSessionCookie(req: AuthedRequest, res: Response, next: Next
     next();
     return;
   }
+  // Platform privilege is users.platform_role === 'platform_admin' only; a
+  // membership roleKey of platform_admin never refreshes admin-surface cookies.
   const isAdmin =
     actor.role === 'org_admin' ||
-    actor.role === 'platform_admin' ||
     actor.platformRole === 'platform_admin';
   if (!isAdmin) {
     next();

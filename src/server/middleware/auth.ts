@@ -16,7 +16,6 @@ import {
 } from '../../db/seed.ts';
 import { canManageBilling, type RoleKey } from '../../domain/policyEngine.ts';
 import { externalParticipantAllowed, hashSecretToken } from '../../domain/securityGuards.ts';
-import { shouldBootstrapPlatformAdmin } from '../services/adminBootstrap.ts';
 import { resolveActiveApiKeyOwner } from '../services/apiKeyOwner.ts';
 import { verifySessionJwt } from '../services/sessionJwt.ts';
 import { auth as betterAuth } from '../betterAuth.ts';
@@ -719,7 +718,16 @@ export function hasRoleAccess(req: AuthedRequest, allowed: RoleKey[]): boolean {
   }
   const platformAdminOk =
     allowed.includes('platform_admin') && actor.platformRole === 'platform_admin' && !actor.isSandbox;
-  return allowed.includes(actor.role) || platformAdminOk;
+  // Platform privilege is users.platform_role === 'platform_admin' only: a
+  // membership roleKey of platform_admin (legacy rows or future migration
+  // paths) must never satisfy the platform_admin key. The one exception is the
+  // sandbox persona preview itself, which stays demo-only and preview-route
+  // scoped exactly like the guard above.
+  const membershipPlatformOk =
+    actor.isSandbox && allowed.includes('platform_admin') && actor.role === 'platform_admin';
+  const roleOk =
+    allowed.includes(actor.role) && actor.role !== 'platform_admin';
+  return roleOk || platformAdminOk || membershipPlatformOk;
 }
 
 export function requireRole(...allowed: RoleKey[]) {
@@ -753,6 +761,20 @@ export function requireBillingAccess(req: AuthedRequest, res: Response, next: Ne
   const actor = req.actor;
   if (!actor) {
     res.status(401).json({ error: 'Authentication required.' });
+    return;
+  }
+  // Sandbox platform_admin personas may preview the platform console routes
+  // only (/api/v1/platform/*); billing outside the preview stays off-limits for
+  // personas exactly like hasRoleAccess enforces for requireRole guards.
+  if (
+    actor.isSandbox &&
+    actor.role === 'platform_admin' &&
+    !isSandboxPlatformPreviewRoute(req)
+  ) {
+    res.status(403).json({
+      error: 'Sandbox preview is read-only for platform administration.',
+      code: 'SANDBOX_READ_ONLY',
+    });
     return;
   }
   if (canManageBilling(actor)) {

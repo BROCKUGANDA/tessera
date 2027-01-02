@@ -3,6 +3,7 @@ import { db } from '../../db/index.ts';
 import * as s from '../../db/schema.ts';
 import type { AuthActor } from '../middleware/auth.ts';
 import { canonicalTokens } from '../../domain/textSimilarity.ts';
+import { confidentialEnterpriseAuthorized } from '../../domain/policyEngine.ts';
 import { rankDocumentsTopK } from '../../domain/rankingStructures.ts';
 
 export interface WorkspaceSearchResult {
@@ -25,8 +26,11 @@ export async function searchWorkspace(actor: AuthActor, query: string): Promise<
     db.select({ id: s.introTemplates.id, title: s.introTemplates.title, category: s.introTemplates.category }).from(s.introTemplates).where(eq(s.introTemplates.organizationId, actor.organizationId)),
   ]);
 
+  const confidentialOk = confidentialEnterpriseAuthorized(actor);
   const visiblePeople = peopleRows.filter(
-    (p) => (p.visibilityScope !== 'private_agent' && p.visibilityScope !== 'never_match') || p.ownerUserId === actor.userId,
+    (p) =>
+      ((p.visibilityScope !== 'private_agent' && p.visibilityScope !== 'never_match') || p.ownerUserId === actor.userId) &&
+      (p.visibilityScope !== 'confidential_enterprise' || confidentialOk),
   );
   const intentRanked = rankDocumentsTopK(q, intentRows, (d) => [
     { text: d.title, weight: 3 },
