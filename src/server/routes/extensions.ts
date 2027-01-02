@@ -141,7 +141,7 @@ export function createExtensionsRouter(): Router {
   });
 
   // 10. Batch actions
-  r.post('/extensions/batch', rateLimit({ capacity: 30, refillPerSecond: 1 }), async (req: AuthedRequest, res) => {
+  r.post('/extensions/batch', rateLimit({ name: 'extensions.batch', capacity: 30, refillPerSecond: 1 }), async (req: AuthedRequest, res) => {
     const schema = z.object({ action: z.enum(['archive', 'tag', 'export']), entityIds: z.array(z.string()).min(1).max(100) });
     const parsed = schema.safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: firstFieldMessage(parsed.error, 'Invalid payload') });

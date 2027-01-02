@@ -63,8 +63,13 @@ export function createSamlRouter(): Router {
         callbackUrl: `${origin}/api/auth/saml/acs/${orgId}`,
         idpCert: cfg.idpCertificate as any,
       });
+      const samlResponse = String(req.body?.SAMLResponse ?? '');
+      if (samlResponse.length > 512_000) {
+        res.status(400).send('Invalid SAML response.');
+        return;
+      }
       const { profile } = await saml.validatePostResponseAsync({
-        SAMLResponse: String(req.body?.SAMLResponse ?? ''),
+        SAMLResponse: samlResponse,
       });
       if (!profile) {
         res.status(401).send('Invalid SAML response.');
