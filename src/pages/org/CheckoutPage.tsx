@@ -213,6 +213,7 @@ export function CheckoutPage() {
   const idempotencyKeyRef = useRef<string | null>(null);
   const quoteRequestSeq = useRef(0);
   const submittingRef = useRef(false);
+  const verifyingRef = useRef(false);
   const completingSandboxRef = useRef(false);
   const detailsHydratedRef = useRef(false);
   const autoVerifiedRef = useRef<string | null>(null);
@@ -394,6 +395,10 @@ export function CheckoutPage() {
   const verifyReference = useCallback(
     async (reference: string) => {
       if (!reference) return;
+      // C4: in-flight guard so a double submit (or click during the auto-verify
+      // effect) cannot POST verify twice concurrently.
+      if (verifyingRef.current) return;
+      verifyingRef.current = true;
       setRedirecting(false);
       setVerifying(true);
       setCheckoutError(null);
@@ -451,6 +456,7 @@ export function CheckoutPage() {
       } catch (err) {
         setCheckoutError(customerFacingPaymentError(err, supportEmail, 'verify'));
       } finally {
+        verifyingRef.current = false;
         setVerifying(false);
       }
     },
