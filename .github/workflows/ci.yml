@@ -177,7 +177,7 @@ jobs:
         run: |
           set -euo pipefail
           IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}"
-          if command -v docker >/dev/null 2>&1 && docker buildx version >/dev/null 2>&1; then
+          if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1 && docker buildx version >/dev/null 2>&1; then
             echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
             docker buildx build             --push             --platform linux/amd64             --tag "$IMAGE:$TAG"             --tag "$IMAGE:latest"             --provenance=mode=max             --sbom=true             .
           else
