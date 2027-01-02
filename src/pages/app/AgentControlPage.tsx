@@ -108,13 +108,15 @@ export function AgentControlPage() {
       setMcpTools(mRes.tools);
       setMcpAgentId(mRes.agentId);
       const trusted = rRes.remoteAgents.find((r) => r.trustStatus === 'trusted') || rRes.remoteAgents[0];
-      if (trusted && !selectedRemoteId) setSelectedRemoteId(trusted.id);
+      // Functional update: never overwrite a user/manual selection, and keep
+      // `load` identity stable so mount does not double-fetch the registry.
+      if (trusted) setSelectedRemoteId((prev) => prev || trusted.id);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load agent registry.');
     } finally {
       setLoading(false);
     }
-  }, [selectedRemoteId]);
+  }, []);
 
   useEffect(() => {
     void load();

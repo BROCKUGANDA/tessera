@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import { Router } from 'express';
 import { fromNodeHeaders } from 'better-auth/node';
 import { createSafeRouter } from '../middleware/safeRouter.ts';
-import { and, desc, eq, inArray, ne, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, ne, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { firstFieldMessage } from '../zodFriendly.ts';
 import { localDevOrigin } from '../devOrigin.ts';
@@ -1168,14 +1168,21 @@ export function createCoreRouter(): Router {
         res.status(400).json({ error: page.error });
         return;
       }
+      // Visibility predicate must live in SQL so total/limit/offset agree
+      // with the returned rows; filtering after LIMIT/OFFSET makes the
+      // client's "Load more" re-fetch the same window forever.
+      const visibleWhere = and(
+        eq(s.relationships.organizationId, actor.organizationId),
+        or(ne(s.relationships.visibilityScope, 'private_agent'), eq(s.relationships.ownerUserId, actor.userId)),
+      );
       const [totalRow] = await db
         .select({ total: sql<number>`count(*)` })
         .from(s.relationships)
-        .where(eq(s.relationships.organizationId, actor.organizationId));
+        .where(visibleWhere);
       const rels = await db
         .select()
         .from(s.relationships)
-        .where(eq(s.relationships.organizationId, actor.organizationId))
+        .where(visibleWhere)
         .orderBy(desc(s.relationships.lastConfirmedAt), desc(s.relationships.id))
         .limit(page.limit)
         .offset(page.offset);
@@ -1198,9 +1205,7 @@ export function createCoreRouter(): Router {
       const pMap = new Map(ppl.map((p) => [p.id, p]));
       const cMap = new Map(cos.map((c) => [c.id, c]));
 
-      const visible = rels
-        .filter((r) => r.visibilityScope !== 'private_agent' || r.ownerUserId === actor.userId)
-        .map((r) => {
+      const visible = rels.map((r) => {
           const from = pMap.get(r.fromPersonId);
           const to = pMap.get(r.toPersonId);
           return {

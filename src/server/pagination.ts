@@ -32,7 +32,7 @@ export function parsePageQuery(
   }
   const limit = rawLimit === undefined ? defaultLimit : Math.floor(rawLimit);
   const offset = rawOffset === undefined ? 0 : Math.floor(rawOffset);
-  if (limit < 1 || offset < 0) {
+  if (limit < 1 || offset < 0 || offset > 1_000_000) {
     return { ok: false, error: 'Invalid pagination parameters.' };
   }
   return { ok: true, limit: Math.min(maxLimit, limit), offset };

@@ -16,8 +16,14 @@ export function demoSandboxEnabled(): Promise<boolean> {
       return cached;
     })
     .catch(() => {
-      cached = false;
+      // Do not cache failures: a transient timeout/cold-start must not
+      // disable the demo (and its retry affordances) for the whole SPA
+      // session. The next call will fetch again.
+      cached = null;
       return false;
+    })
+    .finally(() => {
+      inflight = null;
     });
   return inflight;
 }

@@ -17,6 +17,7 @@ test('pagination rejects invalid values', () => {
     { limit: '-1' },
     { offset: '-1' },
     { limit: 'Infinity' },
+    { offset: '1000001' },
   ]) {
     assert.deepEqual(parsePageQuery(raw), { ok: false, error: 'Invalid pagination parameters.' });
   }

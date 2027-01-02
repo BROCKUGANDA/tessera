@@ -46,15 +46,23 @@ export function DiscoverPage() {
   const [proposingId, setProposingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
-    apiJson<{ intents: IntentRecord[] }>('/api/v1/intents')
-      .then((res) => {
-        const active = res.intents.filter((i) => i.status === 'active');
-        setIntents(active);
-        if (active[0]) setSelectedIntentId(active[0].id);
-      })
-      .catch((e) => console.error('[Tessera] intent load failed:', e));
+  const [intentsError, setIntentsError] = useState<string | null>(null);
+  const loadIntents = useCallback(async () => {
+    setIntentsError(null);
+    try {
+      const res = await apiJson<{ intents: IntentRecord[] }>('/api/v1/intents');
+      const active = (res.intents ?? []).filter((i) => i.status === 'active');
+      setIntents(active);
+      if (active[0]) setSelectedIntentId((prev) => prev || active[0].id);
+    } catch (e) {
+      console.error('[Tessera] intent load failed:', e);
+      setIntentsError(e instanceof Error ? e.message : 'Unable to load intentions.');
+    }
   }, []);
+
+  useEffect(() => {
+    void loadIntents();
+  }, [loadIntents]);
 
   const loadReqRef = useRef(0);
   const load = useCallback(async () => {
@@ -144,13 +152,19 @@ export function DiscoverPage() {
             className="sm:max-w-md"
           >
             {intents.length === 0 ? (
-              <option value="">No active intentions</option>
+              <option value="">{intentsError ? 'Intentions failed to load' : 'No active intentions'}</option>
             ) : (
               intents.map((i) => (
                 <option key={i.id} value={i.id}>{i.title}</option>
               ))
             )}
           </Select>
+          {intentsError && (
+            <span className="mt-1 flex items-center gap-2 text-xs text-muted-foreground">
+              <span role="alert">{intentsError}</span>
+              <Button variant="secondary" size="sm" onClick={() => void loadIntents()}>Retry</Button>
+            </span>
+          )}
         </div>
         <Button variant="primary" size="sm" loading={running} disabled={!selectedIntentId} onClick={handleRun}>
           <Play className="h-3.5 w-3.5" />
