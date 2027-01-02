@@ -292,6 +292,16 @@ export function PrivacyPage() {
         </div>
       ) : (
         <div className="space-y-6">
+          {!me?.actor.isSandbox ? (
+            <div role="status" className="space-y-1 border border-tone-warn/30 bg-tone-warn/10 px-4 py-2 text-xs text-ink">
+              <p className="font-medium">Session timeout</p>
+              <p className="text-ink-muted">
+                Sessions sign out automatically after{' '}
+                {Math.round((me?.sessionPolicy?.idleTimeoutSeconds ?? 1800) / 60)} minutes without activity, even
+                while the browser stays open. Revoke a device below to end it sooner.
+              </p>
+            </div>
+          ) : null}
           <Surface padding="none" className="divide-y divide-line">
             {data.sessions.map((sess) => (
               <div key={sess.id} className="flex items-center justify-between gap-4 px-5 py-4">
