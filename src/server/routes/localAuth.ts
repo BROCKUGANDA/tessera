@@ -39,6 +39,7 @@ const GENERIC_EMAIL_RATE_LIMIT = 'Too many attempts. Please wait a moment and tr
 const SIGNUP_EMAIL_RATE_LIMIT = { capacity: 3, refillPerSecond: 0.05 };
 const VERIFY_CODE_EMAIL_RATE_LIMIT = { capacity: 10, refillPerSecond: 0.1 };
 const RESEND_EMAIL_RATE_LIMIT = { capacity: 3, refillPerSecond: 1 / 30 };
+const FORGOT_PASSWORD_EMAIL_RATE_LIMIT = { capacity: 3, refillPerSecond: 1 / 60 };
 
 async function enforceEmailRateLimit(
   res: Response,
@@ -338,7 +339,7 @@ export function createLocalAuthRouter(): Router {
   });
 
   // POST /api/public/auth/sign-in
-  router.post('/sign-in', rateLimit({ name: 'auth.signin', capacity: 20, refillPerSecond: 0.4 }), async (req, res) => {
+  router.post('/sign-in', rateLimit({ name: 'auth.signin', capacity: 5, refillPerSecond: 0.4 }), async (req, res) => {
     try {
       const schema = z.object({
         email: z.string().max(160).regex(EMAIL_RE, 'Enter a valid email address.'),
@@ -633,6 +634,7 @@ export function createLocalAuthRouter(): Router {
         return;
       }
       const email = parsed.data.email.trim().toLowerCase();
+      if (!(await enforceEmailRateLimit(res, emailRateLimitStore, 'auth.forgot_password.email', email, FORGOT_PASSWORD_EMAIL_RATE_LIMIT))) return;
       const user = await findUserByEmail(email);
       if (user && user.status === 'active' && user.passwordHash) {
         // Rotate the user's reset-token version first: every previously minted
