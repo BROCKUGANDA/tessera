@@ -7,7 +7,8 @@ import { and, asc, desc, eq, gte, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { firstFieldMessage } from '../zodFriendly.ts';
 import { localDevOrigin } from '../devOrigin.ts';
-import { db, scopeRequestTenant, bypassScope } from '../../db/index.ts';
+import { db, scopeRequestTenant, bypassScope, bypassLookup } from '../../db/index.ts';
+import { buildOauthState } from './oauthCallback.ts';
 import * as s from '../../db/schema.ts';
 import { seedComplianceControlsForOrg } from '../../db/seedExpansion.ts';
 import {
@@ -254,11 +255,13 @@ export function createScimRouter(): Router {
     const hash = hashSecretToken(raw);
     // The token row's organization is unknown until the hash lookup returns, so the
     // lookup runs bypass-scoped; its org scopes every following query.
-    const tokRows = await bypassScope(() =>
-      db
-        .select()
-        .from(s.scimTokens)
-        .where(and(eq(s.scimTokens.tokenHash, hash), eq(s.scimTokens.revoked, false))),
+    const tokRows = await bypassScope(
+      () =>
+        db
+          .select()
+          .from(s.scimTokens)
+          .where(and(eq(s.scimTokens.tokenHash, hash), eq(s.scimTokens.revoked, false))),
+      { strictOrg: true },
     );
     const [tok] = tokRows;
     if (!tok) {
@@ -1188,36 +1191,48 @@ export function createEnterpriseRouter(): Router {
         return;
       }
       const hash = hashSecretToken(parsedParams.data.token);
-      const [inv] = await bypassScope(() =>
+      const [invRow] = await bypassLookup(() =>
         db
           .select()
           .from(s.workspaceInvitations)
           .where(eq(s.workspaceInvitations.tokenHash, hash)),
       );
-      if (!inv || inv.status !== 'pending' || inv.isDemo) {
+      if (!invRow) {
         res.status(404).json({ error: 'Invitation is invalid or no longer pending.' });
         return;
       }
-      if (inv.expiresAt.getTime() < Date.now()) {
-        await bypassScope(() =>
-          db.update(s.workspaceInvitations).set({ status: 'expired' }).where(eq(s.workspaceInvitations.id, inv.id)),
-        );
+      // Re-scope to the inviting tenant before any membership/seat write; the hash
+      // lookup itself ran org-blind inside the bypassLookup tenant-less window.
+      await scopeRequestTenant(invRow.organizationId);
+      // Re-read the invitation under the inviting tenant's scope instead of trusting
+      // the org-blind snapshot: fails closed on stale rows (concurrent accept, admin
+      // revoke, expiry sweep) and re-validates status/expiry/email re-scoped.
+      const [fresh] = await db
+        .select()
+        .from(s.workspaceInvitations)
+        .where(eq(s.workspaceInvitations.tokenHash, hash))
+        .limit(1);
+      if (!fresh || fresh.status !== 'pending' || fresh.isDemo) {
+        res.status(404).json({ error: 'Invitation is invalid or no longer pending.' });
+        return;
+      }
+      if (fresh.expiresAt.getTime() < Date.now()) {
+        await db.update(s.workspaceInvitations).set({ status: 'expired' }).where(eq(s.workspaceInvitations.id, fresh.id));
         res.status(410).json({ error: 'Invitation has expired.' });
         return;
       }
-      if (actor.email.toLowerCase() !== inv.email.toLowerCase()) {
+      if (actor.email.toLowerCase() !== fresh.email.toLowerCase()) {
         res.status(403).json({
-          error: `This invitation was issued for ${inv.email}. Sign in with that email address to accept it.`,
+          error: `This invitation was issued for ${fresh.email}. Sign in with that email address to accept it.`,
         });
         return;
       }
+      const inv = fresh;
       // Entitlement: accepting a seat-consuming invitation must fit the plan's seats.
-      // Re-scope the request client to the inviting tenant before seat/membership writes.
-      await scopeRequestTenant(inv.organizationId);
       if (roleConsumesSeat(inv.roleKey)) {
         const [already] = await bypassScope(() =>
           db
-            .select({ id: s.organizationMembers.id })
+            .select({ id: s.organizationMembers.id, organizationId: s.organizationMembers.organizationId })
             .from(s.organizationMembers)
             .where(
               and(
@@ -1261,10 +1276,15 @@ export function createEnterpriseRouter(): Router {
         .update(s.users)
         .set({ activeOrganizationId: inv.organizationId, updatedAt: new Date() })
         .where(eq(s.users.id, actor.userId));
-      await db
+      const claimed = await db
         .update(s.workspaceInvitations)
         .set({ status: 'accepted', acceptedAt: new Date() })
-        .where(eq(s.workspaceInvitations.id, inv.id));
+        .where(and(eq(s.workspaceInvitations.id, inv.id), eq(s.workspaceInvitations.status, 'pending')))
+        .returning({ id: s.workspaceInvitations.id });
+      if (claimed.length === 0) {
+        res.status(409).json({ error: 'Invitation was already accepted or is no longer pending.' });
+        return;
+      }
       await appendAuditEvent({
         organizationId: inv.organizationId,
         actorUserId: actor.userId,
@@ -2336,7 +2356,14 @@ export function createEnterpriseRouter(): Router {
       });
       return;
     }
-    const state = crypto.randomBytes(16).toString('base64url');
+    // State is HMAC-signed and binds the org + issuing session so the callback can
+    // refuse unsigned or replayed states before any provider exchange or write.
+    const actorForState = req.actor;
+    if (!actorForState || !actorForState.organizationId) {
+      res.status(400).json({ error: 'A workspace is required to connect integrations.' });
+      return;
+    }
+    const state = buildOauthState(actorForState.organizationId, actorForState.userId);
     const url = new URL(def.authUrl);
     url.searchParams.set('client_id', (process.env[def.clientIdEnv] || '').trim());
     url.searchParams.set('redirect_uri', redirectUri);
