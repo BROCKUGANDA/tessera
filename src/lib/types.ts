@@ -89,6 +89,10 @@ export interface SessionInfo {
   lastSeenAt: string;
 }
 
+export interface SessionPolicy {
+  idleTimeoutSeconds: number;
+}
+
 export interface MeResponse {
   actor: ActorContext;
   user: UserRecord | null;
@@ -99,6 +103,7 @@ export interface MeResponse {
   aiConfigured: boolean;
   billingAccess?: BillingAccess;
   session: SessionInfo | null;
+  sessionPolicy: SessionPolicy | null;
 }
 
 export interface IntentExclusion {

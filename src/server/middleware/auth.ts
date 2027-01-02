@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import type { Request, Response, NextFunction } from 'express';
-import { eq, and } from 'drizzle-orm';
+import { eq, and, lt } from 'drizzle-orm';
 import { APIError } from 'better-auth/api';
 import { fromNodeHeaders } from 'better-auth/node';
 import { db, withSystemDb } from '../../db/index.ts';
@@ -22,6 +22,13 @@ import { verifySessionJwt } from '../services/sessionJwt.ts';
 import { auth as betterAuth } from '../betterAuth.ts';
 import { recordSecurityEvent } from '../services/audit.ts';
 import { csrfHeaderMatchesCookie, parseCookies, SESSION_COOKIE_NAME } from '../cookies.ts';
+import {
+  appendTimeoutClearCookies,
+  isSessionIdle,
+  SESSION_IDLE_TOUCH_INTERVAL_SECONDS,
+  SESSION_TIMEOUT_CODE,
+  SESSION_TIMEOUT_ERROR,
+} from '../sessionTimeout.ts';
 
 // Ephemeral in-memory HMAC secret for isolated sandbox preview tokens (never written to disk or .env.example).
 const SANDBOX_SIGNING_KEY =
@@ -126,6 +133,47 @@ function forwardBetterAuthCookies(headers: Headers, res: Response): void {
   const withSetCookie = headers as Headers & { getSetCookie?: () => string[] };
   const cookies = typeof withSetCookie.getSetCookie === 'function' ? withSetCookie.getSetCookie() : [];
   for (const cookie of cookies) res.append('Set-Cookie', cookie);
+}
+
+/** Cookie names belonging to Better Auth on this request (production prefixes them __Secure-). */
+function betterAuthCookieNames(req: AuthedRequest): string[] {
+  return Object.keys(parseCookies(req.headers.cookie)).filter((name) => /better-auth\.session_token$/.test(name));
+}
+
+/** Best-effort revocation of a timed-out Better Auth session row. */
+async function revokeBetterAuthSessionRow(sessionId: string): Promise<void> {
+  if (!sessionId) return;
+  await db
+    .delete(s.betterAuthSessions)
+    .where(and(eq(s.betterAuthSessions.id, sessionId)))
+    .catch(() => undefined);
+}
+
+/**
+ * Persist activity for idle-timeout bookkeeping, throttled so active users cost
+ * one write per interval. An explicit extend (x-session-extend) bypasses the
+ * throttle so "stay signed in" always slides the clock. Returns true when a
+ * write actually landed, so callers can freshen their in-request snapshot.
+ */
+async function touchBetterAuthSessionActivity(
+  sessionId: string | undefined,
+  userId: string | undefined,
+  force = false,
+): Promise<boolean> {
+  if (!sessionId || !userId) return false;
+  const cutoff = force ? undefined : new Date(Date.now() - SESSION_IDLE_TOUCH_INTERVAL_SECONDS * 1000);
+  const result = await db
+    .update(s.betterAuthSessions)
+    .set({ updatedAt: new Date() })
+    .where(
+      and(
+        eq(s.betterAuthSessions.id, sessionId),
+        eq(s.betterAuthSessions.userId, userId),
+        ...(cutoff ? [lt(s.betterAuthSessions.updatedAt, cutoff)] : []),
+      ),
+    )
+    .catch(() => undefined);
+  return Boolean(result?.rowCount && result.rowCount > 0);
 }
 
 export function correlationMiddleware(req: AuthedRequest, res: Response, next: NextFunction): void {
@@ -366,6 +414,15 @@ export async function requireAuth(
         res.status(401).json({ error: 'Session token is invalid or expired.' });
         return;
       }
+      // Idle session timeout: the session row's activity clock decides, so a
+      // cookie that outlives its idle window (browser left open) still fails
+      // closed here instead of riding the absolute better-auth expiry.
+      if (isSessionIdle(betterAuthResult.session.updatedAt ?? betterAuthResult.session.createdAt)) {
+        await revokeBetterAuthSessionRow(String(betterAuthResult.session.id)).catch(() => undefined);
+        appendTimeoutClearCookies(res, betterAuthCookieNames(req));
+        res.status(401).json({ error: SESSION_TIMEOUT_ERROR, code: SESSION_TIMEOUT_CODE });
+        return;
+      }
       if (
         !SAFE_METHODS.has(req.method.toUpperCase()) &&
         !cookieOriginAllowed(req) &&
@@ -408,16 +465,30 @@ export async function requireAuth(
         });
         return;
       }
+      // Idle bookkeeping: persist activity (throttled; an explicit extend bypasses
+      // the throttle) so the timeout clock slides with use. A landed write freshens
+      // this request's snapshot so /me reports the new deadline at once.
+      const touched =
+        req.headers['x-session-probe'] === '1'
+          ? false
+          : await touchBetterAuthSessionActivity(
+              String(betterAuthResult.session.id),
+              String(betterAuthResult.session.userId),
+              req.headers['x-session-extend'] === '1',
+            );
       const sessionExpiresAt = new Date(betterAuthResult.session.expiresAt).toISOString();
+      const touchedUpdatedAt = touched ? new Date().toISOString() : undefined;
       req.betterAuthSession = {
         id: String(betterAuthResult.session.id),
         expiresAt: sessionExpiresAt,
         createdAt: betterAuthResult.session.createdAt
           ? new Date(betterAuthResult.session.createdAt).toISOString()
           : undefined,
-        updatedAt: betterAuthResult.session.updatedAt
-          ? new Date(betterAuthResult.session.updatedAt).toISOString()
-          : undefined,
+        updatedAt:
+          touchedUpdatedAt ??
+          (betterAuthResult.session.updatedAt
+            ? new Date(betterAuthResult.session.updatedAt).toISOString()
+            : undefined),
         ipAddress: betterAuthResult.session.ipAddress ?? null,
         userAgent: betterAuthResult.session.userAgent ?? null,
       };
@@ -490,6 +561,21 @@ export async function requireAuth(
           res.status(401).json({ error: 'Session token is invalid or expired.' });
           return;
         }
+        // Idle session timeout for cookie sessions: a browser left open past the
+        // idle window fails closed here even though the JWT itself is still valid.
+        // Bearer credentials keep the legacy absolute lifetime; only interactive
+        // cookie sessions time out on inactivity.
+        if (authSource === 'cookie' && isSessionIdle(sessionRow.lastSeenAt)) {
+          await bypassScope(() =>
+            db
+              .update(s.sessions)
+              .set({ revoked: true })
+              .where(and(eq(s.sessions.id, sessionClaims.sid as string), eq(s.sessions.userId, sessionClaims.sub))),
+          ).catch(() => undefined);
+          appendTimeoutClearCookies(res, []);
+          res.status(401).json({ error: SESSION_TIMEOUT_ERROR, code: SESSION_TIMEOUT_CODE });
+          return;
+        }
         if (
           authSource === 'cookie' &&
           !SAFE_METHODS.has(req.method.toUpperCase()) &&
@@ -499,7 +585,10 @@ export async function requireAuth(
           res.status(403).json({ error: 'Cross-site request refused.' });
           return;
         }
-        if (sessionRow.lastSeenAt.getTime() < Date.now() - 5 * 60 * 1000) {
+        if (
+          req.headers['x-session-probe'] !== '1' &&
+          (sessionRow.lastSeenAt.getTime() < Date.now() - 5 * 60 * 1000 || req.headers['x-session-extend'] === '1')
+        ) {
           await bypassScope(() =>
             db
               .update(s.sessions)

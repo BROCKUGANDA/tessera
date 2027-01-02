@@ -74,6 +74,8 @@ services:
         generateValue: true
       - key: SESSION_SECRET_PREVIOUS
         sync: false
+      - key: SESSION_IDLE_TIMEOUT_SECONDS
+        value: 1800
       - key: HMAC_SECRET
         generateValue: true
       - key: BETTER_AUTH_API_KEY

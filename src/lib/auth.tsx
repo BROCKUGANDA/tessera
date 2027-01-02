@@ -33,6 +33,7 @@ interface AuthContextValue {
   me: MeResponse | null;
   error: string | null;
   refreshMe: () => Promise<MeResponse | null>;
+  extendSession: () => Promise<MeResponse | null>;
   signInEmail: (email: string, password: string, refCode?: string, code?: string) => Promise<MeResponse | null>;
   mfaPending: MfaPending | null;
   submitMfaCode: (code: string) => Promise<MeResponse | null>;
@@ -133,6 +134,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [state, dispatch] = useReducer(authReducer, initialState);
   const mountedRef = useRef(true);
   const lastRefreshRef = useRef(0);
+  const lastProbeRef = useRef(0);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -141,9 +143,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
-  const refreshMe = useCallback(async (): Promise<MeResponse | null> => {
+  const refreshMe = useCallback(async (headers?: Record<string, string>): Promise<MeResponse | null> => {
     try {
-      const data = await apiJson<MeResponse>('/api/v1/me');
+      const data = await apiJson<MeResponse>('/api/v1/me', headers ? { headers } : undefined);
       lastRefreshRef.current = Date.now();
       if (mountedRef.current) dispatch({ type: 'success', me: data });
       return data;
@@ -207,6 +209,59 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => window.clearTimeout(timer);
   }, [state.me?.session?.expiresAt, state.me?.actor.isSandbox]);
 
+  // Idle session timeout watchdog: the browser counts down to the server's
+  // idle deadline (last activity + idle window) and expires locally when it
+  // passes without user activity. Active use refreshes /me (debounced), which
+  // slides the server clock and re-arms the countdown; an idle browser simply
+  // runs out and lands on sign-in.
+  useEffect(() => {
+    const me = state.me;
+    if (!me || me.actor.isSandbox) return;
+    const policy = me.sessionPolicy?.idleTimeoutSeconds;
+    const idleSeconds = typeof policy === 'number' && policy > 0 ? policy : 1800;
+    const lastSeen = me.session?.lastSeenAt;
+    if (!lastSeen) return;
+    const deadlineMs = new Date(lastSeen).getTime() + idleSeconds * 1000;
+    if (!Number.isFinite(deadlineMs)) return;
+    const timer = window.setTimeout(() => {
+      if (!mountedRef.current) return;
+      // Revalidate without touching the server clock: another tab may hold the
+      // session alive, in which case the countdown re-arms instead of logging
+      // this tab out mid-use.
+      const now = Date.now();
+      if (now - lastProbeRef.current < 10_000) {
+        setSandboxToken(null);
+        dispatch({ type: 'expired' });
+        return;
+      }
+      lastProbeRef.current = now;
+      void refreshMe({ 'x-session-probe': '1' });
+    }, Math.max(0, deadlineMs - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [state.me?.session?.lastSeenAt, state.me?.sessionPolicy?.idleTimeoutSeconds, state.me?.actor.isSandbox]);
+
+  // Debounced activity refresh: user interaction re-validates the session so a
+  // busy reader never expires against a stale idle deadline.
+  useEffect(() => {
+    const me = state.me;
+    if (!me || me.actor.isSandbox) return;
+    let due = 0;
+    const refresh = () => {
+      const now = Date.now();
+      if (now - due < 60_000) return;
+      due = now;
+      void refreshMe();
+    };
+    for (const event of ['mousemove', 'keydown', 'click', 'scroll', 'touchstart']) {
+      window.addEventListener(event, refresh, { passive: true });
+    }
+    return () => {
+      for (const event of ['mousemove', 'keydown', 'click', 'scroll', 'touchstart']) {
+        window.removeEventListener(event, refresh);
+      }
+    };
+  }, [state.me, refreshMe]);
+
   useEffect(() => {
     const onVisibility = () => {
       if (document.visibilityState !== 'visible') return;
@@ -223,6 +278,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     document.addEventListener('visibilitychange', onVisibility);
     return () => document.removeEventListener('visibilitychange', onVisibility);
   }, [state.me, refreshMe]);
+
+  const extendSession = useCallback(async (): Promise<MeResponse | null> => {
+    dispatch({ type: 'auth_start' });
+    try {
+      const data = await refreshMe({ 'x-session-extend': '1' });
+      return data;
+    } catch {
+      return null;
+    } finally {
+      if (mountedRef.current) dispatch({ type: 'auth_end' });
+    }
+  }, [refreshMe]);
 
   const signInEmail = useCallback(
     async (email: string, password: string, refCode?: string, code?: string): Promise<MeResponse | null> => {
@@ -460,6 +527,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         me: state.me,
         error: state.error,
         refreshMe,
+        extendSession,
         signInEmail,
         signUpEmail,
         verifySignupCode,
