@@ -88,6 +88,11 @@ export const auth = betterAuth({
   basePath: AUTH_BASE_PATH,
   secret: authSecret,
   trustedOrigins: trustedOrigins(),
+  // The app-level auth.ba limiter in front of /api/auth replaces Better Auth's
+  // built-in limiter: that one is per-process memory (2x budget across replicas,
+  // windows reset on rolling deploys) and disabled outside production. With the
+  // app limiter in front it would only double-charge the same requests.
+  rateLimit: { enabled: false },
   advanced: {
     // Explicit Secure cookie flag in production; local HTTP development keeps
     // non-Secure cookies so sign-in still works without TLS termination.
@@ -99,9 +104,12 @@ export const auth = betterAuth({
     },
     ipAddress: {
       // Production is fronted by Cloudflare -> Render. Cloudflare overwrites
-      // CF-Connecting-IP with the real client address; keep X-Forwarded-For as
-      // a fallback for non-Cloudflare/local requests.
-      ipAddressHeaders: ["cf-connecting-ip", "x-forwarded-for"],
+      // CF-Connecting-IP with the real client address. X-Forwarded-For is never
+      // trusted: it is client-controlled and would let callers rotate or
+      // impersonate rate-limit buckets. IPv6 keys collapse to /64 so privacy
+      // addresses cannot mint fresh buckets per interface address.
+      ipAddressHeaders: ["cf-connecting-ip"],
+      ipv6Subnet: 64,
     },
   },
   // Bearer tokens (session token, OAuth access/refresh/id tokens) are encrypted

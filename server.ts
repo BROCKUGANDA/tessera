@@ -25,7 +25,7 @@ import {
 import { adminSessionCookie, requireAdminSurface } from './src/server/middleware/adminGate.ts';
 import { API_VERSION, APP_VERSION, RELEASE_COMMIT } from './src/server/version.ts';
 import { tenantConcurrencyStats, tenantScope, applyTenant } from './src/db/tenant.ts';
-import { securityHeaders, rateLimit } from './src/server/middleware/rateLimit.ts';
+import { securityHeaders, rateLimit, getDefaultRateLimitStore } from './src/server/middleware/rateLimit.ts';
 import { requestMetrics } from './src/server/middleware/metrics.ts';
 import { createCoreRouter } from './src/server/routes/core.ts';
 import { createDiscoveryRouter } from './src/server/routes/discovery.ts';
@@ -125,6 +125,38 @@ function loadProductionSsrRenderer(): Promise<SsrRenderer | null> {
     }
   })();
   return productionSsrRendererPromise;
+}
+
+/**
+ * Per-recipient email budget in front of endpoints that send mail to an
+ * attacker-chosen address: the per-IP route limiter cannot stop IP rotation
+ * from bombing one victim inbox, this bucket keys on the recipient itself.
+ * Emails are hashed before they become bucket keys.
+ */
+async function denyEmailFlood(
+  res: Response,
+  scope: string,
+  email: string,
+  policy: { capacity: number; refillPerSecond: number },
+): Promise<boolean> {
+  const emailHash = crypto.createHash('sha256').update(`${scope}\0${email.trim().toLowerCase()}`).digest('hex');
+  const store = getDefaultRateLimitStore();
+  try {
+    const decision = await store.consume(`${scope}\0email:${emailHash}`, policy);
+    if (decision.allowed) return true;
+    res.setHeader('Retry-After', String(Math.max(1, Math.ceil(decision.retryAfterSeconds))));
+    res.setHeader('X-RateLimit-Limit', String(policy.capacity));
+    res.setHeader('X-RateLimit-Remaining', '0');
+    res.status(429).json({ error: 'Too many requests for this address. Please try again later.' });
+    return false;
+  } catch (err) {
+    console.error(`Email rate limit store failed [${scope}]:`, err instanceof Error ? err.message : err);
+    if (!res.headersSent) {
+      res.setHeader('Retry-After', '1');
+      res.status(503).json({ error: 'Service temporarily unavailable.' });
+    }
+    return false;
+  }
 }
 
 async function start() {
@@ -245,7 +277,7 @@ async function start() {
   // Paystack webhook requires exact raw JSON bytes for HMAC-SHA512 verification
   app.post(
     '/api/webhooks/paystack',
-    rateLimit({ capacity: 60, refillPerSecond: 2 }),
+    rateLimit({ name: 'webhooks.paystack', capacity: 60, refillPerSecond: 2 }),
     express.raw({ type: 'application/json', limit: '1mb' }),
     createPaystackWebhookHandler(),
   );
@@ -253,7 +285,7 @@ async function start() {
   // Resend delivery/bounce webhook consumer (delivery-quality events for founder)
   app.post(
     '/api/webhooks/resend',
-    rateLimit({ capacity: 30, refillPerSecond: 1 }),
+    rateLimit({ name: 'webhooks.resend', capacity: 30, refillPerSecond: 1 }),
     express.raw({ type: 'application/json', limit: '256kb' }),
     createResendWebhookHandler(),
   );
@@ -261,11 +293,28 @@ async function start() {
   // Inbound A2A test-agent webhook verifies HMAC over raw bytes. It must be
   // mounted before global express.json or the signature sees re-serialized JSON
   // (R3-A-06).
-  app.use('/api/a2a/remote-test-agent', express.raw({ type: 'application/json', limit: '1mb' }), createRemoteTestAgentRouter());
+  app.use(
+    '/api/a2a/remote-test-agent',
+    rateLimit({ name: 'a2a.testagent', capacity: 60, refillPerSecond: 2 }),
+    express.raw({ type: 'application/json', limit: '1mb' }),
+    createRemoteTestAgentRouter(),
+  );
 
   // Better Auth must see the raw request body, so mount it before express.json.
   // Existing SAML SSO routes keep their own parser-backed handlers below.
   const betterAuthNodeHandler = toNodeHandler(betterAuth);
+  // App-level budget in front of every Better Auth endpoint (RL-04): Better Auth's
+  // own limiter is per-process memory and off in dev, so /api/auth had no shared
+  // budget. The SAML subpath keeps falling through to its own mounted limiter.
+  const authBaLimiter = rateLimit({ name: 'auth.ba', capacity: 20, refillPerSecond: 0.5 });
+  app.use('/api/auth', (req, res, next) => {
+    const pathName = (req.originalUrl || req.url || '').split('?')[0] || '';
+    if (pathName === '/api/auth/saml' || pathName.startsWith('/api/auth/saml/')) {
+      next();
+      return;
+    }
+    authBaLimiter(req, res, next);
+  });
   app.all(/^\/api\/auth(?:\/.*)?$/, (req, res, next) => {
     if (req.path === '/api/auth/saml' || req.path.startsWith('/api/auth/saml/')) {
       next();
@@ -296,7 +345,7 @@ async function start() {
   });
 
   // Health probe (lazy DB query ONLY when explicitly hit)
-  app.get('/api/health', async (_req, res) => {
+  app.get('/api/health', rateLimit({ name: 'public.health', capacity: 120, refillPerSecond: 5 }), async (_req, res) => {
     try {
       await db.execute(sql`SELECT 1`);
       res.json({
@@ -330,18 +379,16 @@ async function start() {
     }
   });
 
-  // Live OpenAPI 3.1 specification
-  app.get('/api/v1/openapi.json', (_req, res) => {
-    res.json(buildOpenApiSpec());
-  });
-
   // Machine-readable sitemap (kept in sync with the shared SEO route registry).
   app.get('/sitemap.xml', (_req, res) => {
     res.type('application/xml').send(getSitemapXml());
   });
 
   // Public contact / demo request form (persisted to PostgreSQL)
-  app.post('/api/public/contact', rateLimit({ capacity: 20, refillPerSecond: 0.5 }), async (req, res) => {
+  app.post(
+    '/api/public/contact',
+    rateLimit({ name: 'public.contact', capacity: 20, refillPerSecond: 0.5 }),
+    async (req, res) => {
     try {
       const schema = z.object({
         requestType: z.enum(['demo', 'contact', 'enterprise']).default('demo'),
@@ -357,6 +404,7 @@ async function start() {
         res.status(400).json({ error: firstFieldMessage(parsed.error, 'Please complete all required fields.') });
         return;
       }
+      if (!(await denyEmailFlood(res, 'public.contact.email', parsed.data.email, { capacity: 3, refillPerSecond: 1 / 60 }))) return;
       const id = `req_${crypto.randomBytes(6).toString('hex')}`;
       await db.insert(s.contactRequests).values({
         id,
@@ -398,7 +446,7 @@ async function start() {
   });
 
   // Public plan catalog (database-backed; never stale hard-coded pricing).
-  app.get('/api/public/plans', async (_req, res) => {
+  app.get('/api/public/plans', rateLimit({ name: 'public.plans', capacity: 60, refillPerSecond: 2 }), async (_req, res) => {
     try {
       const [plans, currencies, addons] = await Promise.all([listPublicPlans(), listCurrencyRates(), getAddonCatalog()]);
       res.setHeader('Cache-Control', 'public, max-age=60');
@@ -410,7 +458,7 @@ async function start() {
   });
 
   // Public system status endpoint (no tenant data exposed)
-  app.get('/api/public/status', async (_req, res) => {
+  app.get('/api/public/status', rateLimit({ name: 'public.status', capacity: 60, refillPerSecond: 2 }), async (_req, res) => {
     let dbStatus: 'operational' | 'degraded' = 'operational';
     let latencyMs = 0;
     try {
@@ -437,7 +485,10 @@ async function start() {
   });
 
   // Safe public preview of a workspace invitation token (no internal IDs or emails exposed)
-  app.get('/api/public/invitations/:token', rateLimit({ capacity: 30, refillPerSecond: 1 }), async (req, res) => {
+  app.get(
+    '/api/public/invitations/:token',
+    rateLimit({ name: 'public.invitations', capacity: 30, refillPerSecond: 1 }),
+    async (req, res) => {
     try {
       const tokenParam = z.object({ token: z.string().min(1).max(256) }).safeParse(req.params);
       if (!tokenParam.success) {
@@ -474,7 +525,10 @@ async function start() {
   });
 
   // Public DPA / security pack intake
-  app.post('/api/public/compliance-request', rateLimit({ capacity: 15, refillPerSecond: 0.3 }), async (req, res) => {
+  app.post(
+    '/api/public/compliance-request',
+    rateLimit({ name: 'public.compliance', capacity: 15, refillPerSecond: 0.3 }),
+    async (req, res) => {
     try {
       const schema = z.object({
         requestType: z.enum(['dpa', 'security_pack']).default('security_pack'),
@@ -488,6 +542,7 @@ async function start() {
         res.status(400).json({ error: firstFieldMessage(parsed.error, 'Complete all required fields.') });
         return;
       }
+      if (!(await denyEmailFlood(res, 'public.compliance.email', parsed.data.requesterEmail, { capacity: 3, refillPerSecond: 1 / 60 }))) return;
       const id = `creq_${crypto.randomBytes(6).toString('hex')}`;
       await db.insert(s.complianceRequests).values({
         id,
@@ -523,7 +578,10 @@ async function start() {
   });
 
   // Public referral click tracker
-  app.get('/api/public/referral/:code', rateLimit({ capacity: 60, refillPerSecond: 2 }), async (req, res) => {
+  app.get(
+    '/api/public/referral/:code',
+    rateLimit({ name: 'public.referral', capacity: 60, refillPerSecond: 2 }),
+    async (req, res) => {
     try {
       const codeParam = z.object({ code: z.string().min(1).max(64) }).safeParse(req.params);
       if (!codeParam.success) {
@@ -555,7 +613,10 @@ async function start() {
   });
 
   // Isolated synthetic demonstration sandbox session endpoints
-  app.post('/api/sandbox/session', rateLimit({ capacity: 30, refillPerSecond: 1 }), async (req, res) => {
+  app.post(
+    '/api/sandbox/session',
+    rateLimit({ name: 'sandbox.session', capacity: 30, refillPerSecond: 1 }),
+    async (req, res) => {
     if (!allowSandbox()) {
       res.status(403).json({ error: 'Demonstration sandbox is disabled.', code: 'DEMO_DISABLED' });
       return;
@@ -597,7 +658,11 @@ async function start() {
     }
   });
 
-  app.post('/api/sandbox/role', requireAuthScoped, async (req: AuthedRequest, res) => {
+  app.post(
+    '/api/sandbox/role',
+    rateLimit({ name: 'sandbox.write', capacity: 5, refillPerSecond: 0.05 }),
+    requireAuthScoped,
+    async (req: AuthedRequest, res) => {
     if (!allowSandbox()) {
       res.status(403).json({ error: 'Demonstration sandbox is disabled.', code: 'DEMO_DISABLED' });
       return;
@@ -627,7 +692,11 @@ async function start() {
     res.json({ token: mintSandboxToken(persona, tenant), persona, tenant });
   });
 
-  app.post('/api/sandbox/reset', requireAuthScoped, async (req: AuthedRequest, res) => {
+  app.post(
+    '/api/sandbox/reset',
+    rateLimit({ name: 'sandbox.write', capacity: 5, refillPerSecond: 0.05 }),
+    requireAuthScoped,
+    async (req: AuthedRequest, res) => {
     if (!allowSandbox()) {
       res.status(403).json({ error: 'Demonstration sandbox is disabled.', code: 'DEMO_DISABLED' });
       return;
@@ -646,23 +715,47 @@ async function start() {
   });
 
   // SCIM 2.0 provisioning API (bearer-token authenticated, tenant-scoped)
-  app.use('/api/scim/v2', rateLimit({ capacity: 120, refillPerSecond: 3 }), createScimRouter());
-
-  // Passkey registration is authenticated inside the router; passkey sign-in is public pre-auth.
-  app.use('/api/v1', createPasskeysRouter());
+  app.use('/api/scim/v2', rateLimit({ name: 'scim.v2', capacity: 120, refillPerSecond: 3 }), createScimRouter());
 
   // Protected versioned API
   // R3-A-08: the shared limiter runs before prefix auth/role guards so failed
   // authentication cannot be used to probe /org or /platform without consuming a
-  // token, and it is mounted once for every /api/v1 request.
+  // token, and it is mounted once for every /api/v1 request. Unauthenticated
+  // floods consume the separate pre-auth bucket instead of the authenticated
+  // api.v1 budget (RL-14).
   const apiLimiter = rateLimit({ name: 'api.v1', capacity: 240, refillPerSecond: 8 });
-  app.use('/api/v1', apiLimiter);
+  // Pre-auth floods (401s) no longer drain the authenticated api.v1 budget:
+  // requests without credentials consume this cheap separate bucket instead.
+  const preAuthLimiter = rateLimit({ name: 'api.v1.preauth', capacity: 60, refillPerSecond: 2 });
+  const hasCredentials = (req: Request): boolean => {
+    if (req.headers.authorization) return true;
+    const cookie = req.headers.cookie || '';
+    return cookie.includes('tessera_session') || cookie.includes('better-auth.session_token');
+  };
+  app.use('/api/v1', (req, res, next) => {
+    if (hasCredentials(req)) {
+      apiLimiter(req, res, next);
+      return;
+    }
+    preAuthLimiter(req, res, next);
+  });
+
+  // Live OpenAPI 3.1 specification (registered after the api.v1 limiter so the
+  // spec route cannot short-circuit it).
+  app.get('/api/v1/openapi.json', (_req, res) => {
+    res.json(buildOpenApiSpec());
+  });
+
+  // Passkey registration is authenticated inside the router; passkey sign-in is public pre-auth.
+  // Mounted after the api.v1 limiter so matched passkey routes cannot short-circuit it.
+  app.use('/api/v1', createPasskeysRouter());
   // Dedicated budgets for administrator surfaces. The write limiter is applied
-  // only to state-changing methods so a noisy dashboard poll cannot consume a
-  // mutation budget (and vice versa).
-  const adminOrgLimiter = rateLimit({ name: 'admin.org', capacity: 120, refillPerSecond: 3 });
-  const adminPlatformLimiter = rateLimit({ name: 'admin.platform', capacity: 120, refillPerSecond: 3 });
-  const adminWriteLimiter = rateLimit({ name: 'admin.write', capacity: 60, refillPerSecond: 1 });
+  // only to state-changing methods, and reads skip the org/platform buckets
+  // entirely, so a noisy dashboard poll can neither consume the write budget
+  // nor exhaust the read bucket before the write limiter runs.
+  const adminOrgLimiter = rateLimit({ name: 'admin.org', capacity: 120, refillPerSecond: 3, tenantKey: true });
+  const adminPlatformLimiter = rateLimit({ name: 'admin.platform', capacity: 120, refillPerSecond: 3, tenantKey: true });
+  const adminWriteLimiter = rateLimit({ name: 'admin.write', capacity: 60, refillPerSecond: 1, tenantKey: true });
   const adminWriteLimit = (req: AuthedRequest, res: Response, next: NextFunction): void => {
     if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') {
       next();
@@ -670,14 +763,25 @@ async function start() {
     }
     adminWriteLimiter(req, res, next);
   };
+  // Reads skip the admin read/write buckets so a noisy dashboard poll cannot
+  // exhaust them before the write limiter runs (writes keep both budgets).
+  const adminReadSkip = (limiter: (req: Request, res: Response, next: NextFunction) => void) => {
+    return (req: Request, res: Response, next: NextFunction): void => {
+      if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') {
+        next();
+        return;
+      }
+      limiter(req, res, next);
+    };
+  };
   // Defense-in-depth: block non-admin users from admin/platform route prefixes.
   // `/org/support` is intentionally available to every workspace member so
   // they can open a support case without an administrator account.
   app.use(
     '/api/v1/org',
-    adminOrgLimiter,
-    adminWriteLimit,
     requireAuthScoped,
+    adminReadSkip(adminOrgLimiter),
+    adminWriteLimit,
     adminSessionCookie,
     auditMutationMiddleware,
     (req, res, next) => {
@@ -693,9 +797,9 @@ async function start() {
   );
   app.use(
     '/api/v1/platform',
-    adminPlatformLimiter,
-    adminWriteLimit,
     requireAuthScoped,
+    adminReadSkip(adminPlatformLimiter),
+    adminWriteLimit,
     adminSessionCookie,
     auditMutationMiddleware,
     requireAdminSurface('platform'),
@@ -743,14 +847,19 @@ async function start() {
 
   // SAML SSO endpoints (public — IdP-initiated POSTs have no session)
   const samlRouter = createSamlRouter();
-  app.use('/api/auth/saml', samlRouter);
-  app.use('/saml', samlRouter);
-  app.use('/api/v1', createOAuthCallbackRouter());
+  const samlAcsLimiter = rateLimit({ name: 'saml.acs', capacity: 10, refillPerSecond: 0.2 });
+  app.use('/api/auth/saml', samlAcsLimiter, samlRouter);
+  app.use('/saml', samlAcsLimiter, samlRouter);
+  app.use('/api/v1', rateLimit({ name: 'oauth.callback', capacity: 30, refillPerSecond: 1 }), createOAuthCallbackRouter());
 
   // Mount the limiter and auth once, then compose the routers.
   // limiter/auth pair was repeated on every router mount, consuming one token
   // per skipped router (up to 11 tokens for requests handled by later routers).
-  app.use('/api/v1', requireAuthScoped, tenantWriteGate, subscriptionAccessGate, auditMutationMiddleware);
+  // Authenticated /api/v1 traffic gets a per-tenant+per-IP budget on top of the
+  // shared pre-auth limiter, so one tenant's flood cannot starve other tenants
+  // that share an egress IP.
+  const tenantApiLimiter = rateLimit({ name: 'api.v1.tenant', capacity: 240, refillPerSecond: 8, tenantKey: true });
+  app.use('/api/v1', requireAuthScoped, tenantApiLimiter, tenantWriteGate, subscriptionAccessGate, auditMutationMiddleware);
   app.use('/api/v1', createCoreRouter());
   app.use('/api/v1', createDiscoveryRouter());
   app.use('/api/v1', createIntroductionsRouter());
@@ -948,6 +1057,9 @@ async function start() {
     // for a deleted hashed chunk surfaces as "Failed to fetch dynamically
     // imported module" in the browser. Return a non-cacheable 404 instead.
     app.use(missingStaticAssetMiddleware());
+    // Global per-IP budget in front of the SSR catch-all: HTML routes had no
+    // limiter, so an unauthenticated flood rendered public pages per request.
+    app.use(rateLimit({ name: 'ssr.page', capacity: 120, refillPerSecond: 2 }));
     app.get('*', async (req, res) => {
       const pricingPlans = req.path === '/' || req.path === '/pricing' ? await listPublicPlans().catch(() => undefined) : undefined;
       const publicCatalog = req.path === '/pricing' && pricingPlans
