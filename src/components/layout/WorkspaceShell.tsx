@@ -40,6 +40,7 @@ import {
 } from 'lucide-react';
 import { TesseraMark } from '../brand/TesseraMark';
 import { CommandPalette } from './CommandPalette';
+import { SessionTimeoutBanner } from './SessionTimeoutBanner';
 import { useAuth } from '../../lib/auth';
 import { useTheme } from '../../lib/theme';
 import { canManageBilling, type RoleKey } from '../../domain/policyEngine';
@@ -460,6 +461,8 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
             </Link>
           </div>
         </header>
+
+        <SessionTimeoutBanner />
 
         {bannerUpgrade ? (
           <div className="flex items-center justify-between gap-3 border-b border-tone-warn/30 bg-tone-warn/10 px-4 py-2 text-xs text-ink sm:text-sm">

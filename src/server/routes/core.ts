@@ -20,6 +20,7 @@ import { syncSelfPersonFromProfile } from '../services/relationshipGraph.ts';
 import { fireAndForget, sendVerificationEmail } from '../services/email.ts';
 import { mintEmailVerificationToken } from '../services/localAuth.ts';
 import { buildClearCsrfCookie, buildClearSessionCookie, parseCookies, SESSION_COOKIE_NAME } from '../cookies.ts';
+import { SESSION_IDLE_TIMEOUT_SECONDS } from '../sessionTimeout.ts';
 import { pageMeta, parsePageQuery } from '../pagination.ts';
 import { consumeUsage, requireIntentRoom, usageGate } from '../services/entitlements.ts';
 import { resolveEntitlements } from '../services/commercial/entitlements.ts';
@@ -275,6 +276,9 @@ export function createCoreRouter(): Router {
               lastSeenAt: sessionRow.lastSeenAt.toISOString(),
             }
           : null,
+        sessionPolicy: {
+          idleTimeoutSeconds: SESSION_IDLE_TIMEOUT_SECONDS,
+        },
       });
     } catch (err) {
       console.error('GET /me failed:', err instanceof Error ? err.message : err);
