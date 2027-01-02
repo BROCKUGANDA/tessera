@@ -106,6 +106,9 @@ export function createCoreRouter(): Router {
   router.post('/auth/logout', async (req: AuthedRequest, res) => {
     try {
       const actor = req.actor!;
+      let betterAuthSignOutOk = actor.authSource !== 'better_auth';
+      let legacyRevoked = false;
+      let sessionRevoked = false;
       if (actor.authSource === 'better_auth') {
         try {
           const result = await betterAuth.api.signOut({
@@ -115,6 +118,7 @@ export function createCoreRouter(): Router {
           const headers = (result as unknown as { headers?: Headers }).headers;
           const setCookies = (headers as (Headers & { getSetCookie?: () => string[] }) | undefined)?.getSetCookie?.() || [];
           for (const cookie of setCookies) res.append('Set-Cookie', cookie);
+          betterAuthSignOutOk = true;
         } catch (err) {
           console.error('Better Auth sign-out failed:', err instanceof Error ? err.message : 'unknown error');
         }
@@ -126,20 +130,30 @@ export function createCoreRouter(): Router {
         if (legacyToken) {
           const claims = verifySessionJwt(legacyToken);
           if (claims && claims.sub === actor.userId && typeof claims.sid === 'string') {
-            await db
+            const [legacyRow] = await db
               .update(s.sessions)
               .set({ revoked: true })
-              .where(and(eq(s.sessions.id, claims.sid), eq(s.sessions.userId, actor.userId)));
+              .where(and(eq(s.sessions.id, claims.sid), eq(s.sessions.userId, actor.userId)))
+              .returning({ id: s.sessions.id });
+            if (legacyRow) legacyRevoked = true;
           }
         }
       } catch (err) {
         console.error('Legacy session cleanup during sign-out failed:', err instanceof Error ? err.message : 'unknown error');
       }
       if (actor.sessionId) {
-        await db
+        const [sessionRow] = await db
           .update(s.sessions)
           .set({ revoked: true })
-          .where(and(eq(s.sessions.id, actor.sessionId), eq(s.sessions.userId, actor.userId)));
+          .where(and(eq(s.sessions.id, actor.sessionId), eq(s.sessions.userId, actor.userId)))
+          .returning({ id: s.sessions.id });
+        if (sessionRow) sessionRevoked = true;
+      }
+      // D2: ok only when at least one revocation path is confirmed; a swallowed
+      // Better Auth sign-out failure must not report success while sessions live.
+      if (!betterAuthSignOutOk && !legacyRevoked && !sessionRevoked) {
+        res.status(500).json({ error: 'Unable to sign out right now; revocation could not be confirmed.' });
+        return;
       }
       res.append('Set-Cookie', buildClearSessionCookie());
       res.append('Set-Cookie', buildClearCsrfCookie());

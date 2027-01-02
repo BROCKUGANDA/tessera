@@ -150,6 +150,36 @@ async function revokeBetterAuthSessionRow(sessionId: string): Promise<void> {
 }
 
 /**
+ * D4: cheap per-handler re-verification of the presenting session row for long
+ * or sensitive mutating handlers (the auth-time re-check can be minutes stale).
+ * Returns true when no session-backed credential is presented (API key/sandbox)
+ * or the session row is still live; false when it was revoked/expired meanwhile.
+ */
+export async function sessionStillValid(req: { actor?: AuthActor; betterAuthSession?: BetterAuthSessionInfo }): Promise<boolean> {
+  const actor = req.actor;
+  if (!actor) return false;
+  if (actor.authSource === 'better_auth') {
+    const ba = req.betterAuthSession;
+    if (!ba?.id) return false;
+    const [row] = await bypassScope(() => db.select({ id: s.betterAuthSessions.id }).from(s.betterAuthSessions).where(eq(s.betterAuthSessions.id, ba.id)).limit(1));
+    return Boolean(row);
+  }
+  if (actor.authSource === 'api_key' || actor.authSource === 'sandbox') return true;
+  if (!actor.sessionId) return false;
+  const [row] = await bypassScope(
+    () =>
+      db
+        .select({ revoked: s.sessions.revoked, expiresAt: s.sessions.expiresAt })
+        .from(s.sessions)
+        .where(and(eq(s.sessions.id, actor.sessionId as string), eq(s.sessions.userId, actor.userId)))
+        .limit(1),
+    { userScoped: true },
+  );
+  if (!row || row.revoked) return false;
+  return row.expiresAt.getTime() > Date.now();
+}
+
+/**
  * Persist activity for idle-timeout bookkeeping, throttled so active users cost
  * one write per interval. An explicit extend (x-session-extend) bypasses the
  * throttle so "stay signed in" always slides the clock. Returns true when a

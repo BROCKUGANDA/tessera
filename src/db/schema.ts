@@ -69,7 +69,14 @@ export const users = pgTable(
     createdAt: timestamp('created_at').notNull().defaultNow(),
     updatedAt: timestamp('updated_at').notNull().defaultNow(),
   },
-  (t) => [index('idx_users_email').on(t.email), index('idx_users_is_demo').on(t.isDemo)],
+  (t) => [
+    index('idx_users_email').on(t.email),
+    index('idx_users_is_demo').on(t.isDemo),
+    // A1: the uniqueness lives in the migration SQL (idx_users_email_unique on
+    // lower(email)); declare it in the schema so drizzle push environments carry
+    // the same guard and the two stores cannot drift.
+    uniqueIndex('uq_users_email_lower').on(sql`lower(${t.email})`),
+  ],
 );
 
 export const userProfiles = pgTable(
