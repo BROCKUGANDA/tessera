@@ -456,36 +456,40 @@ export function createAdminRouter(): Router {
         monthly: monthlyUsd,
       };
 
-      const [currentSub] = await db
-        .select({ extraSeats: s.subscriptions.extraSeats })
-        .from(s.subscriptions)
-        .where(eq(s.subscriptions.organizationId, actor.organizationId));
-      // Entitlement: paid extra seats survive a plan change; seatLimit is
-      // included seats plus purchased extras, clamped to the new plan's cap.
-      const maxExtra = activeVersion?.maxExtraSeats ?? planDef.maxExtraSeats;
-      const keptExtraSeats = Math.min(
-        maxExtra,
-        Math.max(0, typeof currentSub?.extraSeats === 'number' ? currentSub.extraSeats : 0),
-      );
-      const seatUsageNow = await seatUsageService(actor.organizationId);
-      if (catalog.seats + keptExtraSeats < seatUsageNow.activeSeats + seatUsageNow.pendingSeats) {
-        res.status(400).json({
-          error: `Downgrade would drop seats below ${seatUsageNow.activeSeats + seatUsageNow.pendingSeats} seats already committed; purchase extra seats or upgrade instead.`,
-        });
-        return;
-      }
-      const monthlyPriceUsd = catalog.monthly + keptExtraSeats * extraSeatMonthlyUsd;
-      const [updated] = await db
-        .update(s.subscriptions)
-        .set({
-          planKey: parsed.data.planKey,
-          planName: catalog.name,
-          planVersionId: activeVersion?.id ?? null,
-          billingCycle: parsed.data.billingCycle,
-          seatLimit: catalog.seats + keptExtraSeats,
-          extraSeats: keptExtraSeats,
-          monthlyPriceUsd,
-          status: 'active',
+      // E1: retier reads and writes inside one advisory org lock with the row
+      // re-read under FOR UPDATE, so a concurrent seat-purchase settlement can
+      // neither lose purchased extras nor race the downgrade guard.
+      const retiered = await db.transaction(async (tx) => {
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${actor.organizationId}))`);
+        const [currentSub] = await tx
+          .select({ extraSeats: s.subscriptions.extraSeats, seatLimit: s.subscriptions.seatLimit })
+          .from(s.subscriptions)
+          .where(eq(s.subscriptions.organizationId, actor.organizationId))
+          .limit(1)
+          .for('update');
+        // Entitlement: paid extra seats survive a plan change; seatLimit is
+        // included seats plus purchased extras, clamped to the new plan's cap.
+        const maxExtra = activeVersion?.maxExtraSeats ?? planDef.maxExtraSeats;
+        const keptExtraSeats = Math.min(
+          maxExtra,
+          Math.max(0, typeof currentSub?.extraSeats === 'number' ? currentSub.extraSeats : 0),
+        );
+        const seatUsageNow = await seatUsageService(actor.organizationId);
+        if (catalog.seats + keptExtraSeats < seatUsageNow.activeSeats + seatUsageNow.pendingSeats) {
+          return { updated: null as typeof s.subscriptions.$inferSelect | null, downgrade: true as const, raced: false as const, activeSeats: seatUsageNow.activeSeats, pendingSeats: seatUsageNow.pendingSeats };
+        }
+        const monthlyPriceUsd = catalog.monthly + keptExtraSeats * extraSeatMonthlyUsd;
+        const [updated] = await tx
+          .update(s.subscriptions)
+          .set({
+            planKey: parsed.data.planKey,
+            planName: catalog.name,
+            planVersionId: activeVersion?.id ?? null,
+            billingCycle: parsed.data.billingCycle,
+            seatLimit: catalog.seats + keptExtraSeats,
+            extraSeats: keptExtraSeats,
+            monthlyPriceUsd,
+            status: 'active',
           // Retiering to a paid plan activates the subscription: clear any trial
           // window so no trial columns outlive activation. Free has no renewal
           // period or provider subscription reference.
@@ -496,8 +500,33 @@ export function createAdminRouter(): Router {
             : {}),
           updatedAt: new Date(),
         })
-        .where(eq(s.subscriptions.organizationId, actor.organizationId))
+        .where(
+          and(
+            eq(s.subscriptions.organizationId, actor.organizationId),
+            // E1 CAS: only retier the row exactly as re-read inside the lock.
+            ...(currentSub
+              ? [
+                  eq(s.subscriptions.seatLimit, currentSub.seatLimit ?? sql`${s.subscriptions.seatLimit}`),
+                  eq(s.subscriptions.extraSeats, currentSub.extraSeats ?? sql`${s.subscriptions.extraSeats}`),
+                ]
+              : []),
+          ),
+        )
         .returning();
+        if (!updated) return { updated: null, downgrade: false as const, raced: true as const, activeSeats: 0, pendingSeats: 0 };
+        return { updated, downgrade: false as const, raced: false as const, activeSeats: 0, pendingSeats: 0 };
+      });
+      if (retiered.downgrade) {
+        res.status(400).json({
+          error: `Downgrade would drop seats below ${retiered.activeSeats + retiered.pendingSeats} seats already committed; purchase extra seats or upgrade instead.`,
+        });
+        return;
+      }
+      if (retiered.raced) {
+        res.status(409).json({ error: 'Retier raced with a concurrent seat change; retry.' });
+        return;
+      }
+      const updated = retiered.updated;
       const [orgBefore] = await db
         .select({ planTier: s.organizations.planTier, retentionDays: s.organizations.retentionDays })
         .from(s.organizations)
