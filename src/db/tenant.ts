@@ -39,7 +39,7 @@ export function tenantConcurrencyStats() {
  * explicit per-query platformQuery helper (never ambient SET ROLE for an actor).
  */
 
-export async function applyTenantSettings(client: PoolClient, tenantId: string | null, platformAdmin: boolean): Promise<void> {
+export async function applyTenantSettings(client: PoolClient, tenantId: string | null, platformAdmin: boolean, userId: string | null = null): Promise<void> {
   // Never ambient SET ROLE platform_admin for a platformRole actor: platform-wide
   // bypass is an explicit per-query helper (platformQuery) with its own scoped
   // re-check, so org-scoped routes always run tenant-scoped with RLS enforced.
@@ -49,12 +49,21 @@ export async function applyTenantSettings(client: PoolClient, tenantId: string |
   } else {
     await client.query('RESET app.tenant_id');
   }
+  // app.user_id scopes user-global identity tables (sessions) to the request actor;
+  // unset on public requests so those rows fail closed instead of leaking cross-user.
+  if (userId) {
+    await client.query('SELECT set_config($1, $2, false)', ['app.user_id', userId]);
+  } else {
+    await client.query('RESET app.user_id');
+  }
 }
 
 /** Reverse every tenant GUC so a released client can never carry the last tenant. */
 export async function resetTenantSettings(client: PoolClient): Promise<void> {
   try { await client.query('RESET ROLE'); } catch { /* client already gone */ }
   try { await client.query('RESET app.tenant_id'); } catch { /* client already gone */ }
+  try { await client.query('RESET app.user_id'); } catch { /* client already gone */ }
+  try { await client.query('RESET app.bypass_lookup'); } catch { /* client already gone */ }
 }
 
 /**
@@ -175,7 +184,7 @@ export function tenantScope(options: TenantScopeOptions = {}): (req: Request, re
         releaseClient(client, releasedRef, releaseSlot);
       };
       try {
-        const authActor = req as { actor?: { organizationId?: string; platformRole?: string; isSandbox?: boolean; role?: string } };
+        const authActor = req as { actor?: { organizationId?: string; platformRole?: string; isSandbox?: boolean; role?: string; userId?: string } };
         const actor = authActor.actor;
         let tenantId = actor?.organizationId ?? null;
         // No request ever SET ROLE platform_admin ambiently: sandbox or not, every
@@ -193,13 +202,16 @@ export function tenantScope(options: TenantScopeOptions = {}): (req: Request, re
         }
         const sbxTenant = sandboxTenantFor(req);
         if (path.startsWith('/api/sandbox')) {
-          tenantId = DEMO_ORG_ID;
+          // A sandbox token already pins its demo tenant (meridian or helios); keep
+          // the persona's tenant instead of forcing the default demo org so a helios
+          // persona never runs meridian-scoped queries in the pre-applyTenant window.
+          tenantId = sbxTenant ?? DEMO_ORG_ID;
         } else if (sbxTenant) {
           tenantId = sbxTenant;
         }
-        await applyTenantSettings(client, tenantId, platformAdmin);
+        await applyTenantSettings(client, tenantId, platformAdmin, actor?.userId ?? null);
         const db = drizzle(client, { schema });
-        const ctx: TenantRequestContext = { client, db, tenantId, platformAdmin };
+        const ctx: TenantRequestContext = { client, db, tenantId, platformAdmin, sandboxPlatformPreview };
         res.on('close', finishRequest);
         res.on('finish', finishRequest);
         tenantAls.run(ctx, () => {
@@ -219,7 +231,7 @@ export function tenantScope(options: TenantScopeOptions = {}): (req: Request, re
 export function applyTenant(req: Request, res: Response, next: NextFunction): void {
   const ctx = tenantAls.getStore();
   if (!ctx) { next(); return; }
-  const actor = (req as { actor?: { organizationId?: string; platformRole?: string; isSandbox?: boolean; role?: string } }).actor;
+  const actor = (req as { actor?: { organizationId?: string; platformRole?: string; isSandbox?: boolean; role?: string; userId?: string } }).actor;
   const tenantId = actor?.organizationId ?? null;
   // No actor takes an ambient PG bypass here; platformAdmin only flags the explicit platformQuery helper's app-level re-check.
   let platformAdmin = Boolean(actor?.platformRole === 'platform_admin' && !actor?.isSandbox);
@@ -233,7 +245,7 @@ export function applyTenant(req: Request, res: Response, next: NextFunction): vo
   ctx.tenantId = tenantId;
   ctx.platformAdmin = platformAdmin;
   (ctx as { sandboxPlatformPreview?: boolean }).sandboxPlatformPreview = sandboxPlatformPreview;
-  void applyTenantSettings(ctx.client, tenantId, platformAdmin)
+  void applyTenantSettings(ctx.client, tenantId, platformAdmin, actor?.userId ?? null)
     .then(() => next())
     .catch((e) => next(e));
 }
