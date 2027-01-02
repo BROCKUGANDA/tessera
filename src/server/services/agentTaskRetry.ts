@@ -48,7 +48,7 @@ export interface TaskAttemptOutcome {
   error?: string;
 }
 
-export type TaskExecutor = (task: TaskSnapshot) => Promise<TaskAttemptOutcome> | TaskAttemptOutcome;
+export type TaskExecutor = (task: TaskSnapshot, signal?: AbortSignal) => Promise<TaskAttemptOutcome> | TaskAttemptOutcome;
 
 export interface RetryConsumerOptions {
   db?: typeof defaultDb;
@@ -250,14 +250,21 @@ async function executeAttempt(
   timeoutMs: number,
 ): Promise<TaskAttemptOutcome> {
   let timer: ReturnType<typeof setTimeout> | undefined;
+  const controller = new AbortController();
   const timeoutFallback = new Promise<TaskAttemptOutcome>((resolve) => {
-    timer = setTimeout(
-      () => resolve({ ok: false, error: `attempt timed out after ${timeoutMs}ms` }),
-      timeoutMs,
-    );
+    timer = setTimeout(() => {
+      // Signal the executor to stop cooperating work; without this a timed-out
+      // attempt keeps mutating state after its retry has been scheduled.
+      controller.abort();
+      resolve({ ok: false, error: `attempt timed out after ${timeoutMs}ms` });
+    }, timeoutMs);
   });
   try {
-    const outcome = await Promise.race([Promise.resolve(executor(task)), timeoutFallback]);
+    const execution = Promise.resolve().then(() => executor(task, controller.signal));
+    // A raced-out executor may reject after the timeout wins; swallow it here
+    // so it can never surface as an unhandled rejection.
+    execution.catch(() => undefined);
+    const outcome = await Promise.race([execution, timeoutFallback]);
     return outcome ?? { ok: true };
   } catch (err) {
     return { ok: false, error: errorMessage(err) };

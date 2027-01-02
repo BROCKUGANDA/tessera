@@ -72,11 +72,17 @@ services:
         generateValue: true
       - key: SESSION_SECRET
         generateValue: true
+      - key: SESSION_SECRET_PREVIOUS
+        sync: false
       - key: HMAC_SECRET
         generateValue: true
       - key: BETTER_AUTH_API_KEY
         sync: false
       - key: BETTER_AUTH_IDENTIFY_URL
+        sync: false
+      - key: BETTER_AUTH_URL
+        value: https://tessera.aiazimara.com
+      - key: BETTER_AUTH_SECRET
         sync: false
       - key: PAYSTACK_SECRET_KEY
         sync: false
@@ -97,6 +103,14 @@ services:
       - key: MFA_SECRET_ENCRYPTION_KEY
         sync: false
       - key: WEBHOOK_SECRET_ENCRYPTION_KEY
+        sync: false
+      - key: WEBHOOK_SECRET_ENCRYPTION_KEY_PREVIOUS
+        sync: false
+      - key: DATA_ENCRYPTION_KEY
+        sync: false
+      - key: DATA_ENCRYPTION_KEY_PREVIOUS
+        sync: false
+      - key: MFA_SECRET_ENCRYPTION_KEY_PREVIOUS
         sync: false
       - key: RESEND_API_KEY
         sync: false

@@ -170,8 +170,8 @@ interface RetryItem {
 
 const pendingRetries = new Map<string, NodeJS.Timeout>();
 
-function persistRetry(key: string, item: RetryItem, nextAttempt: number, nextAttemptAt: Date): void {
-  tenantScoped(item.orgId, (d) =>
+function persistRetry(key: string, item: RetryItem, nextAttempt: number, nextAttemptAt: Date): Promise<void> {
+  return tenantScoped(item.orgId, (d) =>
     d
       .insert(s.webhookRetryQueue)
       .values({
@@ -187,7 +187,9 @@ function persistRetry(key: string, item: RetryItem, nextAttempt: number, nextAtt
         isDemo: false,
       })
       .onConflictDoUpdate({ target: s.webhookRetryQueue.key, set: { attempt: nextAttempt, nextAttemptAt } }),
-  ).catch((err) => console.error('Webhook retry queue persist failed:', err instanceof Error ? err.message : err));
+  )
+    .then(() => undefined)
+    .catch((err) => console.error('Webhook retry queue persist failed:', err instanceof Error ? err.message : err));
 }
 
 function dropRetry(orgId: string, key: string): void {
@@ -204,7 +206,9 @@ function scheduleRetry(key: string, item: RetryItem, nextAttempt: number): void 
   persistRetry(key, item, nextAttempt, nextAttemptAt);
   const timer = setTimeout(() => {
     pendingRetries.delete(key);
-    dropRetry(item.orgId, key);
+    // Do NOT drop the persisted row before dispatching: dispatchOnce deletes
+    // it on success/terminal outcomes and re-persists on failure. Dropping
+    // here would lose the delivery if the process exits mid-dispatch.
     void dispatchOnce(item, nextAttempt, key).catch(() => undefined);
   }, delay);
   timer.unref?.();
@@ -265,7 +269,12 @@ async function dispatchOne(ep: WebhookEndpointLike, orgId: string, eventType: st
   const envelope = buildEnvelope(orgId, eventType, payload);
   const payloadSummary = `${eventType} ${JSON.stringify(payload ?? null).slice(0, 120)}`;
   const key = `whretry_${ep.id}_${crypto.randomBytes(6).toString('hex')}`;
-  await dispatchOnce({ epId: ep.id, orgId, eventType, envelope, payloadSummary }, 1, key);
+  const item = { epId: ep.id, orgId, eventType, envelope, payloadSummary };
+  // Persist before the first attempt (leased 5 min, far above the 10s
+  // dispatch timeout) so a crash mid-dispatch cannot lose the delivery:
+  // dispatchOnce drops the row on success and re-persists on failure.
+  await persistRetry(key, item, 1, new Date(Date.now() + 5 * 60_000));
+  await dispatchOnce(item, 1, key);
 }
 
 async function endpointRows(orgId: string, d: NodePgDatabase<typeof s>) {
@@ -314,14 +323,17 @@ let retryPoller: NodeJS.Timeout | null = null;
 
 async function drainDueRetries(): Promise<void> {
   try {
-    // Claim due rows atomically (DELETE ... RETURNING under FOR UPDATE SKIP
-    // LOCKED) so exactly one delivery runs per due row: the poller and any
-    // in-process retry timer cannot double-dispatch the same key (W-03). A
-    // failed attempt is re-persisted by scheduleRetry; success/inactive drops
-    // the row inside dispatchOnce.
+    // Lease-claim due rows atomically (UPDATE next_attempt_at to a 5-minute
+    // lease under FOR UPDATE SKIP LOCKED) so exactly one delivery runs per
+    // due row and a crash mid-dispatch leaves the row for the next poll
+    // instead of losing it (W-03). Dispatch timeout is 10s, so the lease
+    // cannot expire while an attempt is in flight. Failed attempts are
+    // re-persisted by scheduleRetry; success/inactive drops the row inside
+    // dispatchOnce.
     const claimed = await withSystemDb(async (sys) =>
       sys.execute(sql`
-        DELETE FROM webhook_retry_queue
+        UPDATE webhook_retry_queue
+        SET next_attempt_at = now() + interval '5 minutes'
         WHERE id IN (
           SELECT id FROM webhook_retry_queue
           WHERE next_attempt_at < now()

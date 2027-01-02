@@ -47,7 +47,7 @@ export async function fetchPaystackSettlements(secret: string, from: Date, to: D
   return rows;
 }
 
-interface TransferRecord { id?: string; amount?: number; currency?: string; status?: string; createdAt?: string | null }
+interface TransferRecord { id?: string; amount?: number; currency?: string; status?: string; created_at?: string | null; createdAt?: string | null }
 
 export async function fetchPaystackTransfers(secret: string, from: Date, to: Date): Promise<{ count: number; totalMinor: number; currencies: Record<string, number> }> {
   const agg = { count: 0, totalMinor: 0, currencies: {} as Record<string, number> };
@@ -56,12 +56,14 @@ export async function fetchPaystackTransfers(secret: string, from: Date, to: Dat
       headers: { Authorization: `Bearer ${secret}` },
       signal: AbortSignal.timeout(20_000),
     });
-    if (!resp.ok) break;
-    const json = (await resp.json().catch(() => ({}))) as { status?: boolean; data?: TransferRecord[] };
-    if (!json.status) break;
+    const json = (await resp.json().catch(() => ({}))) as { status?: boolean; message?: string; data?: TransferRecord[] };
+    // Fail loudly: a partial page aggregate must never be reported as a
+    // complete reconciliation (the caller catches and surfaces the error).
+    if (!resp.ok || !json.status) throw new Error(json.message || `Paystack transfer list failed (HTTP ${resp.status}).`);
     const data = json.data || [];
     for (const row of data) {
-      const occurredAt = row.createdAt ? new Date(row.createdAt).getTime() : Number.NaN;
+      const occurredAtRaw = row.created_at ?? row.createdAt;
+      const occurredAt = occurredAtRaw ? new Date(occurredAtRaw).getTime() : Number.NaN;
       if (!Number.isFinite(occurredAt) || occurredAt < from.getTime() || occurredAt >= to.getTime()) continue;
       agg.count += 1;
       const amount = Number(row.amount || 0);
@@ -125,6 +127,7 @@ export interface PaystackReconciliationOutput {
   localRows: number;
   remoteRows: number;
   transfers: { count: number; totalMinor: number; currencies: Record<string, number> };
+  transfersError?: string;
   adjustments: AdjustmentAggregate[];
   localSettled: number;
   remoteSettled: number;
@@ -150,10 +153,12 @@ export async function runPaystackReconciliation(input: {
   const { local, adjustments } = await loadLocalReconciliationData(from, to);
   const remote = await fetchPaystackSettlements(secret, from, to);
   let transfers: { count: number; totalMinor: number; currencies: Record<string, number> } = { count: 0, totalMinor: 0, currencies: {} };
+  let transfersError: string | undefined;
   try {
     transfers = await fetchPaystackTransfers(secret, from, to);
   } catch (err) {
-    console.error('Paystack transfer reconciliation failed:', err instanceof Error ? err.message : err);
+    transfersError = err instanceof Error ? err.message : String(err);
+    console.error('Paystack transfer reconciliation failed:', transfersError);
   }
   const summary = reconcilePaystackSettlements(local, remote);
   const output: PaystackReconciliationOutput = {
@@ -162,6 +167,7 @@ export async function runPaystackReconciliation(input: {
     localRows: local.length,
     remoteRows: remote.length,
     transfers,
+    ...(transfersError ? { transfersError } : {}),
     adjustments,
     ...summary,
     persisted: false,
