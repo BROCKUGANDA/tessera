@@ -26,7 +26,14 @@ interface PrivacyOverview {
   suppressionRules: Array<{ id: string; counterpartyKey: string; ruleReason: string; active: boolean }>;
   recentAccess: AuditEvent[];
   connectedSources: IntegrationRecord[];
-  sessions: Array<{ id: string; deviceLabel: string; authMethod: string; revoked: boolean; lastSeenAt: string }>;
+  sessions: Array<{
+    id: string;
+    deviceLabel: string;
+    authMethod: string;
+    revoked: boolean;
+    lastSeenAt: string;
+    expiresAt?: string | null;
+  }>;
 }
 
 export function PrivacyPage() {
@@ -307,7 +314,16 @@ export function PrivacyPage() {
               <div key={sess.id} className="flex items-center justify-between gap-4 px-5 py-4">
                 <div>
                   <p className="text-sm font-medium text-ink">{sess.deviceLabel}</p>
-                  <MetaLine items={[sess.authMethod.replace(/_/g, ' '), `Seen ${formatDateTime(sess.lastSeenAt)}`]} />
+                  <MetaLine
+                    items={[
+                      sess.authMethod.replace(/_/g, ' '),
+                      `Seen ${formatDateTime(sess.lastSeenAt)}`,
+                      ...(sess.expiresAt ? [`Expires ${formatDateTime(sess.expiresAt)}`] : []),
+                      ...(!me?.actor.isSandbox
+                        ? [`Idle timeout ${Math.round((me?.sessionPolicy?.idleTimeoutSeconds ?? 1800) / 60)}m`]
+                        : []),
+                    ]}
+                  />
                 </div>
                 <StatusLine tone={sess.revoked ? 'danger' : 'ok'} label={sess.revoked ? 'Revoked' : 'Active'} />
               </div>
