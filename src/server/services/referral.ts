@@ -1,5 +1,5 @@
 import { and, eq, sql } from 'drizzle-orm';
-import { db } from '../../db/index.ts';
+import { db, withSystemDb } from '../../db/index.ts';
 import * as s from '../../db/schema.ts';
 import { emitWebhookEvent } from './webhookDispatcher.ts';
 import { recordPartnerReferral, resolvePartnerByCode } from './commercial/partners.ts';
@@ -10,7 +10,7 @@ function normalizeRefCode(raw: unknown): string | null {
   return code.length >= 2 ? code : null;
 }
 
-export async function creditReferralSignup(rawRef: unknown, referredOrganizationId?: string): Promise<void> {
+async function creditReferralSignupScoped(rawRef: unknown, referredOrganizationId?: string): Promise<void> {
   const code = normalizeRefCode(rawRef);
   if (!code) return;
   try {
@@ -71,6 +71,20 @@ export async function creditReferralSignup(rawRef: unknown, referredOrganization
       })
       .catch((e) => console.error('Referral owner notification insert failed:', e instanceof Error ? e.message : e));
     void emitWebhookEvent(link.organizationId, 'notification.created', { kind: 'system', title: 'Referral signup', body: 'Someone joined Tessera through your referral link.' }).catch(() => undefined);
+  } catch (err) {
+    console.error('Referral signup credit failed:', err instanceof Error ? err.message : err);
+  }
+}
+
+/**
+ * Cross-org referral attribution runs on the admin connection: the referrer's
+ * referral_links/referral_events/notifications rows belong to another tenant and
+ * stay RLS-hidden under the signup request's own-org tenant GUC, so scoping them
+ * tenant-scoped silently loses the credit (fail-closed availability bug).
+ */
+export async function creditReferralSignup(rawRef: unknown, referredOrganizationId?: string): Promise<void> {
+  try {
+    await withSystemDb(() => creditReferralSignupScoped(rawRef, referredOrganizationId));
   } catch (err) {
     console.error('Referral signup credit failed:', err instanceof Error ? err.message : err);
   }
