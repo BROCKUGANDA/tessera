@@ -249,11 +249,13 @@ export async function requireAuth(
       const hash = hashSecretToken(apiKeyHeader.trim());
       // The key row's organization is unknown until the hash lookup returns, so the
       // lookup runs bypass-scoped; its org scopes every following query.
-      const keyRows = await bypassScope(() =>
-        db
-          .select()
-          .from(s.apiKeys)
-          .where(and(eq(s.apiKeys.keyHash, hash), eq(s.apiKeys.revoked, false))),
+      const keyRows = await bypassScope(
+        () =>
+          db
+            .select()
+            .from(s.apiKeys)
+            .where(and(eq(s.apiKeys.keyHash, hash), eq(s.apiKeys.revoked, false))),
+        { strictOrg: true },
       );
       const [keyRow] = keyRows;
       if (!keyRow || (keyRow.expiresAt && keyRow.expiresAt.getTime() < Date.now())) {
@@ -545,17 +547,20 @@ export async function requireAuth(
           res.status(401).json({ error: 'Session token is invalid or expired.' });
           return;
         }
-        const [sessionRow] = await bypassScope(() =>
-          db
-            .select({
-              revoked: s.sessions.revoked,
-              expiresAt: s.sessions.expiresAt,
-              authMethod: s.sessions.authMethod,
-              lastSeenAt: s.sessions.lastSeenAt,
-            })
-            .from(s.sessions)
-            .where(and(eq(s.sessions.id, sessionClaims.sid as string), eq(s.sessions.userId, sessionClaims.sub)))
-            .limit(1),
+        const [sessionRow] = await bypassScope(
+          () =>
+            db
+              .select({
+                revoked: s.sessions.revoked,
+                expiresAt: s.sessions.expiresAt,
+                authMethod: s.sessions.authMethod,
+                lastSeenAt: s.sessions.lastSeenAt,
+                userId: s.sessions.userId,
+              })
+              .from(s.sessions)
+              .where(and(eq(s.sessions.id, sessionClaims.sid as string), eq(s.sessions.userId, sessionClaims.sub)))
+              .limit(1),
+          { userScoped: true },
         );
         if (!sessionRow || sessionRow.revoked || sessionRow.expiresAt.getTime() <= Date.now()) {
           res.status(401).json({ error: 'Session token is invalid or expired.' });

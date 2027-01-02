@@ -185,18 +185,21 @@ export function createCoreRouter(): Router {
         .from(s.notificationPreferences)
         .where(eq(s.notificationPreferences.userId, actor.userId));
       const [sessionRow] = actor.sessionId
-        ? await bypassScope(() =>
-            db
-              .select({
-                id: s.sessions.id,
-                authMethod: s.sessions.authMethod,
-                deviceLabel: s.sessions.deviceLabel,
-                expiresAt: s.sessions.expiresAt,
-                lastSeenAt: s.sessions.lastSeenAt,
-              })
-              .from(s.sessions)
-              .where(and(eq(s.sessions.id, actor.sessionId as string), eq(s.sessions.userId, actor.userId)))
-              .limit(1),
+        ? await bypassScope(
+            () =>
+              db
+                .select({
+                  id: s.sessions.id,
+                  authMethod: s.sessions.authMethod,
+                  deviceLabel: s.sessions.deviceLabel,
+                  expiresAt: s.sessions.expiresAt,
+                  lastSeenAt: s.sessions.lastSeenAt,
+                  userId: s.sessions.userId,
+                })
+                .from(s.sessions)
+                .where(and(eq(s.sessions.id, actor.sessionId as string), eq(s.sessions.userId, actor.userId)))
+                .limit(1),
+            { userScoped: true },
           )
         : [];
       const betterAuthSession = actor.authSource === 'better_auth' && req.betterAuthSession

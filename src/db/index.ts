@@ -144,17 +144,53 @@ async function orgExists(ctx: TenantRequestContext, orgId: string): Promise<bool
  * read before any tenant is known must reference an existing organization. Null-org
  * bookkeeping rows are only readable outside a tenant scope.
  */
-async function recheckOrgFilter(ctx: TenantRequestContext, out: unknown): Promise<void> {
+async function recheckOrgFilter(ctx: TenantRequestContext, out: unknown, strictOrg = false, userScoped = false): Promise<void> {
   if (ctx.platformScope) return; // explicit platform helper owns its scoping re-check
   const rows: Record<string, unknown>[] = [];
-  const collect = (v: unknown): void => {
-    if (Array.isArray(v)) v.forEach(collect);
-    else if (v && typeof v === 'object') rows.push(v as Record<string, unknown>);
+  const collect = (v: unknown, depth: number): void => {
+    if (Array.isArray(v)) {
+      v.forEach((x) => collect(x, depth));
+      return;
+    }
+    if (!v || typeof v !== 'object') return;
+    if (v instanceof Date || v instanceof RegExp || typeof (v as { buffer?: unknown }).buffer === 'object') return;
+    rows.push(v as Record<string, unknown>);
+    // Wrapper returns ({ rows: [...], meta }) carry no org column themselves:
+    // walk their object values so inner rows are re-checked too. Rows that do carry
+    // organizationId are not walked further (nested jsonb metadata must not be
+    // mistaken for sibling rows).
+    if (!('organizationId' in (v as object)) && depth < 4) {
+      for (const val of Object.values(v as object)) collect(val, depth + 1);
+    }
   };
-  collect(out);
+  collect(out, 0);
   if (rows.length === 0) return;
+  if (strictOrg && !rows.some((r) => typeof r['organizationId'] === 'string')) {
+    throw new Error(
+      'bypassScope re-check: bypass result carries no organization column (column-subset select, wrapper or aggregate); refusing org-blind rows',
+    );
+  }
   const guc = await tenantGuc(ctx);
+  let gucUserId: string | null = null;
+  if (userScoped) {
+    try {
+      const u = await ctx.client.query("SELECT current_setting('app.user_id', true) AS u");
+      const uv = (u.rows[0] as { u?: unknown } | undefined)?.u;
+      gucUserId = typeof uv === 'string' && uv ? uv : null;
+    } catch {
+      gucUserId = null;
+    }
+  }
   for (const row of rows) {
+    if (userScoped) {
+      // User-global identity rows (legacy sessions): org scoping is informational,
+      // so the re-check pins the row's user to the request actor instead.
+      const u = row['userId'];
+      if (gucUserId && typeof u === 'string' && u !== gucUserId) {
+        throw new Error(`bypassScope re-check: cross-user row ${u} outside user scope`);
+      }
+      continue;
+    }
     const org = row['organizationId'];
     if (org === undefined || org === null) {
       continue; // null-organization bookkeeping rows stay policy-gated per table
@@ -176,36 +212,96 @@ async function recheckOrgFilter(ctx: TenantRequestContext, out: unknown): Promis
  * login can never SET ROLE platform_admin. RESET ROLE restores the prior role, not the
  * login role, so a platform bypass taken before the call survives mid-request.
  */
-export async function bypassScope<T>(fn: () => Promise<T>): Promise<T> {
-  const ctx = tenantAls.getStore();
-  if (!ctx) return fn();
-  let elevated = false;
-  let priorRole = '';
+async function bypassRoleEnter(ctx: TenantRequestContext): Promise<{ elevated: boolean; priorRole: string }> {
   try {
     const info = await ctx.client.query("SELECT pg_has_role(current_user, 'app_bypass', 'MEMBER') AS m, current_user AS cu, session_user AS su");
     const row = (info.rows[0] ?? {}) as { m?: unknown; cu?: unknown; su?: unknown };
-    priorRole = typeof row.cu === 'string' ? row.cu : '';
-    elevated = Boolean(row.m);
+    const priorRole = typeof row.cu === 'string' ? row.cu : '';
+    const elevated = Boolean(row.m);
     if (elevated) await ctx.client.query('SET ROLE app_bypass');
+    return { elevated, priorRole };
   } catch {
-    elevated = false;
+    return { elevated: false, priorRole: '' };
   }
+}
+
+async function bypassRoleExit(ctx: TenantRequestContext, elevated: boolean, priorRole: string): Promise<void> {
+  if (!elevated) return;
   try {
+    await ctx.client.query('RESET ROLE');
+    const su = await ctx.client.query('SELECT session_user AS su');
+    const sessionUser = (su.rows[0] as { su?: string } | undefined)?.su;
+    if (priorRole && sessionUser && priorRole !== sessionUser) {
+      await ctx.client.query(`SET ROLE ${quoteDbIdent(priorRole)}`);
+    }
+  } catch {
+    /* best-effort role restore */
+  }
+}
+
+export interface BypassScopeOptions {
+  /** Lookup tables (api_keys / scim_tokens / workspace_invitations / paystack_transactions)
+   * have no tenant arm for app_bypass: refuse org-blind results instead of skipping the
+   * re-check when the select list omits organizationId or wraps rows in an aggregate. */
+  strictOrg?: boolean;
+  /** User-global identity rows (legacy sessions): re-check pins userId to the request
+   * actor instead of organizationId, which is informational across workspace switches. */
+  userScoped?: boolean;
+}
+
+export async function bypassScope<T>(fn: () => Promise<T>, opts: BypassScopeOptions = {}): Promise<T> {
+  const ctx = tenantAls.getStore();
+  if (!ctx) return fn();
+  const { elevated, priorRole } = await bypassRoleEnter(ctx);
+  try {
+    try {
+      await ctx.client.query("SELECT set_config('app.bypass_lookup', 'on', false)");
+    } catch { /* best-effort lookup-window marker */ }
     const out = await fn();
-    await recheckOrgFilter(ctx, out);
+    await recheckOrgFilter(ctx, out, Boolean(opts.strictOrg), Boolean(opts.userScoped));
     return out;
   } finally {
-    if (elevated) {
+    try { await ctx.client.query('RESET app.bypass_lookup'); } catch { /* best-effort */ }
+    await bypassRoleExit(ctx, elevated, priorRole);
+  }
+}
+
+/**
+ * Org-blind pre-actor lookup (hash-token rows whose organization stays unknown until
+ * the row itself is read: invitation token, API key hash, SCIM token hash). The lookup
+ * runs inside a tenant-less window — request tenant GUC reset, ctx.tenantId cleared —
+ * so the re-check accepts a cross-tenant row only when its organization exists, and
+ * the caller re-scopes to the row's organization before any membership/seat write.
+ * Never wrap anything but a pre-actor hash lookup: the window deliberately suspends
+ * the request-tenant re-check the rest of bypassScope enforces.
+ */
+export async function bypassLookup<T>(fn: () => Promise<T>): Promise<T> {
+  const ctx = tenantAls.getStore();
+  if (!ctx) return fn();
+  const priorTenant = ctx.tenantId;
+  ctx.tenantId = null;
+  const { elevated, priorRole } = await bypassRoleEnter(ctx);
+  try {
+    try {
+      await ctx.client.query('RESET app.tenant_id');
+      await ctx.client.query("SELECT set_config('app.bypass_lookup', 'on', false)");
+    } catch { /* best-effort */ }
+    const out = await fn();
+    await recheckOrgFilter(ctx, out, true);
+    return out;
+  } finally {
+    try { await ctx.client.query('RESET app.bypass_lookup'); } catch { /* best-effort */ }
+    try {
+      await bypassRoleExit(ctx, elevated, priorRole);
+    } finally {
+      ctx.tenantId = priorTenant;
       try {
-        await ctx.client.query('RESET ROLE');
-        const su = await ctx.client.query('SELECT session_user AS su');
-        const sessionUser = (su.rows[0] as { su?: string } | undefined)?.su;
-        if (priorRole && sessionUser && priorRole !== sessionUser) {
-          await ctx.client.query(`SET ROLE ${quoteDbIdent(priorRole)}`);
+        if (priorTenant) {
+          await ctx.client.query('SELECT set_config($1, $2, false)', ['app.tenant_id', priorTenant]);
+        } else {
+          await ctx.client.query('RESET app.tenant_id');
         }
-      } catch {
-        /* best-effort role restore */
-      }
+      } catch { /* best-effort tenant restore */ }
     }
   }
 }

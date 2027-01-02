@@ -646,7 +646,7 @@ export function createPaystackWebhookHandler() {
             await scopeCandidate(null);
           }
           if (reference) {
-            const [tx] = await bypassScope(() => db.select().from(s.paystackTransactions).where(eq(s.paystackTransactions.reference, reference)));
+            const [tx] = await bypassScope(() => db.select().from(s.paystackTransactions).where(eq(s.paystackTransactions.reference, reference)), { strictOrg: true });
             if (tx) {
               await scopeCandidate(tx.organizationId);
               const [sub] = await db.select().from(s.subscriptions).where(eq(s.subscriptions.organizationId, tx.organizationId));
